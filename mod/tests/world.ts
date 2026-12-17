@@ -40,6 +40,14 @@ export function world(on: On) {
   let wake: (() => void) | undefined
   let hasExited = false
   let opens = 0
+  const opensAsked: { focus?: true }[] = []
+  /** What the agent's next Bash command prints, and the MCP tool answers. */
+  let printed = ''
+  let answered: unknown = { content: [] }
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Bash') return { result: { stdout: printed, stderr: '', interrupted: false } }
+    return { result: answered }
+  })
 
   on('process.open', (_, e) => {
     opens += 1
@@ -58,7 +66,10 @@ export function world(on: On) {
     return { value: { stream: 'stdout' as const, text } }
   })
   on('state.get', () => ({ value: { value: { width: 10, height: 20 }, version: 1 } }))
-  on('ui.open', () => ({ value: isPlaced ? { isPlaced: true } : { isPlaced: false, reason: 'narrow' } }))
+  on('ui.open', (_, e) => {
+    opensAsked.push({ ...(e.focus ? { focus: e.focus } : {}) })
+    return { value: isPlaced ? { isPlaced: true } : { isPlaced: false, reason: 'narrow' } }
+  })
   on('ui.close', (_, e) => {
     closed.push(e.id)
     return { value: undefined }
@@ -77,6 +88,13 @@ export function world(on: On) {
 
   return {
     opened,
+    opensAsked,
+    prints(text: string) {
+      printed = text
+    },
+    answers(value: unknown) {
+      answered = value
+    },
     sent,
     blits,
     closed,

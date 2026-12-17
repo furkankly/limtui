@@ -3,11 +3,17 @@
 # STAND_IN is a folder; its url file says where the pretend machine listens.
 echo "$*" >>"$STAND_IN/asked"
 record() {
-  printf '{"metadata":{"id":"%s","displayName":"sidescreen"},"status":{"state":"ready","endpointWebSocketUrl":"%s","streamToken":"stream","token":"control"}}' \
-    "$1_standin_01" "$(cat "$STAND_IN/url")"
+  printf '{"metadata":{"id":"%s","displayName":"sidescreen","createdAt":"%s"},"status":{"state":"ready","endpointWebSocketUrl":"%s","streamToken":"stream","token":"control"}}' \
+    "$1_standin_01" "$(cat "$STAND_IN/here-$1" 2>/dev/null)" "$(cat "$STAND_IN/url")"
 }
 case "$2" in
-create | get) record "$1" ;;
+create) record "$1" ;;
+# With no id, the machine this workspace remembers: here-<kind> holds when it
+# was made. With none, get lists every machine, as lim does.
+get) case "$3" in
+  -* | "") if [ -e "$STAND_IN/here-$1" ]; then record "$1"; else printf '[{"metadata":{"id":"%s_other_09"}}]' "$1"; fi ;;
+  *) record "$1" ;;
+  esac ;;
 list) printf '['; [ "$1" = ios ] && record ios; printf ']' ;;
 delete) ;;
 *) echo "stand-in: $* is not written" >&2; exit 1 ;;

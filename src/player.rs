@@ -52,6 +52,7 @@ fn run(machine: Option<&Machine>, out: Out) -> Result<(), String> {
     });
     // Not waited for: a frame still on its way would hold it up.
     runtime.shutdown_background();
+    screen::forget_in_flight();
     drop(view);
     drop(raw);
     if let Err(e) = &result {

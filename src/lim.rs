@@ -123,6 +123,64 @@ pub fn delete(kind: Kind, id: &str) -> Result<(), String> {
     run(&[kind.lim(), "delete", id, "--quiet"]).map(drop)
 }
 
+/// The machine `lim` remembers for this folder's workspace (its git
+/// repository, or a folder named with `lim set-workspace-dir`): the last one
+/// created there, of any kind, that still runs. It is what an agent working
+/// here drives.
+pub fn here() -> Result<Machine, String> {
+    let kinds = [Kind::Windows, Kind::Macos, Kind::Iphone, Kind::Android];
+    // Never one made in its place: `get` would make one for a remembered
+    // machine that is gone.
+    let asked = std::thread::scope(|scope| {
+        kinds
+            .map(|kind| {
+                scope.spawn(move || {
+                    lim(&[kind.lim(), "get", "--json", "--no-create", "--no-daemon"])
+                })
+            })
+            .map(|thread| {
+                thread
+                    .join()
+                    .unwrap_or_else(|_| Err("lim broke off".into()))
+            })
+    });
+    let (mut failed, mut answered) = (None, 0);
+    let mut found = vec![];
+    for (kind, answer) in kinds.into_iter().zip(asked) {
+        match answer {
+            Ok(record) => {
+                answered += 1;
+                found.extend(remembered(kind, &record));
+            }
+            Err(e) => failed = failed.or(Some(e)),
+        }
+    }
+    // The newest: an ISO time sorts as text.
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    match (found.pop(), failed) {
+        (Some((_, machine)), _) => Ok(machine),
+        // No kind answered: lim's trouble, not a workspace without one.
+        (None, Some(e)) if answered == 0 => Err(e),
+        (None, _) => Err(
+            "no machine was created in this workspace. Start one here with \
+             `lim ios create` (or android, windows, macos), or name one: sidescreen open <id>"
+                .into(),
+        ),
+    }
+}
+
+/// The machine in what `get` answered, with when it was made. With none
+/// remembered `get` lists the organization's, which are not this workspace's.
+fn remembered(kind: Kind, record: &Value) -> Option<(String, Machine)> {
+    if !record.is_object() || record.get("items").is_some() {
+        return None;
+    }
+    let machine = Machine::from_record(kind, record).ok()?;
+    let inner = record.get("instance").unwrap_or(record);
+    let made = inner.pointer("/metadata/createdAt").and_then(Value::as_str);
+    Some((made.unwrap_or("").to_owned(), machine))
+}
+
 /// The running machines sidescreen started, asking for all the kinds at once.
 pub fn started() -> Result<Vec<Value>, String> {
     let kinds = [Kind::Windows, Kind::Macos, Kind::Iphone, Kind::Android];
@@ -201,6 +259,27 @@ mod tests {
         let machine = Machine::from_record(Kind::Iphone, &record).unwrap();
         assert_eq!(machine.token, "s");
         assert!(Machine::from_record(Kind::Iphone, &json!({ "status": {} })).is_err());
+    }
+
+    #[test]
+    fn only_one_remembered_machine_is_the_workspaces() {
+        let record = |id: &str| {
+            json!({
+                "metadata": { "id": id, "createdAt": "2026-12-18T01:00:00Z" },
+                "status": { "endpointWebSocketUrl": "wss://x", "streamToken": "s" },
+            })
+        };
+        let (made, machine) = remembered(Kind::Iphone, &record("ios_1")).unwrap();
+        assert_eq!(
+            (made.as_str(), machine.id.as_str()),
+            ("2026-12-18T01:00:00Z", "ios_1")
+        );
+        // None remembered: a list of everyone's.
+        assert!(remembered(Kind::Iphone, &json!([record("ios_2")])).is_none());
+        assert!(remembered(Kind::Iphone, &json!({ "items": [record("ios_2")] })).is_none());
+        // Remembered, and stopped since.
+        let stopped = json!({ "metadata": { "id": "ios_3" }, "status": { "state": "terminated" } });
+        assert!(remembered(Kind::Iphone, &stopped).is_none());
     }
 
     #[test]

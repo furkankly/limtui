@@ -18,6 +18,35 @@ const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1003h\x1b[?1006h\x1b[?10
 const LEAVE: &[u8] =
     b"\x1b_Ga=d,d=A,q=2\x1b\\\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l";
 
+/// The frame given to the terminal or the host and not yet answered for, which
+/// nobody else would remove should this end first; and whether it is ending.
+static IN_FLIGHT: Mutex<(Option<String>, bool)> = Mutex::new((None, false));
+
+fn in_flight() -> MutexGuard<'static, (Option<String>, bool)> {
+    IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Removes a frame still on its way, and makes no more: this is ending, and a
+/// thread still drawing would leave its next one behind.
+pub fn forget_in_flight() {
+    let mut flight = in_flight();
+    flight.1 = true;
+    if let Some(name) = flight.0.take() {
+        unlink(&name);
+    }
+}
+
+/// Puts a frame in shared memory and notes it as on its way, unless this is ending.
+fn share_in_flight(name: &str, pixels: &[u8]) -> Result<bool, String> {
+    let mut flight = in_flight();
+    if flight.1 {
+        return Ok(false);
+    }
+    share(name, pixels)?;
+    flight.0 = Some(name.to_owned());
+    Ok(true)
+}
+
 /// A terminal that has not answered by now will not.
 const ANSWER: Duration = Duration::from_millis(500);
 
@@ -254,10 +283,14 @@ impl Screen {
         let mut state = self.state();
         state.frames += 1;
         let name = format!("/sidescreen-{}-{}", std::process::id(), state.frames % 64);
-        if let Err(e) = share(&name, &pixels) {
-            self.stats.refused.fetch_add(1, Relaxed);
-            *self.stats.refusal.lock().unwrap() = e;
-            return;
+        match share_in_flight(&name, &pixels) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                self.stats.refused.fetch_add(1, Relaxed);
+                *self.stats.refusal.lock().unwrap() = e;
+                return;
+            }
         }
         let moved = state.window != window || state.place != place;
         (state.window, state.place) = (window, place);
@@ -298,6 +331,7 @@ impl Screen {
             .unwrap_or_else(|e| e.into_inner());
         let taken = state.taken;
         drop(state);
+        in_flight().0.take();
         if late.timed_out() {
             self.stats.unanswered.fetch_add(1, Relaxed);
         }

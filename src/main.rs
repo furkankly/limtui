@@ -24,6 +24,8 @@ const USAGE: &str = "\
 See and use a cloud machine from your terminal.
 
 Usage:
+  sidescreen                                         Show the machine lim last started in
+                                                     this workspace: the one an agent here uses
   sidescreen windows|macos|iphone|android [--keep]   Start a machine and show it
   sidescreen open <id>                               Show a machine that already runs
   sidescreen ls                                      The machines sidescreen started, as JSON
@@ -39,7 +41,8 @@ It draws in the terminal it runs in, which must show pictures the way kitty
 does: Ghostty, kitty and Rex do.
 
 In the view, Ctrl+Q closes it, and on a phone the Home key goes to the home
-screen. Closing the view deletes the machine it started, not one it opened.";
+screen. Closing the view deletes the machine it started, not one it opened
+or found in the workspace.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -60,7 +63,7 @@ fn run(args: &[String]) -> Result<(), String> {
         .iter()
         .map(String::as_str)
         .partition(|a| a.starts_with('-'));
-    if flags.iter().any(|f| matches!(*f, "-h" | "--help")) || words.is_empty() {
+    if flags.iter().any(|f| matches!(*f, "-h" | "--help")) {
         println!("{USAGE}");
         return Ok(());
     }
@@ -100,6 +103,15 @@ fn run(args: &[String]) -> Result<(), String> {
             .filter_map(|m| m["id"].as_str())
             .try_for_each(|id| lim::delete(kind_of(id)?, id)),
         ["stop", id] => lim::delete(kind_of(id)?, id),
+        [] | ["here"] => {
+            check()?;
+            let machine = lim::here()?;
+            told(
+                "machine",
+                json!({ "id": machine.id, "kind": machine.kind.name() }),
+            );
+            player::play(&machine, out)
+        }
         ["open", id] => {
             check()?;
             let machine = lim::get(kind_of(id)?, id)?;

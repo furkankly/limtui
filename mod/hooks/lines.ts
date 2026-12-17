@@ -165,3 +165,29 @@ export function unseen(lines: readonly Numbered[], seen: number): { lines: strin
   }
   return { lines: fresh, seen: highest }
 }
+
+/** `lim`'s name for each kind, as an id starts with it. */
+const LIM_KINDS = ['ios', 'android', 'windows', 'macos'] as const
+export type LimKind = (typeof LIM_KINDS)[number]
+
+/** What a shell command asks `lim` to do with a machine: each `lim <kind> create|delete`. */
+export type LimAct = { kind: LimKind; does: 'create' | 'delete'; id?: string }
+
+export function limActs(command: string): LimAct[] {
+  const acts: LimAct[] = []
+  const pattern = /(?:^|[\s;&|(`$])(?:npx\s+(?:-y\s+)?)?lim\s+(ios|android|windows|macos)\s+(create|delete)\b([^;&|)`\n]*)/g
+  for (const [, kind, does, rest = ''] of command.matchAll(pattern)) {
+    const id = machineIn(rest, kind as LimKind)
+    acts.push({ kind: kind as LimKind, does: does as LimAct['does'], ...(id ? { id } : {}) })
+  }
+  return acts
+}
+
+/** The first machine id of a kind in some text: `ios_euca_01ma2vt9v9e8ka2mqrntbhyy56`. */
+export function machineIn(text: string, kind?: LimKind): string | undefined {
+  const kinds = kind ?? LIM_KINDS.join('|')
+  return new RegExp(`\\b(?:${kinds})_[a-z0-9]+_[a-z0-9]{8,}\\b`).exec(text)?.[0]
+}
+
+/** Limrun's MCP tools that start a machine or show one, whatever prefix the server is installed under. */
+export const LIMRUN_MCP = /^mcp__(?:.*_)?limrun__(?:stream-device|create-ios-simulator|create-android-emulator|create-macos-instance)$/

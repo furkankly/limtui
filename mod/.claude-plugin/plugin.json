@@ -10,6 +10,12 @@
       "title": "sidescreen binary",
       "description": "Path to the sidescreen binary, or its name if it is on PATH",
       "default": "sidescreen"
+    },
+    "follow": {
+      "type": "boolean",
+      "title": "follow the agent",
+      "description": "Show a machine in the pane when the agent starts one with lim or Limrun's MCP server, or asks Limrun to show one",
+      "default": true
     }
   },
   "types": "./types/index.d.ts"

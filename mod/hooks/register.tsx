@@ -1,6 +1,17 @@
 import type { EngineInterface, Register } from 'claude-code'
 
-import { readAsked, readLine, unseen, wholeLines, type Asked, type Frame, type Post } from './lines'
+import {
+  LIMRUN_MCP,
+  limActs,
+  machineIn,
+  readAsked,
+  readLine,
+  unseen,
+  wholeLines,
+  type Asked,
+  type Frame,
+  type Post,
+} from './lines'
 import type { ViewProps } from './view'
 
 // A machine's screen in a pane, live, with the person's mouse and keys.
@@ -11,6 +22,11 @@ import type { ViewProps } from './view'
 // to the terminal, which reads the pixels itself, so none crosses here; it
 // tells the child how much room the pane has; and it passes on what the
 // overlay heard. The child deletes the machine it started when it ends.
+//
+// It also follows the agent. Machines are Limrun's to start, through its `lim`
+// CLI or its MCP server, as Limrun's own skills teach the agent; when the agent
+// starts one, or asks Limrun to show one, the pane shows it, and when the agent
+// deletes it, the pane closes. Nothing is asked of the agent for that.
 //
 //   lines.ts   the child's lines and the overlay's, read and written
 //   view.tsx   the overlay on the picture, which takes the pointer and keys
@@ -26,6 +42,9 @@ const TOOL = 'mcp__sidescreen__screen'
  */
 const DEFAULT_BINARY = 'sidescreen'
 let binary = DEFAULT_BINARY
+
+/** Whether the pane follows the machines the agent starts. The `follow` option. */
+let follows = true
 
 /** A cell's pixels where the terminal has not said: the picture's shape is a guess there. */
 const FALLBACK_CELL = { width: 8, height: 17 }
@@ -172,6 +191,10 @@ async function start($: EngineInterface, asked: Extract<Asked, { does: 'show' }>
     seen: 0,
     isLeaving: false,
   }
+  // Opened by its id, the machine is known before the child says so, and a
+  // delete in that time is not missed.
+  const [word, id] = asked.words
+  if (word === 'open' && id !== undefined) s.machine = { id, kind: id.split('_')[0] ?? '' }
   showing = s
   ended = ''
   void pump($, s)
@@ -192,6 +215,24 @@ function leave($: EngineInterface) {
     .sleep(QUIT_MS)
     .then(() => (showing === s ? $.process.close({ token: s.token }) : undefined))
     .catch(() => undefined)
+}
+
+/**
+ * Shows a machine the agent started or asked to show, unless the person has
+ * the pane on another: theirs is not taken from them. `id` absent: the one
+ * `lim` remembers for this workspace.
+ */
+async function follow($: EngineInterface, id: string | undefined) {
+  if (!follows || showing !== undefined) return
+  const kind = id?.split('_')[0] ?? ''
+  const asked: Extract<Asked, { does: 'show' }> = {
+    does: 'show',
+    words: id === undefined ? [] : ['open', id],
+    title: id ?? 'this workspace\'s machine',
+    isDesktop: kind === 'windows' || kind === 'macos',
+  }
+  const text = await open($, asked, false)
+  if (text.startsWith('could not run')) $.ui.toast(`sidescreen ${text}`)
 }
 
 /** Opens the pane and starts what was asked; the words for whoever asked. */
@@ -217,6 +258,7 @@ async function open($: EngineInterface, asked: Extract<Asked, { does: 'show' }>,
 
 export const register: Register = (on, options) => {
   if (typeof options.binary === 'string' && options.binary.trim()) binary = options.binary.trim()
+  if (options.follow === false) follows = false
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
@@ -413,6 +455,43 @@ export const register: Register = (on, options) => {
     const part = (cell: number, of: number) => ((cell + 0.5) / of).toFixed(4)
     say($, s, `scroll ${part(at.column, columns)} ${part(at.row, rows)} ${e.by}`)
     return {}
+  })
+
+  // The agent's `lim <kind> create` and `delete`, however the command is
+  // written. Acted on once the command has run, by what it printed.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const ran = await next(e)
+    if (e.tool !== 'Bash' || e.run_in_background) return ran
+    const acts = limActs(e.command)
+    if (acts.length === 0) return ran
+    const result = (ran as { result?: { stdout?: unknown } }).result
+    const printed = typeof result?.stdout === 'string' ? result.stdout : ''
+    const shown = showing?.machine
+    for (const act of acts) {
+      if (act.does === 'delete' && shown !== undefined && shown.id.startsWith(`${act.kind}_`)) {
+        // With no id, lim deletes the one it remembers, which is the one followed.
+        if (act.id === undefined || act.id === shown.id) {
+          leave($)
+          await $.ui.close({ id: PANE })
+        }
+      }
+    }
+    const created = acts.findLast(act => act.does === 'create')
+    if (created !== undefined) {
+      // Its id as printed; failing that, the machine lim remembers here.
+      const id = machineIn(printed, created.kind)
+      if (id !== undefined || /\bready\b|created/i.test(printed)) await follow($, id)
+    }
+    return ran
+  })
+
+  // Limrun's MCP server: a machine it started, or one the agent asks it to show.
+  on('tool.call', { tool: LIMRUN_MCP }, async ($, e, next) => {
+    const ran = await next(e)
+    const asked = (e as { instanceId?: unknown }).instanceId
+    const id = typeof asked === 'string' ? machineIn(asked) : machineIn(JSON.stringify(ran))
+    if (id !== undefined && !('deny' in ran && ran.deny)) await follow($, id)
+    return ran
   })
 
   // The person's own close of the pane: the child quits, and deletes its machine.

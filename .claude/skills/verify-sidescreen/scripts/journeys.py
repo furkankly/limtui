@@ -281,6 +281,9 @@ def pipe(run):
             seen = len(host.frames)
             host.wait(lambda: len(host.frames) >= seen + 2, 3, "the next frame without an answer")
             left = there(host.frames[seen]["shm"])
+            # The frame waiting now is read before it is said to be shown:
+            # a host that says so takes on its removal.
+            host._take(host.frames[-1])
             host.answer = "shown"
             host.send("shown")
             assert not left, "a frame nobody answered for was left in shared memory"
@@ -391,6 +394,43 @@ def pipe(run):
         finally:
             broken.close()
 
+    def here():
+        env = {"STAND_IN": str(run.stand_in), "PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}"}
+        silent = socket.create_server(("127.0.0.1", 0))
+        (run.stand_in / "url").write_text(f"ws://127.0.0.1:{silent.getsockname()[1]}/")
+        for old in run.stand_in.glob("here-*"):
+            old.unlink()
+
+        def shown():
+            (run.stand_in / "asked").unlink(missing_ok=True)
+            found = Host([str(run.binary), "--pipe"], env)
+            try:
+                line = found.wait(lambda: found.said("machine") or found.said("error"), 10, "machine or error")[0]
+                found.send("quit")
+                status = found.finish(10)
+                return line, status, (run.stand_in / "asked").read_text()
+            finally:
+                found.close()
+
+        try:
+            # None remembered: get lists another workspace's, which is not taken.
+            line, status, asked = shown()
+            assert status == 1 and "no machine was created in this workspace" in line.get("text", ""), line
+            for kind in ("ios", "android", "windows", "macos"):
+                assert f"{kind} get --json --no-create --no-daemon" in asked, f"{kind} not asked: {asked}"
+            # Two remembered: the newer, and it is not deleted on quit.
+            (run.stand_in / "here-ios").write_text("2026-12-18T01:00:00Z")
+            (run.stand_in / "here-windows").write_text("2026-12-18T02:00:00Z")
+            line, status, asked = shown()
+            assert (line.get("id"), line.get("kind"), status) == ("windows_standin_01", "windows", 0), (line, status)
+            words = [line.split()[1] for line in asked.splitlines()]
+            assert set(words) == {"get"}, f"it did more than ask: {asked}"
+        finally:
+            silent.close()
+            for old in run.stand_in.glob("here-*"):
+                old.unlink()
+
+    run.check("pipe-here", here)
     run.check("pipe-closed", closed)
     run.check("pipe-machine", machine)
     run.check("pipe-error", failed)

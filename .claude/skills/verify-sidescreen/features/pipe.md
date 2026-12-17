@@ -18,6 +18,9 @@ pretend phone in a pane.
 - `pipe-typing` text, also outside ASCII, and named keys arrive.
 - `pipe-nonsense` lines it cannot read do not end it and reach nothing.
 - `pipe-quit` `quit` ends it with status 0, with nothing but JSON lines on stdout and nothing left in shared memory.
+- `pipe-here` with no machine named, it shows the one `lim` remembers for the
+  workspace, the newest of any kind, asking only `get --no-create`; a list from
+  `get` (nothing remembered) is no machine; it deletes nothing.
 - `pipe-closed` the host going away ends it.
 - `pipe-machine` with the `lim` stand-in: it says it starts, which machine, and that it deletes it; it deletes it, and writes no token.
 - `pipe-error` a machine that cannot be reached ends it with status 1 and an `error` line.
@@ -27,6 +30,10 @@ pretend phone in a pane.
 - In Claude Code with the mod loaded: `/sidescreen demo`, `/sidescreen iphone`, and so on;
   `/sidescreen close` or the pane's close button deletes the machine.
 - The model has a tool for the same, `mcp__sidescreen__screen`, whose `open` goes through permission.
+- Following the agent: when it runs `lim <kind> create`, or Limrun's MCP server
+  starts or streams a machine, the pane opens on it unasked; `lim <kind> delete`
+  of that machine closes it. Off with the plugin's `follow` option. An unasked
+  pane is placed only in a terminal of 144 columns or more; narrower, it waits.
 
 ## Driving it with verify
 
@@ -46,5 +53,11 @@ Preconditions: none.
 - Claude Code draws pictures only in kitty and Ghostty. In Rex the pane shows
   its alt text and every frame is dropped, which is correct.
 - In `claude plugin test` a pane is drawn again only when the test reads it.
+- **A fake `lim` on `PATH` does not reach a live agent.** Claude Code's Bash
+  loads the person's shell profile, which puts the real `lim` first. On
+  2026-12-18 a test agent so created a real iPhone (deleted a minute later).
+  Following was proven on it: `lim ios create` opened `sidescreen open <id>`,
+  and `lim ios delete <id>` ended it. Drive following through
+  `claude plugin test mod` instead, or with a real machine on purpose.
 - A new Claude Code in a folder it has not been told to trust asks first. Start
   it in a folder it trusts; do not answer that question for the person.
