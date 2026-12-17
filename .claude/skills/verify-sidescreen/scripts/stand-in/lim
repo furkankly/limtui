@@ -1,0 +1,14 @@
+#!/bin/sh
+# Stands in for `lim`: writes down what it was asked, and starts nothing.
+# STAND_IN is a folder; its url file says where the pretend machine listens.
+echo "$*" >>"$STAND_IN/asked"
+record() {
+  printf '{"metadata":{"id":"%s","displayName":"sidescreen"},"status":{"state":"ready","endpointWebSocketUrl":"%s","streamToken":"stream","token":"control"}}' \
+    "$1_standin_01" "$(cat "$STAND_IN/url")"
+}
+case "$2" in
+create | get) record "$1" ;;
+list) printf '['; [ "$1" = ios ] && record ios; printf ']' ;;
+delete) ;;
+*) echo "stand-in: $* is not written" >&2; exit 1 ;;
+esac

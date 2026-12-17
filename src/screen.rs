@@ -1,0 +1,444 @@
+//! The terminal as a screen: each frame goes through shared memory, with the
+//! kitty graphics protocol carrying only its name.
+
+use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use libwebrtc::video_frame::{BoxVideoFrame, VideoFormatType, native::VideoFrameBufferExt};
+
+use crate::control::Point;
+
+/// The other screen, no cursor, every mouse move, in pixels where known.
+const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?1016$p";
+const LEAVE: &[u8] =
+    b"\x1b_Ga=d,d=A,q=2\x1b\\\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l";
+
+/// A terminal that has not answered by now will not.
+const ANSWER: Duration = Duration::from_millis(500);
+
+/// Looks at each frame shown: its RGBA bytes, width and height.
+pub type Probe = Box<dyn Fn(&[u8], usize, usize) + Send + Sync>;
+
+pub struct Screen {
+    state: Mutex<State>,
+    answered: Condvar,
+    probe: Option<Probe>,
+    pub stats: Stats,
+}
+
+#[derive(Default)]
+pub struct Stats {
+    pub shown: AtomicU64,
+    pub refused: AtomicU64,
+    pub unanswered: AtomicU64,
+    /// Scaling, colours and the copy into shared memory.
+    pub prepare_us: AtomicU64,
+    /// From the escape sequence to the terminal's answer.
+    pub terminal_us: AtomicU64,
+    pub refusal: Mutex<String>,
+    pub size: Mutex<String>,
+}
+
+#[derive(Default)]
+struct State {
+    waiting: bool,
+    mouse_in_pixels: bool,
+    frames: u64,
+    place: Place,
+    window: Window,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Window {
+    columns: u32,
+    rows: u32,
+    width: u32,
+    height: u32,
+}
+
+/// Where the picture is, in the terminal's pixels, and the device's size.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Place {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    device: (u32, u32),
+}
+
+impl Place {
+    /// The largest that fits, in the middle, at the edge of a cell.
+    fn fit(window: Window, device: (u32, u32)) -> Self {
+        let (w, h) = (f64::from(device.0), f64::from(device.1));
+        let scale = (f64::from(window.width) / w).min(f64::from(window.height) / h);
+        // Even, because the video's colours come in pairs of pixels.
+        let even = |n: f64| ((n as u32) & !1).max(2);
+        let (width, height) = (even(w * scale), even(h * scale));
+        let (cw, ch) = window.cell();
+        let middle =
+            |space: u32, size: u32, cell: u32| space.saturating_sub(size) / 2 / cell * cell;
+        Self {
+            x: middle(window.width, width, cw),
+            y: middle(window.height, height, ch),
+            width,
+            height,
+            device,
+        }
+    }
+
+    fn point(&self, x: i32, y: i32, clamp: bool) -> Option<Point> {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let (mut x, mut y) = (x - self.x as i32, y - self.y as i32);
+        if w == 0 || h == 0 {
+            return None;
+        }
+        if clamp {
+            (x, y) = (x.clamp(0, w - 1), y.clamp(0, h - 1));
+        } else if !(0..w).contains(&x) || !(0..h).contains(&y) {
+            return None;
+        }
+        let (dw, dh) = self.device;
+        Some(Point {
+            x: x * dw as i32 / w,
+            y: y * dh as i32 / h,
+            width: dw as u16,
+            height: dh as u16,
+        })
+    }
+}
+
+impl Window {
+    fn now() -> Option<Self> {
+        let mut s: libc::winsize = unsafe { std::mem::zeroed() };
+        let got = unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut s) };
+        let window = Self {
+            columns: s.ws_col.into(),
+            rows: s.ws_row.into(),
+            width: s.ws_xpixel.into(),
+            height: s.ws_ypixel.into(),
+        };
+        let known = window.columns > 0 && window.rows > 0 && window.width > 0 && window.height > 0;
+        (got == 0 && known).then_some(window)
+    }
+
+    fn cell(&self) -> (u32, u32) {
+        let each = |pixels: u32, cells: u32| (pixels / cells.max(1)).max(1);
+        (each(self.width, self.columns), each(self.height, self.rows))
+    }
+}
+
+impl Screen {
+    pub fn new(probe: Option<Probe>) -> Result<Self, String> {
+        Window::now().ok_or("this terminal does not say its size in pixels")?;
+        Ok(Self {
+            state: Mutex::default(),
+            answered: Condvar::new(),
+            probe,
+            stats: Stats::default(),
+        })
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn show(&self, frame: &BoxVideoFrame) {
+        let Some(window) = Window::now() else { return };
+        let started = Instant::now();
+        let device = (frame.buffer.width(), frame.buffer.height());
+        let place = Place::fit(window, device);
+        let (w, h) = (place.width as usize, place.height as usize);
+
+        let mut small = frame.buffer.to_i420();
+        if device != (place.width, place.height) {
+            small = small.scale(w as i32, h as i32);
+        }
+        let mut pixels = vec![0; w * h * 4];
+        // libyuv names the bytes of a little-endian word: ABGR is R, G, B, A.
+        let format = VideoFormatType::ABGR;
+        VideoFrameBufferExt::to_argb(
+            &small,
+            format,
+            &mut pixels,
+            place.width * 4,
+            w as i32,
+            h as i32,
+        );
+
+        let mut state = self.state();
+        state.frames += 1;
+        let name = format!("/sidescreen-{}-{}", std::process::id(), state.frames % 64);
+        if let Err(e) = share(&name, &pixels) {
+            self.stats.refused.fetch_add(1, Relaxed);
+            *self.stats.refusal.lock().unwrap() = e;
+            return;
+        }
+        let moved = state.window != window || state.place != place;
+        (state.window, state.place) = (window, place);
+        // Two pictures take turns, so one is always on the screen.
+        let (new, old) = if state.frames.is_multiple_of(2) {
+            (1, 2)
+        } else {
+            (2, 1)
+        };
+        let (cw, ch) = window.cell();
+        let (column, row) = (place.x / cw + 1, place.y / ch + 1);
+        let mut out = String::from("\x1b[?2026h");
+        if moved {
+            out += "\x1b[2J";
+        }
+        out += &format!(
+            "\x1b[{row};{column}H\x1b_Ga=T,t=s,f=32,s={w},v={h},S={},i={new},p=1,C=1;{}\x1b\\\
+             \x1b_Ga=d,d=I,i={old},q=2\x1b\\\x1b[?2026l",
+            pixels.len(),
+            base64(name.as_bytes()),
+        );
+        state.waiting = true;
+        let prepared = Instant::now();
+        if write(out.as_bytes()).is_err() {
+            return;
+        }
+        // The next frame waits for this one, which sets the pace.
+        let (state, late) = self
+            .answered
+            .wait_timeout_while(state, ANSWER, |s| s.waiting)
+            .unwrap_or_else(|e| e.into_inner());
+        drop(state);
+        if late.timed_out() {
+            self.stats.unanswered.fetch_add(1, Relaxed);
+            unlink(&name);
+            return;
+        }
+        let us = |d: Duration| d.as_micros() as u64;
+        self.stats
+            .prepare_us
+            .fetch_add(us(prepared - started), Relaxed);
+        self.stats
+            .terminal_us
+            .fetch_add(us(prepared.elapsed()), Relaxed);
+        *self.stats.size.lock().unwrap() = format!("{}x{} as {w}x{h}", device.0, device.1);
+        if let Some(probe) = &self.probe {
+            probe(&pixels, w, h);
+        }
+    }
+
+    pub fn answer(&self, answer: Result<(), String>) {
+        match answer {
+            Ok(()) => self.stats.shown.fetch_add(1, Relaxed),
+            Err(why) => {
+                *self.stats.refusal.lock().unwrap() = why;
+                self.stats.refused.fetch_add(1, Relaxed)
+            }
+        };
+        self.state().waiting = false;
+        self.answered.notify_all();
+    }
+
+    pub fn mouse_in_pixels(&self, on: bool) {
+        self.state().mouse_in_pixels = on;
+    }
+
+    /// The device's point under the mouse. `clamp`: a drag that left the
+    /// picture goes on at its edge.
+    pub fn point(&self, x: i32, y: i32, clamp: bool) -> Option<Point> {
+        let state = self.state();
+        let (cw, ch) = state.window.cell();
+        let (x, y) = if state.mouse_in_pixels {
+            (x, y)
+        } else {
+            // The middle of the cell.
+            (x * cw as i32 + cw as i32 / 2, y * ch as i32 + ch as i32 / 2)
+        };
+        state.place.point(x, y, clamp)
+    }
+}
+
+/// Whether this terminal can show a device: asks it to take one pixel the way
+/// every frame will come.
+pub fn check() -> Result<(), String> {
+    let _raw = Raw::enter()?;
+    Window::now().ok_or("this terminal does not say its size in pixels")?;
+    let name = format!("/sidescreen-{}-check", std::process::id());
+    share(&name, &[0; 4])?;
+    // Every terminal answers the second question, so the wait is short.
+    let ask = format!(
+        "\x1b_Ga=q,i=9,t=s,f=32,s=1,v=1,S=4;{}\x1b\\\x1b[c",
+        base64(name.as_bytes())
+    );
+    let _ = write(ask.as_bytes());
+    let said = listen_until(b'c', Duration::from_secs(2));
+    unlink(&name);
+    let said = String::from_utf8_lossy(&said);
+    if said.contains("i=9;OK") {
+        return Ok(());
+    }
+    Err(
+        "this terminal cannot show the picture. Ghostty, kitty and Rex can, \
+         on this computer and not over SSH"
+            .into(),
+    )
+}
+
+/// What the terminal answers, up to `end` or until it has had its time.
+fn listen_until(end: u8, time: Duration) -> Vec<u8> {
+    let (started, mut said) = (Instant::now(), vec![]);
+    while let Some(left) = time.checked_sub(started.elapsed()) {
+        let mut stdin = libc::pollfd {
+            fd: libc::STDIN_FILENO,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let mut chunk = [0u8; 256];
+        let got = unsafe {
+            if libc::poll(&mut stdin, 1, left.as_millis() as i32) <= 0 {
+                break;
+            }
+            libc::read(libc::STDIN_FILENO, chunk.as_mut_ptr().cast(), chunk.len())
+        };
+        if got <= 0 {
+            break;
+        }
+        said.extend(&chunk[..got as usize]);
+        if said.ends_with(&[end]) {
+            break;
+        }
+    }
+    said
+}
+
+/// The terminal in raw mode, put back when dropped.
+pub struct Raw(libc::termios);
+
+impl Raw {
+    pub fn enter() -> Result<Self, String> {
+        let mut old = unsafe { std::mem::zeroed::<libc::termios>() };
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut old) } != 0 {
+            return Err("run this in a terminal".into());
+        }
+        let mut raw = old;
+        unsafe {
+            libc::cfmakeraw(&mut raw);
+            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw);
+        }
+        Ok(Self(old))
+    }
+}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        // Discards what the terminal still says, or the shell would read it.
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.0) };
+    }
+}
+
+/// The terminal given over to the picture, and given back when dropped.
+pub struct View;
+
+impl View {
+    pub fn open() -> Self {
+        let _ = write(ENTER);
+        Self
+    }
+}
+
+impl Drop for View {
+    fn drop(&mut self) {
+        let _ = write(LEAVE);
+    }
+}
+
+pub fn write(bytes: &[u8]) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
+    out.write_all(bytes)?;
+    out.flush()
+}
+
+/// Puts the pixels in shared memory. The terminal removes it once read.
+fn share(name: &str, pixels: &[u8]) -> Result<(), String> {
+    let c = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
+    let failed = |what: &str| Err(format!("{what}: {}", std::io::Error::last_os_error()));
+    unsafe {
+        libc::shm_unlink(c.as_ptr());
+        let flags = libc::O_CREAT | libc::O_EXCL | libc::O_RDWR;
+        let fd = libc::shm_open(c.as_ptr(), flags, 0o600);
+        if fd < 0 {
+            return failed("shm_open");
+        }
+        if libc::ftruncate(fd, pixels.len() as libc::off_t) != 0 {
+            libc::close(fd);
+            return failed("ftruncate");
+        }
+        let write = libc::PROT_READ | libc::PROT_WRITE;
+        let at = libc::mmap(
+            std::ptr::null_mut(),
+            pixels.len(),
+            write,
+            libc::MAP_SHARED,
+            fd,
+            0,
+        );
+        libc::close(fd);
+        if at == libc::MAP_FAILED {
+            return failed("mmap");
+        }
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), at.cast::<u8>(), pixels.len());
+        libc::munmap(at, pixels.len());
+    }
+    Ok(())
+}
+
+fn unlink(name: &str) {
+    if let Ok(c) = std::ffi::CString::new(name) {
+        unsafe { libc::shm_unlink(c.as_ptr()) };
+    }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for three in bytes.chunks(3) {
+        let n = three.iter().fold(0u32, |n, b| n << 8 | u32::from(*b)) << (8 * (3 - three.len()));
+        for i in 0..4 {
+            let six = (n >> (18 - 6 * i) & 63) as usize;
+            out.push(if i <= three.len() {
+                SET[six] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WINDOW: Window = Window {
+        columns: 100,
+        rows: 50,
+        width: 1000,
+        height: 1000,
+    };
+
+    #[test]
+    fn a_phone_stands_in_the_middle_and_its_corners_map_back() {
+        let place = Place::fit(WINDOW, (1206, 2622));
+        assert_eq!((place.height, place.y), (1000, 0));
+        assert_eq!((place.width, place.x), (458, 270));
+        let at = |x, y| place.point(x, y, false).map(|p| (p.x, p.y));
+        assert_eq!(at(270, 0), Some((0, 0)));
+        assert_eq!(at(269, 0), None);
+        let last = place.point(5000, 5000, true).unwrap();
+        assert!(last.x >= 1203 && last.x < 1206 && last.y >= 2619 && last.y < 2622);
+    }
+
+    #[test]
+    fn base64_pads() {
+        assert_eq!(base64(b"/a"), "L2E=");
+        assert_eq!(base64(b"/ab"), "L2Fi");
+        assert_eq!(base64(b"/abc"), "L2FiYw==");
+    }
+}

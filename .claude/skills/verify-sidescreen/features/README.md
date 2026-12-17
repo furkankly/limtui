@@ -1,0 +1,44 @@
+# sidescreen verification map
+
+The maintained source for what a person gets from sidescreen. `$V` is
+`.claude/skills/verify-sidescreen/scripts/verify`, run from the repository
+root.
+
+## Baseline preconditions
+
+- `$V doctor` passes.
+- Never drive a machine or a pane this run did not start.
+
+## Driving conventions
+
+- Free journeys use the pretend phone (`sidescreen demo`) or the stand-in for
+  `lim` (`scripts/stand-in/lim`), which writes down what it was asked.
+- Points are fractions of the picture, so a check holds at any size.
+
+## Proof and skip reporting
+
+- Show what the device got or shows, not what was sent.
+- Name the check's ID with each piece of evidence.
+- A path that was not run is not verified: say which was.
+
+## Feature entry contract
+
+An H1 and one paragraph on what a person sees, then four H2 sections:
+`Sub-features`, `How to get to it (user POV)`, `Driving it with verify`, and
+`Gotchas`.
+
+## Features
+
+| Feature | Journeys | Last run, 2026-12-18 |
+|---|---|---|
+| [The picture](picture.md) | `picture`, `rex` | 6 pass |
+| [Mouse and keys](input.md) | `input` | 6 pass |
+| [Machines](machines.md) | `machines` | 10 pass |
+| [Real devices](devices.md) | `iphone`, `windows` | 5 and 4 pass |
+
+## Not covered
+
+- macOS and Android devices.
+- A connection that drops and comes back: sidescreen does not reconnect.
+- Ghostty and kitty by themselves. The demo ran in Ghostty by hand on
+  2026-12-18, at 60 pictures a second.

@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Drives sidescreen as a person at a terminal does. See ../SKILL.md."""
+import contextlib, os, shutil, subprocess, sys, time
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from journeys import FREE, PAID  # noqa: E402
+from terminal import Terminal  # noqa: E402
+
+ROOT = HERE.parents[3]
+BINARY = ROOT / "target/release/sidescreen"
+os.environ["LIM_DISABLE_TELEMETRY"] = "1"
+
+
+class Run:
+    binary, scripts = BINARY, HERE
+
+    def __init__(self):
+        self.folder = ROOT / "target/verify" / time.strftime("%Y%m%d-%H%M%S")
+        self.stand_in = self.folder / "stand-in"
+        self.stand_in.mkdir(parents=True)
+        self.failed = False
+        latest = self.folder.parent / "latest"
+        latest.unlink(missing_ok=True)
+        latest.symlink_to(self.folder.name)
+
+    def evidence(self, name):
+        return self.folder / name
+
+    def text(self, path):
+        with contextlib.suppress(FileNotFoundError):
+            return Path(path).read_text()
+        return ""
+
+    def log(self, name):
+        return self.text(self.evidence(f"{name}.log"))
+
+    def command(self, *words):
+        out = subprocess.run(words, capture_output=True, text=True, timeout=60)
+        assert out.returncode == 0, f"{' '.join(words[:4])}: {out.stderr.strip()[-200:]}"
+        return out.stdout
+
+    @contextlib.contextmanager
+    def view(self, *words, env=None, name=None, **options):
+        log = self.evidence(f"{name or words[0]}.log")
+        terminal = Terminal([str(BINARY), *words], {"SIDESCREEN_LOG": str(log), **(env or {})}, **options)
+        try:
+            yield terminal
+        finally:
+            terminal.close()
+
+    def record(self, *columns):
+        line = "\t".join(columns)
+        print(line, flush=True)
+        with open(self.evidence("results.tsv"), "a") as file:
+            file.write(line + "\n")
+
+    def check(self, name, does):
+        try:
+            self.record("PASS", name, does() or "")
+        except Exception as error:
+            self.failed = True
+            self.record("FAIL", name, " ".join(f"{error or type(error).__name__}".split()))
+
+    def skip(self, name, why):
+        self.record("SKIP", name, why)
+
+
+def doctor():
+    bad = False
+
+    def say(fine, text):
+        nonlocal bad
+        bad |= not fine
+        print(("ok    " if fine else "FAIL  ") + text)
+
+    sources = [*ROOT.glob("src/*.rs"), ROOT / "Cargo.toml", ROOT / "Cargo.lock"]
+    if BINARY.exists():
+        newer = [p.name for p in sources if p.stat().st_mtime > BINARY.stat().st_mtime]
+        say(not newer, f"{BINARY} is newer than its sources" if not newer
+            else f"older than {', '.join(newer)}: run `cargo build --release`")
+    else:
+        say(False, "not built: run `cargo build --release`")
+    lim = shutil.which("lim")
+    signed_in = lim and subprocess.run(["lim", "ios", "list", "--json"], capture_output=True).returncode == 0
+    print(f"{'ok   ' if signed_in else 'info '} lim is {'signed in' if signed_in else 'missing or signed out: no paid journeys'}")
+    if signed_in and BINARY.exists():
+        left = subprocess.run([BINARY, "ls"], capture_output=True, text=True).stdout.strip()
+        say(left == "[]", "no machine is running" if left == "[]" else f"machines are running, and billed: {left}")
+    return int(bad)
+
+
+def main(words):
+    if words[:1] == ["doctor"]:
+        return doctor()
+    journeys = {**FREE, **PAID}
+    if words[:1] == ["run"] and set(words[1:]) <= set(journeys):
+        run = Run()
+        for name in words[1:] or FREE:
+            try:
+                journeys[name](run)
+            except Exception as error:
+                run.failed = True
+                run.record("STOP", name, " ".join(str(error).split()))
+        print(f"evidence: {run.folder}")
+        return int(run.failed)
+    print(f"usage: verify doctor | verify run [{' '.join(FREE)}] [{' '.join(PAID)}]\n"
+          f"       {', '.join(PAID)} start real machines, which cost minutes, so only by name")
+    return 2
+
+
+sys.exit(main(sys.argv[1:]))
