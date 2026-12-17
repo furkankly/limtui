@@ -2,6 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import {
   LIMRUN_MCP,
+  LIMRUN_MCP_DELETE,
   limActs,
   machineIn,
   readAsked,
@@ -491,6 +492,17 @@ export const register: Register = (on, options) => {
     const asked = (e as { instanceId?: unknown }).instanceId
     const id = typeof asked === 'string' ? machineIn(asked) : machineIn(JSON.stringify(ran))
     if (id !== undefined && !('deny' in ran && ran.deny)) await follow($, id)
+    return ran
+  })
+
+  // The agent deleting the shown machine through Limrun's MCP server.
+  on('tool.call', { tool: LIMRUN_MCP_DELETE }, async ($, e, next) => {
+    const ran = await next(e)
+    const asked = (e as { instanceId?: unknown }).instanceId
+    if (!('deny' in ran && ran.deny) && showing !== undefined && asked === showing.machine?.id) {
+      leave($)
+      await $.ui.close({ id: PANE })
+    }
     return ran
   })
 

@@ -59,5 +59,11 @@ Preconditions: none.
   Following was proven on it: `lim ios create` opened `sidescreen open <id>`,
   and `lim ios delete <id>` ended it. Drive following through
   `claude plugin test mod` instead, or with a real machine on purpose.
+- Through Limrun's MCP server, on a real iPhone (2026-12-18, about 3 minutes):
+  the test agent's `stream-device` call opened `sidescreen open <id>`, which
+  connected (control open; no frames, as Rex draws no images). `stream-device`
+  answers only `{instanceId, consoleUrl}`: no stream address or token. The
+  agent's `delete-instance` then ended the viewer; closing the pane on it was
+  added after, and is covered by `claude plugin test mod` alone.
 - A new Claude Code in a folder it has not been told to trust asks first. Start
   it in a folder it trusts; do not answer that question for the person.

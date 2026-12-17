@@ -77,7 +77,12 @@ test("Limrun's MCP tools are followed under any server name", async ($, on) => {
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.call({ tool: 'mcp__plugin_limrun_limrun__stream-device', instanceId: IOS } as never)
   expect(w.opened).toEqual([['sidescreen', 'open', IOS, '--pipe']])
-  await $.command.run(asked('close'))
+  // Another machine's delete leaves the pane; this one's closes it.
+  await $.tool.call({ tool: 'mcp__plugin_limrun_limrun__delete-instance', instanceId: WIN } as never)
+  expect(w.closed).toEqual([])
+  await $.tool.call({ tool: 'mcp__plugin_limrun_limrun__delete-instance', instanceId: IOS } as never)
+  expect(w.sent.at(-1)).toBe('quit')
+  expect(w.closed).toEqual(['sidescreen'])
   w.exit()
   await settle()
 })
