@@ -86,7 +86,7 @@ test('an MCP create is followed by the id it answered', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   w.answers({ content: [{ type: 'text', text: JSON.stringify({ instanceId: WIN, state: 'ready' }) }] })
-  await $.tool.call({ tool: 'mcp__limrun__create-ios-simulator' } as never)
+  await $.tool.call({ tool: 'mcp__plugin_limrun_limrun__create-windows-instance' } as never)
   expect(w.opened).toEqual([['sidescreen', 'open', WIN, '--pipe']])
   await $.command.run(asked('close'))
   w.exit()

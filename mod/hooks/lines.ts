@@ -190,4 +190,4 @@ export function machineIn(text: string, kind?: LimKind): string | undefined {
 }
 
 /** Limrun's MCP tools that start a machine or show one, whatever prefix the server is installed under. */
-export const LIMRUN_MCP = /^mcp__(?:.*_)?limrun__(?:stream-device|create-ios-simulator|create-android-emulator|create-macos-instance)$/
+export const LIMRUN_MCP = /^mcp__(?:.*_)?limrun__(?:stream-device|create-ios-simulator|create-android-emulator|create-macos-instance|create-windows-instance)$/
