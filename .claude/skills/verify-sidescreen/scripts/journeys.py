@@ -2,6 +2,7 @@
 import contextlib, json, os, re, signal, socket, struct, subprocess, time
 from pathlib import Path
 
+from host import Host, there
 from terminal import Terminal
 
 # The pretend phone's: red above, blue below, a white bar going down.
@@ -59,9 +60,9 @@ def picture(run):
         t.save(run.evidence("picture.png"))
 
 
-def touches(run):
+def touches(run, log="demo"):
     """(action, x, y) for every touch the pretend phone got."""
-    for line in re.findall(r"device got \[(.*)\]", run.log("demo")):
+    for line in re.findall(r"device got \[(.*)\]", run.log(log)):
         m = bytes(map(int, line.split(", ")))
         if m[0] == 2:
             yield m[1], *struct.unpack_from("<ii", m, 10)
@@ -229,6 +230,172 @@ def machines(run):
     silent.close()
 
 
+def pipe(run):
+    """`--pipe`, for a host that draws for itself, as an agent's pane does. This
+    plays the host: no terminal is there at all."""
+    log = run.evidence("pipe.log")
+    host = Host([str(run.binary), "demo", "--pipe"], {"SIDESCREEN_LOG": str(log)})
+    logged = lambda line: line in run.log("pipe")
+    try:
+        def waits():
+            time.sleep(1.5)
+            assert not host.frames, f"a frame before any room was given: {host.frames[0]}"
+
+        def frames():
+            host.send("room 40 30 10 20")
+            host.wait(lambda: host.frame, 10, "frame")
+            said = host.frames[-1]
+            size = (said["columns"], said["rows"], said["width"], said["height"])
+            assert size == (28, 30, 280, 600), f"the phone in 40 by 30 cells is {size}"
+            for _ in range(40):
+                upper, lower = host.colour(0.5, 0.3), host.colour(0.5, 0.8)
+                if near(upper, RED) and near(lower, BLUE):
+                    return
+                time.sleep(0.05)
+            raise AssertionError(f"red over blue is {upper} over {lower}")
+
+        def pace():
+            before, at = host.taken, time.time()
+            time.sleep(3)
+            rate = (host.taken - before) / (time.time() - at)
+            assert rate >= 50, f"{rate:.0f} frames a second, 60 are filmed"
+            return f"{rate:.0f} a second"
+
+        def room():
+            host.send("room 80 20 10 20")
+            host.wait(lambda: host.frame[1:] == (180, 400), 3, "frame for the new room")
+            host.send("room 40 30 10 20")
+            host.wait(lambda: host.frame[1:] == (280, 600), 3, "frame for the old room")
+
+        def dropped():
+            # A frame the host could not draw is removed by sidescreen.
+            host.answer = "dropped"
+            seen = len(host.frames)
+            host.wait(lambda: len(host.frames) >= seen + 3, 3, "frames")
+            left = [f["shm"] for f in host.frames[seen:seen + 2] if there(f["shm"])]
+            host.answer = "shown"
+            assert not left, f"left in shared memory: {left}"
+
+        def unanswered():
+            host.answer = None
+            seen = len(host.frames)
+            host.wait(lambda: len(host.frames) >= seen + 2, 3, "the next frame without an answer")
+            left = there(host.frames[seen]["shm"])
+            host.answer = "shown"
+            host.send("shown")
+            assert not left, "a frame nobody answered for was left in shared memory"
+
+        def got(*message):
+            line = f"device got {list(message)}"
+            host.wait(lambda: logged(line), 2, line)
+
+        def click():
+            host.wait(lambda: logged("control Open"), 5, "control channel")
+            host.send("pointer down 0.25 0.75 left")
+            host.send("pointer up 0.25 0.75 left")
+            seen = host.wait(lambda: s if len(s := list(touches(run, "pipe"))) >= 2 else None, 2, "touch")
+            assert [a for a, _, _ in seen] == [0, 1], f"not one press and one release: {seen}"
+            _, x, y = seen[0]
+            # The encoder films 1204 by 2620 of the phone.
+            far = max(abs(x - 1204 * 0.25), abs(y - 2620 * 0.75))
+            assert far <= 1, f"it landed {far:.0f} of the phone's pixels away"
+
+        def drag():
+            before = len(list(touches(run, "pipe")))
+            for line in ("pointer move 0.5 0.5", "pointer down 0.5 0.6", "pointer move 0.7 0.4",
+                         "pointer move 1 0.2", "pointer up 1 0.2", "pointer up 1 0.2", "pointer down 0.5 0.5 right"):
+                host.send(line)
+            time.sleep(0.4)
+            seen = list(touches(run, "pipe"))[before:]
+            assert [a for a, _, _ in seen] == [0, 2, 2, 1], f"hover, drag, second release, right button: {seen}"
+            assert seen[-1][1] == 1203, f"the edge is the last pixel, not {seen[-1][1]}"
+
+        def typed():
+            host.send('text "hi  \u015f"')
+            got(1, 0, 0, 0, 6, *"hi  ş".encode())
+            for name, code in (("enter", 66), ("backspace", 67), ("home", 3), ("up", 19)):
+                host.send(f"key {name}")
+                got(0, 0, code, *[0] * 11)
+                got(0, 1, code, *[0] * 11)
+
+        def nonsense():
+            before = len(re.findall("device got", run.log("pipe")))
+            for line in ("pointer down x y", "key f13", "text hello", "", "\x00\x1b[A", "room 0 0 0 0"):
+                host.send(line)
+            time.sleep(0.4)
+            assert host.child.poll() is None, "a line it cannot read ended it"
+            assert len(re.findall("device got", run.log("pipe"))) == before, "it reached the phone"
+
+        def quits():
+            host.send("quit")
+            status = host.finish(5)
+            other = [raw for raw in host.lines if not raw.startswith(b'{"')]
+            assert status == 0 and not other, f"status {status}, and on stdout: {other[:2]}"
+            time.sleep(0.2)
+            left = [f["shm"] for f in host.frames[-70:] if there(f["shm"])]
+            assert not left, f"left in shared memory: {left}"
+
+        run.check("pipe-waits-for-room", waits)
+        run.check("pipe-frames", frames)
+        run.check("pipe-pace", pace)
+        run.check("pipe-room", room)
+        run.check("pipe-dropped", dropped)
+        run.check("pipe-unanswered", unanswered)
+        run.check("pipe-click", click)
+        run.check("pipe-drag", drag)
+        run.check("pipe-typing", typed)
+        run.check("pipe-nonsense", nonsense)
+        run.check("pipe-quit", quits)
+    finally:
+        host.close()
+
+    def closed():
+        # The host went away: its end of the pipe closes.
+        gone = Host([str(run.binary), "demo", "--pipe"])
+        gone.send("room 40 30 10 20")
+        gone.wait(lambda: gone.frame, 10, "frame")
+        gone.child.stdin.close()
+        try:
+            assert gone.finish(5) == 0
+        finally:
+            gone.close()
+
+    def machine():
+        (run.stand_in / "asked").unlink(missing_ok=True)
+        silent = socket.create_server(("127.0.0.1", 0))
+        (run.stand_in / "url").write_text(f"ws://127.0.0.1:{silent.getsockname()[1]}/")
+        env = {"STAND_IN": str(run.stand_in), "PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}"}
+        real = Host([str(run.binary), "iphone", "--pipe"], env)
+        try:
+            found = real.wait(lambda: real.said("machine"), 10, "machine line")[0]
+            assert (found["id"], found["kind"]) == ("ios_standin_01", "iphone"), found
+            assert real.said("starting"), "it did not say it was starting"
+            real.send("quit")
+            assert real.finish(10) == 0
+            assert real.said("deleting"), "it did not say it was deleting"
+            asked = (run.stand_in / "asked").read_text()
+            assert "ios delete ios_standin_01" in asked, f"not deleted: {asked}"
+            everything = b"".join(real.lines) + real.child.stderr.read()
+            assert b"stream" not in everything and b"control" not in everything, "a token was written out"
+        finally:
+            real.close()
+            silent.close()
+
+    def failed():
+        env = {"STAND_IN": str(run.stand_in), "PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}"}
+        (run.stand_in / "url").write_text("ws://127.0.0.1:9/")
+        broken = Host([str(run.binary), "iphone", "--pipe"], env)
+        try:
+            assert broken.finish(10) == 1, "a machine that cannot be reached is no error"
+            assert broken.said("error") and broken.said("error")[0]["text"], "it did not say why"
+        finally:
+            broken.close()
+
+    run.check("pipe-closed", closed)
+    run.check("pipe-machine", machine)
+    run.check("pipe-error", failed)
+
+
 def rex(run):
     """A real terminal, in a background tab that only this run closes."""
     if "REX_BLOCK" not in os.environ or subprocess.run(["rex", "whoami"], capture_output=True).returncode:
@@ -381,5 +548,5 @@ def windows(run):
         run.check("windows-shortcuts", shortcuts)
 
 
-FREE = {"picture": picture, "input": input, "machines": machines, "rex": rex}
+FREE = {"picture": picture, "input": input, "machines": machines, "pipe": pipe, "rex": rex}
 PAID = {"iphone": iphone, "windows": windows}

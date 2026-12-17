@@ -2,7 +2,7 @@
 //!
 //! SIDESCREEN_LOG names a file for what happens and a line of numbers a second.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -15,31 +15,36 @@ use tokio::sync::oneshot;
 use crate::control::{self, Action};
 use crate::input::{self, Input};
 use crate::lim::{Kind, Machine};
-use crate::screen::{self, Screen};
+use crate::pipe::{self, Said};
+use crate::screen::{self, Out, Screen};
 use crate::{demo, link, peer};
 
 type Log = Arc<Mutex<Option<std::fs::File>>>;
 
-pub fn play(machine: &Machine) -> Result<(), String> {
-    run(Some(machine))
+pub fn play(machine: &Machine, out: Out) -> Result<(), String> {
+    run(Some(machine), out)
 }
 
 /// A pretend phone on this computer, to try the terminal with.
-pub fn demo() -> Result<(), String> {
-    run(None)
+pub fn demo(out: Out) -> Result<(), String> {
+    run(None, out)
 }
 
-fn run(machine: Option<&Machine>) -> Result<(), String> {
+fn run(machine: Option<&Machine>, out: Out) -> Result<(), String> {
     let file = std::env::var_os("SIDESCREEN_LOG").and_then(|p| std::fs::File::create(p).ok());
     let log: Log = Arc::new(Mutex::new(file));
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-    let raw = screen::Raw::enter()?;
+    // A host draws for itself, and its pipe is no terminal.
+    let raw = match out {
+        Out::Terminal => Some(screen::Raw::enter()?),
+        Out::Pipe => None,
+    };
     // Closes when the person quits, so that works while still connecting.
     let (quit_tx, quit_rx) = oneshot::channel::<()>();
-    let view = screen::View::open();
+    let view = (out == Out::Terminal).then(screen::View::open);
     let result = runtime.block_on(async {
         tokio::select! {
-            result = watch(machine, &log, quit_tx) => result,
+            result = watch(machine, out, &log, quit_tx) => result,
             _ = quit_rx => Ok(()),
             // A closed pane or window ends here, so the machine is deleted.
             () = told_to_stop() => Ok(()),
@@ -68,14 +73,18 @@ async fn told_to_stop() {
 
 async fn watch(
     machine: Option<&Machine>,
+    out: Out,
     log: &Log,
     quit: oneshot::Sender<()>,
 ) -> Result<(), String> {
     let clock = machine.is_none().then(demo::Clock::new);
-    let screen = Arc::new(Screen::new(clock.as_ref().map(|c| c.probe()))?);
+    let screen = Arc::new(Screen::new(clock.as_ref().map(|c| c.probe()), out)?);
     let (tx, rx) = unbounded_channel();
     let desktop = machine.is_some_and(|m| matches!(m.kind, Kind::Windows | Kind::Macos));
-    listen(screen.clone(), desktop, tx, quit);
+    match out {
+        Out::Terminal => listen(screen.clone(), desktop, tx, quit),
+        Out::Pipe => listen_to_host(screen.clone(), desktop, tx, quit),
+    }
     let ticker = tokio::spawn(numbers(screen.clone(), clock.clone(), log.clone()));
     let result = match (machine, clock) {
         (Some(machine), _) => {
@@ -189,6 +198,89 @@ fn listen(
     });
 }
 
+/// Reads the host's lines. Their end, or `quit`, drops `quit`.
+fn listen_to_host(
+    screen: Arc<Screen>,
+    desktop: bool,
+    out: UnboundedSender<Vec<u8>>,
+    quit: oneshot::Sender<()>,
+) {
+    // Drawing waits for the host's answer, which only this thread reads, so
+    // a frame asked for again is drawn on another.
+    let (again, asked) = std::sync::mpsc::channel::<()>();
+    let redrawn = screen.clone();
+    std::thread::spawn(move || {
+        while asked.recv().is_ok() {
+            redrawn.again();
+        }
+    });
+    std::thread::spawn(move || {
+        let _quit = quit;
+        let mut held = 0;
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { return };
+            let Some(said) = pipe::read(&line) else {
+                continue;
+            };
+            let messages = match said {
+                Said::Quit => return,
+                Said::Shown => {
+                    screen.answer(Ok(()));
+                    continue;
+                }
+                Said::Dropped => {
+                    screen.answer(Err("the host dropped it".into()));
+                    continue;
+                }
+                Said::Room {
+                    columns,
+                    rows,
+                    cell,
+                } => {
+                    if screen.room(columns, rows, cell) {
+                        let _ = again.send(());
+                    }
+                    continue;
+                }
+                Said::Again => {
+                    let _ = again.send(());
+                    continue;
+                }
+                Said::Pointer {
+                    action,
+                    button,
+                    x,
+                    y,
+                } => screen
+                    .at(x, y)
+                    .and_then(|point| pointed(desktop, &mut held, action, button, point))
+                    .into_iter()
+                    .collect(),
+                Said::Scroll { x, y, ticks } if desktop => screen
+                    .at(x, y)
+                    .map(|point| control::scroll(point, ticks * 60.0))
+                    .into_iter()
+                    .collect(),
+                Said::Scroll { .. } => vec![],
+                Said::Text(text) if desktop => typed_on_desktop(&text),
+                Said::Text(text) => vec![control::typed(&text)],
+                Said::Key(key) if desktop => control::desktop_key(key.desktop(), &[]),
+                Said::Key(key) => control::key(key.phone()).to_vec(),
+                Said::Control(c) if desktop => match control::us_key(c) {
+                    Some((code, _)) => control::desktop_key(code, &[control::CONTROL]),
+                    None => vec![],
+                },
+                Said::Control(_) => vec![],
+            };
+            for message in messages {
+                if out.send(message).is_err() {
+                    return;
+                }
+            }
+        }
+    });
+}
+
 /// Desktops take keys, not text. What a US keyboard lacks is left out.
 fn typed_on_desktop(text: &str) -> Vec<Vec<u8>> {
     text.chars()
@@ -223,6 +315,17 @@ fn pointer(
     };
     // What went down on the picture also comes up, wherever the mouse is.
     let point = screen.point(x, y, *held != 0)?;
+    pointed(desktop, held, action, button, point)
+}
+
+/// A button or a move at a point of the device, as its kind takes it.
+fn pointed(
+    desktop: bool,
+    held: &mut i32,
+    action: Action,
+    button: i32,
+    point: control::Point,
+) -> Option<Vec<u8>> {
     match action {
         Action::Down => *held |= button,
         Action::Up if *held & button == 0 => return None,

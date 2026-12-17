@@ -6,7 +6,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use libwebrtc::video_frame::{BoxVideoFrame, VideoFormatType, native::VideoFrameBufferExt};
+use libwebrtc::video_frame::{
+    BoxVideoFrame, I420Buffer, VideoBuffer, VideoFormatType, native::VideoFrameBufferExt,
+};
+use serde_json::json;
 
 use crate::control::Point;
 
@@ -21,7 +24,20 @@ const ANSWER: Duration = Duration::from_millis(500);
 /// Looks at each frame shown: its RGBA bytes, width and height.
 pub type Probe = Box<dyn Fn(&[u8], usize, usize) + Send + Sync>;
 
+/// Where the frames go.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Out {
+    /// Drawn in the terminal this runs in.
+    Terminal,
+    /// Named to a host that draws them, a line each: see `pipe`.
+    Pipe,
+}
+
 pub struct Screen {
+    out: Out,
+    /// The newest frame at the device's size. Held while one is drawn, so
+    /// frames are drawn one at a time.
+    kept: Mutex<Option<I420Buffer>>,
     state: Mutex<State>,
     answered: Condvar,
     probe: Option<Probe>,
@@ -44,6 +60,10 @@ pub struct Stats {
 #[derive(Default)]
 struct State {
     waiting: bool,
+    /// Whether the frame last answered for was taken.
+    taken: bool,
+    /// The room a host gave.
+    room: Option<Window>,
     mouse_in_pixels: bool,
     frames: u64,
     place: Place,
@@ -84,6 +104,27 @@ impl Place {
             y: middle(window.height, height, ch),
             width,
             height,
+            device,
+        }
+    }
+
+    /// The nearest to the device's shape in whole cells, which is what a host
+    /// lays a picture out in. It fills them, so it is drawn to their size.
+    fn cells(window: Window, device: (u32, u32)) -> Self {
+        let (w, h) = (f64::from(device.0), f64::from(device.1));
+        let scale = (f64::from(window.width) / w).min(f64::from(window.height) / h);
+        let (cw, ch) = window.cell();
+        let whole = |pixels: f64, cell: u32, most: u32| {
+            ((pixels / f64::from(cell)).round() as u32).clamp(1, most.max(1))
+        };
+        let columns = whole(w * scale, cw, window.columns);
+        let rows = whole(h * scale, ch, window.rows);
+        let even = |n: u32| (n & !1).clamp(2, 4096);
+        Self {
+            x: 0,
+            y: 0,
+            width: even(columns * cw),
+            height: even(rows * ch),
             device,
         }
     }
@@ -130,9 +171,13 @@ impl Window {
 }
 
 impl Screen {
-    pub fn new(probe: Option<Probe>) -> Result<Self, String> {
-        Window::now().ok_or("this terminal does not say its size in pixels")?;
+    pub fn new(probe: Option<Probe>, out: Out) -> Result<Self, String> {
+        if out == Out::Terminal {
+            Window::now().ok_or("this terminal does not say its size in pixels")?;
+        }
         Ok(Self {
+            out,
+            kept: Mutex::default(),
             state: Mutex::default(),
             answered: Condvar::new(),
             probe,
@@ -145,21 +190,60 @@ impl Screen {
     }
 
     pub fn show(&self, frame: &BoxVideoFrame) {
-        let Some(window) = Window::now() else { return };
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        self.draw(kept.insert(frame.buffer.to_i420()));
+    }
+
+    /// The newest frame once more: the room changed, or the host lost it. A
+    /// still screen sends no frame of its own.
+    pub fn again(&self) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(full) = kept.as_mut() {
+            self.draw(full);
+        }
+    }
+
+    /// The room a host has for the picture, in cells and a cell's pixels.
+    /// Whether it changed.
+    pub fn room(&self, columns: u32, rows: u32, cell: (u32, u32)) -> bool {
+        let room = Some(Window {
+            columns,
+            rows,
+            width: columns.saturating_mul(cell.0),
+            height: rows.saturating_mul(cell.1),
+        });
+        let mut state = self.state();
+        let changed = state.room != room;
+        state.room = room;
+        changed
+    }
+
+    fn draw(&self, full: &mut I420Buffer) {
+        let window = match self.out {
+            Out::Terminal => Window::now(),
+            Out::Pipe => self.state().room,
+        };
+        let Some(window) = window else { return };
         let started = Instant::now();
-        let device = (frame.buffer.width(), frame.buffer.height());
-        let place = Place::fit(window, device);
+        let device = (full.width(), full.height());
+        let place = match self.out {
+            Out::Terminal => Place::fit(window, device),
+            Out::Pipe => Place::cells(window, device),
+        };
         let (w, h) = (place.width as usize, place.height as usize);
 
-        let mut small = frame.buffer.to_i420();
-        if device != (place.width, place.height) {
-            small = small.scale(w as i32, h as i32);
-        }
+        let scaled;
+        let small = if device == (place.width, place.height) {
+            &*full
+        } else {
+            scaled = full.scale(w as i32, h as i32);
+            &scaled
+        };
         let mut pixels = vec![0; w * h * 4];
         // libyuv names the bytes of a little-endian word: ABGR is R, G, B, A.
         let format = VideoFormatType::ABGR;
         VideoFrameBufferExt::to_argb(
-            &small,
+            small,
             format,
             &mut pixels,
             place.width * 4,
@@ -185,17 +269,24 @@ impl Screen {
         };
         let (cw, ch) = window.cell();
         let (column, row) = (place.x / cw + 1, place.y / ch + 1);
-        let mut out = String::from("\x1b[?2026h");
-        if moved {
-            out += "\x1b[2J";
-        }
-        out += &format!(
-            "\x1b[{row};{column}H\x1b_Ga=T,t=s,f=32,s={w},v={h},S={},i={new},p=1,C=1;{}\x1b\\\
-             \x1b_Ga=d,d=I,i={old},q=2\x1b\\\x1b[?2026l",
-            pixels.len(),
-            base64(name.as_bytes()),
-        );
+        let out = if self.out == Out::Pipe {
+            let line = json!({
+                "says": "frame", "shm": name, "width": w, "height": h,
+                "columns": place.width.div_ceil(cw), "rows": place.height.div_ceil(ch),
+            });
+            format!("{line}\n")
+        } else {
+            let clear = if moved { "\x1b[2J" } else { "" };
+            format!(
+                "\x1b[?2026h{clear}\x1b[{row};{column}H\
+                 \x1b_Ga=T,t=s,f=32,s={w},v={h},S={},i={new},p=1,C=1;{}\x1b\\\
+                 \x1b_Ga=d,d=I,i={old},q=2\x1b\\\x1b[?2026l",
+                pixels.len(),
+                base64(name.as_bytes()),
+            )
+        };
         state.waiting = true;
+        state.taken = false;
         let prepared = Instant::now();
         if write(out.as_bytes()).is_err() {
             return;
@@ -205,9 +296,13 @@ impl Screen {
             .answered
             .wait_timeout_while(state, ANSWER, |s| s.waiting)
             .unwrap_or_else(|e| e.into_inner());
+        let taken = state.taken;
         drop(state);
         if late.timed_out() {
             self.stats.unanswered.fetch_add(1, Relaxed);
+        }
+        if !taken {
+            // Nobody read it, so nobody removed it.
             unlink(&name);
             return;
         }
@@ -225,19 +320,34 @@ impl Screen {
     }
 
     pub fn answer(&self, answer: Result<(), String>) {
-        match answer {
+        match &answer {
             Ok(()) => self.stats.shown.fetch_add(1, Relaxed),
             Err(why) => {
-                *self.stats.refusal.lock().unwrap() = why;
+                *self.stats.refusal.lock().unwrap() = why.clone();
                 self.stats.refused.fetch_add(1, Relaxed)
             }
         };
-        self.state().waiting = false;
+        let mut state = self.state();
+        state.taken = answer.is_ok();
+        state.waiting = false;
+        drop(state);
         self.answered.notify_all();
     }
 
     pub fn mouse_in_pixels(&self, on: bool) {
         self.state().mouse_in_pixels = on;
+    }
+
+    /// The device's point at a part of the picture, each from 0 to 1.
+    pub fn at(&self, x: f64, y: f64) -> Option<Point> {
+        let (width, height) = self.state().place.device;
+        let on = |part: f64, size: u32| ((part * f64::from(size)) as i32).min(size as i32 - 1);
+        (width > 0 && height > 0).then(|| Point {
+            x: on(x, width),
+            y: on(y, height),
+            width: width as u16,
+            height: height as u16,
+        })
     }
 
     /// The device's point under the mouse. `clamp`: a drag that left the
@@ -433,6 +543,24 @@ mod tests {
         assert_eq!(at(269, 0), None);
         let last = place.point(5000, 5000, true).unwrap();
         assert!(last.x >= 1203 && last.x < 1206 && last.y >= 2619 && last.y < 2622);
+    }
+
+    #[test]
+    fn a_host_gets_whole_cells_of_the_devices_shape() {
+        // 40 by 30 cells of 10 by 20 pixels: a phone is as tall as the room.
+        let room = Window {
+            columns: 40,
+            rows: 30,
+            width: 400,
+            height: 600,
+        };
+        let place = Place::cells(room, (1206, 2622));
+        assert_eq!((place.x, place.y), (0, 0));
+        assert_eq!((place.width, place.height), (280, 600));
+        // A desktop is as wide, and never no rows at all.
+        assert_eq!(Place::cells(room, (1920, 1080)).width, 400);
+        assert_eq!(Place::cells(room, (1920, 1080)).height, 220);
+        assert_eq!(Place::cells(room, (4000, 10)).height, 20);
     }
 
     #[test]

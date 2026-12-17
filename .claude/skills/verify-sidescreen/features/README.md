@@ -34,11 +34,14 @@ An H1 and one paragraph on what a person sees, then four H2 sections:
 | [The picture](picture.md) | `picture`, `rex` | 6 pass |
 | [Mouse and keys](input.md) | `input` | 6 pass |
 | [Machines](machines.md) | `machines` | 10 pass |
+| [A pane that draws for itself](pipe.md) | `pipe` | 14 pass |
 | [Real devices](devices.md) | `iphone`, `windows` | 5 and 4 pass |
 
 ## Not covered
 
 - macOS and Android devices.
 - A connection that drops and comes back: sidescreen does not reconnect.
+- The mod's pane driven by hand in Ghostty: picture checked by its numbers,
+  not by eye; clicks there not tried.
 - Ghostty and kitty by themselves. The demo ran in Ghostty by hand on
   2026-12-18, at 60 pictures a second.

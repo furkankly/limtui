@@ -10,12 +10,15 @@ mod input;
 mod lim;
 mod link;
 mod peer;
+mod pipe;
 mod player;
 mod screen;
 
 use std::process::ExitCode;
 
 use lim::Kind;
+use screen::Out;
+use serde_json::json;
 
 const USAGE: &str = "\
 See and use a cloud machine from your terminal.
@@ -29,6 +32,8 @@ Usage:
 
 Options:
   --keep      Leave the machine running when the view is closed
+  --pipe      Draw nothing: name each frame on stdout for a host that draws it,
+              and read the pointer and keys from stdin (an agent's pane does)
 
 It draws in the terminal it runs in, which must show pictures the way kitty
 does: Ghostty, kitty and Rex do.
@@ -41,6 +46,9 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
+            if args.iter().any(|a| a == "--pipe") {
+                pipe::say("error", json!({ "text": message }));
+            }
             eprintln!("sidescreen: {message}");
             ExitCode::FAILURE
         }
@@ -56,17 +64,32 @@ fn run(args: &[String]) -> Result<(), String> {
         println!("{USAGE}");
         return Ok(());
     }
-    let known = ["--keep"];
+    let known = ["--keep", "--pipe"];
     if let Some(unknown) = flags.iter().find(|f| !known.contains(f)) {
         return Err(format!("unknown option {unknown}\n\n{USAGE}"));
     }
     let keep = flags.contains(&"--keep");
+    let out = if flags.contains(&"--pipe") {
+        Out::Pipe
+    } else {
+        Out::Terminal
+    };
+    // Whether this terminal can show a device. A host answers for its own.
+    let check = || match out {
+        Out::Terminal => screen::check(),
+        Out::Pipe => Ok(()),
+    };
+    let told = |says: &str, more: serde_json::Value| {
+        if out == Out::Pipe {
+            pipe::say(says, more);
+        }
+    };
     let kind_of = |id: &str| Kind::of_id(id).ok_or(format!("{id} is not a machine's id"));
 
     match words.as_slice() {
         ["demo"] => {
-            screen::check()?;
-            player::demo()
+            check()?;
+            player::demo(out)
         }
         ["ls"] => {
             println!("{}", serde_json::Value::from(lim::started()?));
@@ -78,19 +101,27 @@ fn run(args: &[String]) -> Result<(), String> {
             .try_for_each(|id| lim::delete(kind_of(id)?, id)),
         ["stop", id] => lim::delete(kind_of(id)?, id),
         ["open", id] => {
-            screen::check()?;
-            player::play(&lim::get(kind_of(id)?, id)?)
+            check()?;
+            let machine = lim::get(kind_of(id)?, id)?;
+            told(
+                "machine",
+                json!({ "id": machine.id, "kind": machine.kind.name() }),
+            );
+            player::play(&machine, out)
         }
         [name] => {
             let kind =
                 Kind::parse(name).ok_or_else(|| format!("unknown command {name}\n\n{USAGE}"))?;
             // Before the machine, which costs money from its first second.
-            screen::check()?;
+            check()?;
+            told("starting", json!({ "kind": kind.name() }));
             let machine = lim::create(kind)?;
-            let played = player::play(&machine);
+            told("machine", json!({ "id": machine.id, "kind": kind.name() }));
+            let played = player::play(&machine, out);
             if keep {
                 return played;
             }
+            told("deleting", json!({ "id": machine.id }));
             eprintln!("Deleting {}…", kind.name());
             played.and(lim::delete(kind, &machine.id))
         }
