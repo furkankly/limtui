@@ -10,8 +10,11 @@ mod lim;
 mod link;
 mod peer;
 mod pipe;
+mod placeholder;
 mod player;
 mod screen;
+mod shown;
+mod split;
 
 use std::process::ExitCode;
 
@@ -27,17 +30,24 @@ Usage:
                        the one an agent here uses
   limview open <id>    Show a machine by its id
   limview demo         A pretend phone, without Limrun
+  limview close [<id>] Close the views of a machine, or all; it runs on
 
 Machines are started and deleted with Limrun's lim (lim ios create, lim ios
 delete, and so on for android, windows and macos), or by an agent through
 Limrun's skills.
 
 Options:
+  --split right|left|down|up
+              Show it in a new split beside this pane, made by the terminal:
+              Rex, tmux, WezTerm or kitty (kitty: right or down). Says
+              a line of JSON once it shows, and opens no second view of a
+              machine already shown
   --pipe      Draw nothing: name each frame on stdout for a host that draws it,
               and read the pointer and keys from stdin (an agent's pane does)
 
 It draws in the terminal it runs in, which must show pictures the way kitty
-does: Ghostty, kitty and Rex do.
+does: Ghostty, kitty and Rex do. Inside tmux it draws through to the terminal
+tmux runs in, once tmux allows it: tmux set -g allow-passthrough on.
 
 In the view, Ctrl+Q closes it, and on a phone the Home key goes to the home
 screen. Closing the view leaves the machine running.";
@@ -57,15 +67,30 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
-    let (flags, words): (Vec<&str>, Vec<&str>) = args
-        .iter()
-        .map(String::as_str)
-        .partition(|a| a.starts_with('-'));
+    // `--split` takes a word: `--split right` or `--split=right`.
+    let mut split = None;
+    let mut rest = vec![];
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        let way = match arg {
+            "--split" => Some(args.next().unwrap_or("")),
+            _ => arg.strip_prefix("--split="),
+        };
+        match way {
+            Some(way) => {
+                split = Some(split::Direction::parse(way).ok_or(format!(
+                    "--split takes right, left, down or up, not {way:?}"
+                ))?)
+            }
+            None => rest.push(arg),
+        }
+    }
+    let (flags, words): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|a| a.starts_with('-'));
     if flags.iter().any(|f| matches!(*f, "-h" | "--help")) {
         println!("{USAGE}");
         return Ok(());
     }
-    let known = ["--pipe"];
+    let known = ["--pipe", "--in-split"];
     if let Some(unknown) = flags.iter().find(|f| !known.contains(f)) {
         return Err(format!("unknown option {unknown}\n\n{USAGE}"));
     }
@@ -86,11 +111,20 @@ fn run(args: &[String]) -> Result<(), String> {
     };
     let kind_of = |id: &str| Kind::of_id(id).ok_or(format!("{id} is not a machine's id"));
 
-    match words.as_slice() {
-        ["demo"] => {
-            check()?;
-            player::demo(out)
+    if let Some(to) = split {
+        if out == Out::Pipe {
+            return Err("--split and --pipe do not go together: a split draws for itself".into());
         }
+        return in_a_split(&words, to);
+    }
+    let in_split = flags.contains(&"--in-split");
+
+    match words.as_slice() {
+        ["demo"] => shown("demo", out, in_split, || {
+            check()?;
+            Ok(())
+        })
+        .and_then(|_entry| player::demo(out)),
         [] | ["here"] => {
             check()?;
             let machine = lim::here()?;
@@ -101,13 +135,20 @@ fn run(args: &[String]) -> Result<(), String> {
             player::play(&machine, out)
         }
         ["open", id] => {
-            check()?;
-            let machine = lim::get(kind_of(id)?, id)?;
+            let (_entry, machine) = shown(id, out, in_split, || {
+                check()?;
+                lim::get(kind_of(id)?, id)
+            })?;
             told(
                 "machine",
                 json!({ "id": machine.id, "kind": machine.kind.name() }),
             );
             player::play(&machine, out)
+        }
+        ["close"] | ["close", _] => {
+            let closed = shown::close(words.get(1).copied());
+            println!("{}", json!({ "says": "closed", "ids": closed }));
+            Ok(())
         }
         [name] => Err(format!(
             "unknown command {name}
@@ -116,4 +157,125 @@ fn run(args: &[String]) -> Result<(), String> {
         )),
         _ => Err(format!("too many arguments\n\n{USAGE}")),
     }
+}
+
+/// Gets a view ready, noted as showing `id` in this terminal while it lasts.
+/// In a split, a reason it cannot show is kept on the screen until read: the
+/// split would close with it otherwise.
+fn shown<T>(
+    id: &str,
+    out: Out,
+    in_split: bool,
+    ready: impl FnOnce() -> Result<T, String>,
+) -> Result<(Option<shown::Entry>, T), String> {
+    // A host's pane is the host's to know of.
+    let entry = (out == Out::Terminal).then(|| shown::Entry::new(id));
+    match ready() {
+        Ok(got) => {
+            if let Some(entry) = &entry {
+                entry.set(shown::State::Showing, None);
+            }
+            Ok((entry, got))
+        }
+        Err(why) => {
+            if let Some(entry) = &entry {
+                entry.set(shown::State::Failed, Some(&why));
+            }
+            if in_split {
+                println!("limview: {why}\r\n\r\nAny key closes this.\r");
+                if let Ok(_raw) = screen::Raw::enter() {
+                    screen::wait_for_key(std::time::Duration::from_secs(120));
+                }
+            }
+            Err(why)
+        }
+    }
+}
+
+/// Opens a split beside this pane showing the machine, once the machine is
+/// known to run, and waits for the view in it to show or say why not.
+fn in_a_split(words: &[&str], to: split::Direction) -> Result<(), String> {
+    let kind_of = |id: &str| Kind::of_id(id).ok_or(format!("{id} is not a machine's id"));
+    let (id, desktop) = match words {
+        ["demo"] => ("demo".to_owned(), false),
+        [] | ["here"] => {
+            let machine = lim::here()?;
+            (
+                machine.id,
+                matches!(machine.kind, Kind::Windows | Kind::Macos),
+            )
+        }
+        ["open", id] => {
+            let machine = lim::get(kind_of(id)?, id)?;
+            (
+                machine.id,
+                matches!(machine.kind, Kind::Windows | Kind::Macos),
+            )
+        }
+        _ => {
+            return Err(format!(
+                "--split shows a machine: limview [open <id> | demo] --split right\n\n{USAGE}"
+            ));
+        }
+    };
+    let said = |already: bool, terminal: &str, pane: &str| {
+        println!(
+            "{}",
+            json!({ "says": "shown", "id": id, "already": already, "terminal": terminal, "pane": pane })
+        );
+    };
+    if shown::of(&id)
+        .iter()
+        .any(|(_, state, _)| *state != shown::State::Failed)
+    {
+        said(true, "", "");
+        return Ok(());
+    }
+    let terminal = split::detect(|name| std::env::var(name).ok())?;
+    let me = std::env::current_exe().map_err(|e| format!("where is limview? {e}"))?;
+    // The terminal starts the split's program with its own environment, not
+    // this one: what the view needs of this one goes with it. `lim` is found
+    // on PATH, and LIM… and LIMVIEW… settings are its and the view's.
+    let mut program = vec!["/usr/bin/env".to_owned()];
+    program.extend(
+        std::env::vars()
+            .filter(|(name, _)| name == "PATH" || name.starts_with("LIM"))
+            .map(|(name, value)| format!("{name}={value}")),
+    );
+    program.push(me.to_string_lossy().into_owned());
+    program.extend(if id == "demo" {
+        vec!["demo".to_owned()]
+    } else {
+        vec!["open".to_owned(), id.clone()]
+    });
+    program.push("--in-split".into());
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    // A phone is tall and narrow; a desktop wants room.
+    let share = if desktop { 55 } else { 35 };
+    let pane = terminal.open(to, share, &cwd.to_string_lossy(), &program)?;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        let views = shown::of(&id);
+        if views
+            .iter()
+            .any(|(_, state, _)| *state == shown::State::Showing)
+        {
+            said(false, terminal.name(), &pane);
+            return Ok(());
+        }
+        if let Some((_, _, why)) = views
+            .iter()
+            .find(|(_, state, _)| *state == shown::State::Failed)
+        {
+            return Err(why
+                .clone()
+                .unwrap_or_else(|| "the view in the split failed".into()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(format!(
+        "the {} split opened, but limview did not start in it",
+        terminal.name()
+    ))
 }

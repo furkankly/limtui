@@ -12,11 +12,34 @@ use libwebrtc::video_frame::{
 use serde_json::json;
 
 use crate::control::Point;
+use crate::placeholder;
+
+/// Inside tmux, which shows no pictures of its own: each picture command is
+/// passed through to the terminal tmux runs in, and the picture is drawn by
+/// placeholder cells, which tmux keeps in the pane as text. That terminal
+/// answers tmux, not this, so frames are not answered for.
+fn in_tmux() -> bool {
+    static IN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IN.get_or_init(|| std::env::var_os("TMUX").is_some_and(|v| !v.is_empty()))
+}
+
+/// A picture command as it must go out: through tmux, every escape doubled.
+fn picture(command: &str) -> String {
+    if in_tmux() {
+        format!("\x1bPtmux;{}\x1b\\", command.replace('\x1b', "\x1b\x1b"))
+    } else {
+        command.to_owned()
+    }
+}
+
+/// The picture's id inside tmux, where one placement is redrawn in place.
+const PLACED: u8 = 77;
 
 /// The other screen, no cursor, every mouse move, in pixels where known.
 const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?1016$p";
-const LEAVE: &[u8] =
-    b"\x1b_Ga=d,d=A,q=2\x1b\\\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l";
+const LEAVE: &[u8] = b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l";
+/// Takes every picture away.
+const CLEAR: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
 
 /// The frame given to the terminal or the host and not yet answered for, which
 /// nobody else would remove should this end first; and whether it is ending.
@@ -71,6 +94,22 @@ pub struct Screen {
     answered: Condvar,
     probe: Option<Probe>,
     pub stats: Stats,
+    /// Inside tmux, the frames handed on lately: nobody says when one was
+    /// read, so the one before last is removed.
+    handed: Mutex<std::collections::VecDeque<String>>,
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        for name in self
+            .handed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+        {
+            unlink(&name);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -158,6 +197,18 @@ impl Place {
         }
     }
 
+    /// Whole cells in the device's shape, in the middle: what placeholder
+    /// cells can cover.
+    fn cells_in_the_middle(window: Window, device: (u32, u32)) -> Self {
+        let mut place = Self::cells(window, device);
+        let (cw, ch) = window.cell();
+        place.width = place.width / cw * cw;
+        place.height = place.height / ch * ch;
+        place.x = (window.columns.saturating_sub(place.width / cw) / 2) * cw;
+        place.y = (window.rows.saturating_sub(place.height / ch) / 2) * ch;
+        place
+    }
+
     fn point(&self, x: i32, y: i32, clamp: bool) -> Option<Point> {
         let (w, h) = (self.width as i32, self.height as i32);
         let (mut x, mut y) = (x - self.x as i32, y - self.y as i32);
@@ -211,6 +262,7 @@ impl Screen {
             answered: Condvar::new(),
             probe,
             stats: Stats::default(),
+            handed: Mutex::default(),
         })
     }
 
@@ -256,6 +308,7 @@ impl Screen {
         let started = Instant::now();
         let device = (full.width(), full.height());
         let place = match self.out {
+            Out::Terminal if in_tmux() => Place::cells_in_the_middle(window, device),
             Out::Terminal => Place::fit(window, device),
             Out::Pipe => Place::cells(window, device),
         };
@@ -308,6 +361,26 @@ impl Screen {
                 "columns": place.width.div_ceil(cw), "rows": place.height.div_ceil(ch),
             });
             format!("{line}\n")
+        } else if in_tmux() {
+            // One placement, replaced in place; its cells are laid out again
+            // only when it moves.
+            let cells = if moved {
+                let (columns, rows) = (place.width / cw, place.height / ch);
+                format!(
+                    "\x1b[2J{}",
+                    placeholder::cells(PLACED, column, row, columns, rows)
+                )
+            } else {
+                String::new()
+            };
+            let send = picture(&format!(
+                "\x1b_Ga=T,U=1,t=s,f=32,s={w},v={h},S={},i={PLACED},c={},r={},q=2;{}\x1b\\",
+                pixels.len(),
+                place.width / cw,
+                place.height / ch,
+                base64(name.as_bytes()),
+            ));
+            format!("\x1b[?2026h{send}{cells}\x1b[?2026l")
         } else {
             let clear = if moved { "\x1b[2J" } else { "" };
             format!(
@@ -318,11 +391,22 @@ impl Screen {
                 base64(name.as_bytes()),
             )
         };
-        state.waiting = true;
-        state.taken = false;
+        // Inside tmux no answer comes: taken as sent.
+        state.waiting = !(self.out == Out::Terminal && in_tmux());
+        state.taken = !state.waiting;
         let prepared = Instant::now();
         if write(out.as_bytes()).is_err() {
             return;
+        }
+        if !state.waiting {
+            self.stats.shown.fetch_add(1, Relaxed);
+            let mut handed = self.handed.lock().unwrap_or_else(|e| e.into_inner());
+            handed.push_back(name.clone());
+            while handed.len() > 2 {
+                if let Some(old) = handed.pop_front() {
+                    unlink(&old);
+                }
+            }
         }
         // The next frame waits for this one, which sets the pace.
         let (state, late) = self
@@ -339,6 +423,10 @@ impl Screen {
             // Nobody read it, so nobody removed it.
             unlink(&name);
             return;
+        }
+        if in_tmux() && self.out == Out::Terminal {
+            // Removed with the frame after next, read or not.
+            in_flight().0.take();
         }
         let us = |d: Duration| d.as_micros() as u64;
         self.stats
@@ -404,6 +492,9 @@ impl Screen {
 pub fn check() -> Result<(), String> {
     let _raw = Raw::enter()?;
     Window::now().ok_or("this terminal does not say its size in pixels")?;
+    if in_tmux() {
+        return check_tmux();
+    }
     let name = format!("/limview-{}-check", std::process::id());
     share(&name, &[0; 4])?;
     // Every terminal answers the second question, so the wait is short.
@@ -423,6 +514,43 @@ pub fn check() -> Result<(), String> {
          on this computer and not over SSH"
             .into(),
     )
+}
+
+/// Inside tmux the terminal's answer goes to tmux, so tmux is asked instead:
+/// whether it passes pictures on, and to which terminal.
+fn check_tmux() -> Result<(), String> {
+    let tmux = |args: &[&str]| {
+        std::process::Command::new("tmux")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default()
+    };
+    let passes = tmux(&["show-options", "-Apv", "allow-passthrough"]);
+    if !matches!(passes.as_str(), "on" | "all") {
+        return Err("tmux passes no pictures on: run tmux set -g allow-passthrough on".into());
+    }
+    let outside = tmux(&["display-message", "-p", "#{client_termtype}"]).to_lowercase();
+    let draws = ["ghostty", "kitty", "rex", "wezterm"];
+    if !draws.iter().any(|name| outside.contains(name)) {
+        return Err(format!(
+            "tmux runs in {}, which limview cannot draw in from inside tmux. \
+             Ghostty, kitty, Rex and WezTerm can",
+            if outside.is_empty() {
+                "a terminal that did not say which"
+            } else {
+                &outside
+            }
+        ));
+    }
+    Ok(())
+}
+
+/// Waits for a key, or for the time to pass.
+pub fn wait_for_key(time: Duration) {
+    let _ = listen_until(0, time);
 }
 
 /// What the terminal answers, up to `end` or until it has had its time.
@@ -445,7 +573,7 @@ fn listen_until(end: u8, time: Duration) -> Vec<u8> {
             break;
         }
         said.extend(&chunk[..got as usize]);
-        if said.ends_with(&[end]) {
+        if end == 0 || said.ends_with(&[end]) {
             break;
         }
     }
@@ -489,6 +617,7 @@ impl View {
 
 impl Drop for View {
     fn drop(&mut self) {
+        let _ = write(picture(CLEAR).as_bytes());
         let _ = write(LEAVE);
     }
 }
