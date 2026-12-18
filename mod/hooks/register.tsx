@@ -3,6 +3,7 @@ import type { EngineInterface, Register } from 'claude-code'
 import {
   LIMRUN_MCP,
   LIMRUN_MCP_DELETE,
+  LIMRUN_MCP_STREAM,
   limActs,
   machineIn,
   readAsked,
@@ -46,6 +47,9 @@ let binary = DEFAULT_BINARY
 
 /** Whether the pane follows the machines the agent starts. The `follow` option. */
 let follows = true
+
+/** Where this session is drawn. Following is for a terminal: elsewhere Limrun's own view is there. */
+let surface: string | undefined
 
 /** A cell's pixels where the terminal has not said: the picture's shape is a guess there. */
 const FALLBACK_CELL = { width: 8, height: 17 }
@@ -223,8 +227,8 @@ function leave($: EngineInterface) {
  * the pane on another: theirs is not taken from them. `id` absent: the one
  * `lim` remembers for this workspace.
  */
-async function follow($: EngineInterface, id: string | undefined) {
-  if (!follows || showing !== undefined) return
+async function follow($: EngineInterface, id: string | undefined): Promise<'shown' | 'waits' | undefined> {
+  if (!follows || surface !== 'terminal' || showing !== undefined) return
   const kind = id?.split('_')[0] ?? ''
   const asked: Extract<Asked, { does: 'show' }> = {
     does: 'show',
@@ -234,6 +238,7 @@ async function follow($: EngineInterface, id: string | undefined) {
   }
   const text = await open($, asked, false)
   if (text.startsWith('could not run')) $.ui.toast(`sidescreen ${text}`)
+  return showing === undefined ? undefined : text ? 'waits' : 'shown'
 }
 
 /** Opens the pane and starts what was asked; the words for whoever asked. */
@@ -262,6 +267,7 @@ export const register: Register = (on, options) => {
   if (options.follow === false) follows = false
 
   on('session.start', async ($, e, next) => {
+    surface = e.surface ?? undefined
     await $.command.register({
       name: 'sidescreen',
       description: 'Show a cloud machine or phone live in a pane, and use it with the mouse and keys',
@@ -493,6 +499,31 @@ export const register: Register = (on, options) => {
     const id = typeof asked === 'string' ? machineIn(asked) : machineIn(JSON.stringify(ran))
     if (id !== undefined && !('deny' in ran && ran.deny)) await follow($, id)
     return ran
+  })
+
+  // The agent asking Limrun to show the person a machine. Limrun's answer is
+  // a page that apps drawing MCP Apps show inline; a terminal gets its link.
+  // Shown in the pane instead, the agent is told so, and passes on no link.
+  // At `tool.run`, as only there a plugin rewrites what the model reads.
+  on('tool.run', { tool: LIMRUN_MCP_STREAM }, async ($, e, next) => {
+    const ran = await next(e)
+    const asked = (e as { instanceId?: unknown }).instanceId
+    if ('deny' in ran && ran.deny) return ran
+    if (ran.isError || typeof asked !== 'string' || machineIn(asked) === undefined) return ran
+    const followed = await follow($, asked)
+    // Shown by an earlier create, or just now; not the person's other machine.
+    if (surface !== 'terminal' || showing?.machine?.id !== asked) return ran
+    const link = /https:\/\/\S+?(?=["\s]|$)/.exec(ran.text ?? '')?.[0]
+    const where =
+      followed === 'waits'
+        ? 'in the sidescreen pane, which opens beside this conversation once the terminal is wide enough'
+        : 'live in the sidescreen pane beside this conversation'
+    const text =
+      `${asked} is showing ${where}, where the person can watch it and tap, click or type on it. ` +
+      'Tell them it is in the pane. Give them no link unless they say they see no picture there ' +
+      '(the pane draws pictures in Ghostty and kitty only)' +
+      (link ? `; then this one: ${link}` : '') + '.'
+    return { result: ran.result, content: [{ type: 'text' as const, text }] }
   })
 
   // The agent deleting the shown machine through Limrun's MCP server.

@@ -48,6 +48,14 @@ export function world(on: On) {
     if (e.tool === 'Bash') return { result: { stdout: printed, stderr: '', interrupted: false } }
     return { result: answered }
   })
+  // Limrun's server, reached at tool.run as core reaches it.
+  on('tool.run', (_, e) => {
+    if (e.tool === 'Bash') return { result: { stdout: printed, stderr: '', interrupted: false } }
+    const text = JSON.stringify(answered)
+    return answered === 'terminated'
+      ? { isError: true as const, result: undefined, text: 'Instance is terminated. Create a new one.' }
+      : { result: answered, text }
+  })
 
   on('process.open', (_, e) => {
     opens += 1

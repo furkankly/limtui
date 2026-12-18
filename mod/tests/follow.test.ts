@@ -72,10 +72,64 @@ test("the pane the person has is not taken for the agent's machine", async ($, o
   await settle()
 })
 
+const STREAM = 'mcp__plugin_limrun_limrun__stream-device'
+const CONSOLE = `https://console.limrun.com/stream/${IOS}`
+
+test('stream-device is answered from the pane: the agent hands out no link', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  w.answers({ instanceId: IOS, consoleUrl: CONSOLE })
+  const ran = await $.tool.run({ tool: STREAM, instanceId: IOS } as never)
+  expect(w.opened).toEqual([['sidescreen', 'open', IOS, '--pipe']])
+  expect('content' in ran && ran.content?.length).toBe(1)
+  const block = 'content' in ran ? ran.content?.[0] : undefined
+  const read = block?.type === 'text' ? block.text : ''
+  expect(read).toContain('live in the sidescreen pane')
+  expect(read).toContain('Give them no link unless they say they see no picture')
+  expect(read).toContain(`then this one: ${CONSOLE}.`)
+  // Asked again for the machine already shown: the same answer, no second viewer.
+  const again = await $.tool.run({ tool: STREAM, instanceId: IOS } as never)
+  expect('content' in again && again.content?.length).toBe(1)
+  expect(w.opened.length).toBe(1)
+  await $.command.run(asked('close'))
+  w.exit()
+  await settle()
+})
+
+test("stream-device is Limrun's to answer where the pane is not the person's view", async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  // A machine that is gone: Limrun's error stands.
+  w.answers('terminated')
+  const gone = await $.tool.run({ tool: STREAM, instanceId: IOS } as never)
+  expect('isError' in gone && gone.isError).toBe(true)
+  expect(w.opened).toEqual([])
+  // The person's own pane on another machine is theirs: Limrun's link stands.
+  await $.command.run(asked('demo'))
+  w.answers({ instanceId: IOS, consoleUrl: CONSOLE })
+  const theirs = await $.tool.run({ tool: STREAM, instanceId: IOS } as never)
+  expect('content' in theirs && theirs.content).toBeFalsy()
+  expect(w.opened).toEqual([['sidescreen', 'demo', '--pipe']])
+  await $.command.run(asked('close'))
+  w.exit()
+  await settle()
+})
+
+test('away from a terminal nothing is followed: Limrun draws its own view there', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  w.answers({ instanceId: IOS, consoleUrl: CONSOLE })
+  const ran = await $.tool.run({ tool: STREAM, instanceId: IOS } as never)
+  expect('content' in ran && ran.content).toBeFalsy()
+  w.prints(`${IOS} ready\n`)
+  await $.tool.call({ tool: 'Bash', command: 'lim ios create' })
+  expect(w.opened).toEqual([])
+})
+
 test("Limrun's MCP tools are followed under any server name", async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.tool.call({ tool: 'mcp__plugin_limrun_limrun__stream-device', instanceId: IOS } as never)
+  await $.tool.run({ tool: STREAM, instanceId: IOS } as never)
   expect(w.opened).toEqual([['sidescreen', 'open', IOS, '--pipe']])
   // Another machine's delete leaves the pane; this one's closes it.
   await $.tool.call({ tool: 'mcp__plugin_limrun_limrun__delete-instance', instanceId: WIN } as never)

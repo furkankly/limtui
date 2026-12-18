@@ -192,5 +192,8 @@ export function machineIn(text: string, kind?: LimKind): string | undefined {
 /** Limrun's MCP tool that deletes a machine, under any prefix. */
 export const LIMRUN_MCP_DELETE = /^mcp__(?:.*_)?limrun__delete-instance$/
 
-/** Limrun's MCP tools that start a machine or show one, whatever prefix the server is installed under. */
-export const LIMRUN_MCP = /^mcp__(?:.*_)?limrun__(?:stream-device|create-ios-simulator|create-android-emulator|create-macos-instance|create-windows-instance)$/
+/** Limrun's MCP tool that shows the person a machine, under any prefix. */
+export const LIMRUN_MCP_STREAM = /^mcp__(?:.*_)?limrun__stream-device$/
+
+/** Limrun's MCP tools that start a machine, whatever prefix the server is installed under. */
+export const LIMRUN_MCP = /^mcp__(?:.*_)?limrun__(?:create-ios-simulator|create-android-emulator|create-macos-instance|create-windows-instance)$/

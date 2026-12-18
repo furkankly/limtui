@@ -65,5 +65,12 @@ Preconditions: none.
   answers only `{instanceId, consoleUrl}`: no stream address or token. The
   agent's `delete-instance` then ended the viewer; closing the pane on it was
   added after, and is covered by `claude plugin test mod` alone.
+- In a terminal session the plugin answers `stream-device` itself, at
+  `tool.run`, once Limrun's server has answered without error: the agent reads
+  that the machine is in the pane, with Limrun's link only for a person who
+  sees no picture. Limrun's own answer stands for an error, for a machine
+  other than the one in the pane, and away from a terminal (where nothing is
+  followed: apps drawing MCP Apps show Limrun's view). Covered by
+  `claude plugin test mod`; not yet seen in a live session.
 - A new Claude Code in a folder it has not been told to trust asks first. Start
   it in a folder it trusts; do not answer that question for the person.
