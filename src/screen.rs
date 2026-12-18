@@ -12,6 +12,8 @@ use libwebrtc::video_frame::{
 use serde_json::json;
 
 use crate::control::Point;
+use crate::frame::{self, Framer, Look, Rect};
+use crate::lim::Kind;
 use crate::placeholder;
 
 /// Inside tmux, which shows no pictures of its own: each picture command is
@@ -87,6 +89,9 @@ pub enum Out {
 
 pub struct Screen {
     out: Out,
+    /// Which frame the picture is drawn in: none for a host, which draws its own.
+    kind: Option<Kind>,
+    framer: Mutex<Framer>,
     /// The newest frame at the device's size. Held while one is drawn, so
     /// frames are drawn one at a time.
     kept: Mutex<Option<I420Buffer>>,
@@ -146,13 +151,16 @@ struct Window {
     height: u32,
 }
 
-/// Where the picture is, in the terminal's pixels, and the device's size.
+/// Where the picture is, in the terminal's pixels; the picture's own size,
+/// and where the device's screen is in it; and the device's size.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 struct Place {
     x: u32,
     y: u32,
     width: u32,
     height: u32,
+    image: (u32, u32),
+    screen: Rect,
     device: (u32, u32),
 }
 
@@ -173,6 +181,32 @@ impl Place {
             width,
             height,
             device,
+            ..Self::default()
+        }
+        .whole()
+    }
+
+    /// The picture as it is placed, the device's screen all of it.
+    fn whole(self) -> Self {
+        Self {
+            image: (self.width, self.height),
+            screen: Rect {
+                x: 0,
+                y: 0,
+                width: self.width,
+                height: self.height,
+            },
+            ..self
+        }
+    }
+
+    /// Showing a device in its frame: the frame's picture, and its screen.
+    fn framed(self, look: Look, device: (u32, u32)) -> Self {
+        Self {
+            image: look.device,
+            screen: look.screen,
+            device,
+            ..self
         }
     }
 
@@ -194,7 +228,9 @@ impl Place {
             width: even(columns * cw),
             height: even(rows * ch),
             device,
+            ..Self::default()
         }
+        .whole()
     }
 
     /// Whole cells in the device's shape, in the middle: what placeholder
@@ -206,24 +242,34 @@ impl Place {
         place.height = place.height / ch * ch;
         place.x = (window.columns.saturating_sub(place.width / cw) / 2) * cw;
         place.y = (window.rows.saturating_sub(place.height / ch) / 2) * ch;
-        place
+        place.whole()
     }
 
+    /// The device's point at a terminal pixel. Only the screen is the
+    /// device's: its frame is not. `clamp`: off the screen, its nearest edge.
     fn point(&self, x: i32, y: i32, clamp: bool) -> Option<Point> {
-        let (w, h) = (self.width as i32, self.height as i32);
-        let (mut x, mut y) = (x - self.x as i32, y - self.y as i32);
-        if w == 0 || h == 0 {
+        if self.width == 0 || self.height == 0 || self.screen.width == 0 || self.screen.height == 0
+        {
             return None;
         }
-        if clamp {
-            (x, y) = (x.clamp(0, w - 1), y.clamp(0, h - 1));
-        } else if !(0..w).contains(&x) || !(0..h).contains(&y) {
+        // The terminal may draw the picture larger or smaller than it is.
+        let along = |at: i32, from: u32, shown: u32, size: u32| {
+            i64::from(at - from as i32) * i64::from(size) / i64::from(shown)
+        };
+        let x = along(x, self.x, self.width, self.image.0) - i64::from(self.screen.x);
+        let y = along(y, self.y, self.height, self.image.1) - i64::from(self.screen.y);
+        let (w, h) = (i64::from(self.screen.width), i64::from(self.screen.height));
+        let (x, y) = if clamp {
+            (x.clamp(0, w - 1), y.clamp(0, h - 1))
+        } else if (0..w).contains(&x) && (0..h).contains(&y) {
+            (x, y)
+        } else {
             return None;
-        }
-        let (dw, dh) = self.device;
+        };
+        let (dw, dh) = (i64::from(self.device.0), i64::from(self.device.1));
         Some(Point {
-            x: x * dw as i32 / w,
-            y: y * dh as i32 / h,
+            x: (x * dw / w) as i32,
+            y: (y * dh / h) as i32,
             width: dw as u16,
             height: dh as u16,
         })
@@ -251,12 +297,16 @@ impl Window {
 }
 
 impl Screen {
-    pub fn new(probe: Option<Probe>, out: Out) -> Result<Self, String> {
+    /// `kind`: the machine's, which picks its frame. None is the test
+    /// screen, framed as an iPhone.
+    pub fn new(probe: Option<Probe>, out: Out, kind: Option<Kind>) -> Result<Self, String> {
         if out == Out::Terminal {
             Window::now().ok_or("this terminal does not say its size in pixels")?;
         }
         Ok(Self {
             out,
+            kind,
+            framer: Mutex::new(Framer::new(None)),
             kept: Mutex::default(),
             state: Mutex::default(),
             answered: Condvar::new(),
@@ -307,31 +357,55 @@ impl Screen {
         let Some(window) = window else { return };
         let started = Instant::now();
         let device = (full.width(), full.height());
-        let place = match self.out {
-            Out::Terminal if in_tmux() => Place::cells_in_the_middle(window, device),
-            Out::Terminal => Place::fit(window, device),
+        // In a terminal the device is drawn in Limrun's frame for it.
+        let mut framer = self.framer.lock().unwrap_or_else(|e| e.into_inner());
+        if self.out == Out::Terminal {
+            let wanted = frame::placement(self.kind, device);
+            if framer.placement() != wanted.as_ref() {
+                *framer = Framer::new(wanted);
+            }
+        }
+        let shape = framer.shape().unwrap_or(device);
+        let mut place = match self.out {
+            Out::Terminal if in_tmux() => Place::cells_in_the_middle(window, shape),
+            Out::Terminal => Place::fit(window, shape),
             Out::Pipe => Place::cells(window, device),
         };
-        let (w, h) = (place.width as usize, place.height as usize);
+        if self.out == Out::Terminal {
+            let look = framer.look(device, (place.width, place.height));
+            place = place.framed(look, device);
+            if !in_tmux() {
+                // Drawn at its own size.
+                (place.width, place.height) = look.device;
+            }
+        }
+        let (sw, sh) = (place.screen.width as usize, place.screen.height as usize);
 
         let scaled;
-        let small = if device == (place.width, place.height) {
+        let small = if device == (place.screen.width, place.screen.height) {
             &*full
         } else {
-            scaled = full.scale(w as i32, h as i32);
+            scaled = full.scale(sw as i32, sh as i32);
             &scaled
         };
-        let mut pixels = vec![0; w * h * 4];
+        let mut screen_pixels = vec![0; sw * sh * 4];
         // libyuv names the bytes of a little-endian word: ABGR is R, G, B, A.
         let format = VideoFormatType::ABGR;
         VideoFrameBufferExt::to_argb(
             small,
             format,
-            &mut pixels,
-            place.width * 4,
-            w as i32,
-            h as i32,
+            &mut screen_pixels,
+            place.screen.width * 4,
+            sw as i32,
+            sh as i32,
         );
+        let pixels = if self.out == Out::Terminal {
+            framer.compose(&screen_pixels)
+        } else {
+            screen_pixels.clone()
+        };
+        drop(framer);
+        let (w, h) = (place.image.0 as usize, place.image.1 as usize);
 
         let mut state = self.state();
         state.frames += 1;
@@ -435,9 +509,9 @@ impl Screen {
         self.stats
             .terminal_us
             .fetch_add(us(prepared.elapsed()), Relaxed);
-        *self.stats.size.lock().unwrap() = format!("{}x{} as {w}x{h}", device.0, device.1);
+        *self.stats.size.lock().unwrap() = format!("{}x{} as {sw}x{sh}", device.0, device.1);
         if let Some(probe) = &self.probe {
-            probe(&pixels, w, h);
+            probe(&screen_pixels, sw, sh);
         }
     }
 
@@ -706,6 +780,47 @@ mod tests {
         assert_eq!(at(269, 0), None);
         let last = place.point(5000, 5000, true).unwrap();
         assert!(last.x >= 1203 && last.x < 1206 && last.y >= 2619 && last.y < 2622);
+    }
+
+    #[test]
+    fn a_tap_in_a_frame_reaches_the_screen_and_not_the_frame() {
+        // A 400 by 800 framed picture at 100, 0, its screen 40 in and 40 down.
+        let screen = Rect {
+            x: 40,
+            y: 40,
+            width: 320,
+            height: 720,
+        };
+        let place = Place {
+            x: 100,
+            width: 400,
+            height: 800,
+            image: (400, 800),
+            screen,
+            device: (1206, 2622),
+            ..Place::default()
+        };
+        let at = |x, y, clamp| place.point(x, y, clamp).map(|p| (p.x, p.y));
+        assert_eq!(at(140, 40, false), Some((0, 0)));
+        assert_eq!(at(120, 400, false), None, "the frame beside the screen");
+        assert_eq!(
+            at(120, 400, true).map(|p| p.0),
+            Some(0),
+            "a drag goes on at the edge"
+        );
+        let middle = at(300, 400, false).unwrap();
+        assert!(
+            (middle.0 - 603).abs() <= 4 && (middle.1 - 1311).abs() <= 4,
+            "{middle:?}"
+        );
+        // Drawn twice as large by the terminal, the same point.
+        let large = Place {
+            x: 0,
+            width: 800,
+            height: 1600,
+            ..place
+        };
+        assert_eq!(large.point(80, 80, false).map(|p| (p.x, p.y)), Some((0, 0)));
     }
 
     #[test]

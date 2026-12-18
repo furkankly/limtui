@@ -1,0 +1,75 @@
+{
+  "source": "@limrun/ui 0.32.0 (MIT)",
+  "ios": {
+    "frame": "ios.webp",
+    "frameLandscape": "ios-landscape.webp",
+    "layout": {
+      "radius": 0.15,
+      "portrait": {
+        "height": 0.9678
+      },
+      "landscape": {
+        "width": 0.9678
+      }
+    },
+    "models": {
+      "iphone-se": {
+        "frame": "iphone-se.webp",
+        "frameLandscape": "iphone-se-landscape.webp",
+        "layout": {
+          "radius": 0,
+          "portrait": {
+            "height": 0.750281214848144
+          },
+          "landscape": {
+            "width": 0.750281214848144
+          }
+        }
+      }
+    }
+  },
+  "android": {
+    "frame": "android.webp",
+    "frameLandscape": "android-landscape.webp",
+    "layout": {
+      "radius": 0.13,
+      "portrait": {
+        "height": 0.967
+      },
+      "landscape": {
+        "width": 0.962
+      }
+    },
+    "tabletFrame": "android-tablet.webp",
+    "tabletFrameLandscape": "android-tablet-landscape.webp",
+    "tabletLayout": {
+      "radius": 0.017419706042460535,
+      "portrait": {
+        "height": 0.9149392423159399
+      },
+      "landscape": {
+        "width": 0.9149392423159399
+      }
+    }
+  },
+  "macos": {
+    "frame": "macos.webp",
+    "screen": {
+      "left": 0.022646,
+      "top": 0.032263,
+      "width": 0.954662,
+      "height": 0.876106,
+      "notch": 0.033124
+    }
+  },
+  "windows": {
+    "frame": "windows.webp",
+    "screen": {
+      "left": 0.020979,
+      "top": 0.044977,
+      "width": 0.957362,
+      "height": 0.838233,
+      "notch": 0
+    }
+  }
+}

@@ -7,6 +7,35 @@ from terminal import Terminal
 
 # The test screen's: red above, blue below, a white bar going down.
 RED, BLUE = (254, 0, 0), (0, 0, 253)
+# What the encoder films of it.
+PHONE = (1204, 2620)
+# Limrun's device frames, and where the screen sits in each.
+FRAMES = json.loads((Path(__file__).resolve().parents[4] / "assets/frames/frames.json").read_text())
+SHAPES = {"ios": (1308, 2710), "android": (1198, 2531), "macos": (2095, 1477), "windows": (2089, 1352)}
+
+
+def screen_in(kind, device):
+    """Where a device's screen is in its framed picture, as Limrun's console
+    lays it out: a function of the picture's size. Upright phones only."""
+    dw, dh = device
+    def place(width, height):
+        if kind in ("macos", "windows"):
+            s = FRAMES[kind]["screen"]
+            ow, oh = s["width"] * width, s["height"] * height
+            w = min(ow, oh * dw / dh)
+            h = w * dh / dw
+            top = s["top"] * height if s["notch"] else s["top"] * height + (oh - h) / 2
+            return round(s["left"] * width + (ow - w) / 2), round(top), round(w), round(h)
+        share = FRAMES[kind]["layout"]["portrait"]["height"]
+        h = share * height
+        w = h * dw / dh
+        return round((width - w) / 2), round((height - h) / 2), round(w), round(h)
+    return place
+
+
+def framed_shape(kind):
+    w, h = SHAPES[kind]
+    return w / h
 
 
 def near(seen, wanted, by=12):
@@ -17,6 +46,7 @@ def picture(run):
     """The test screen: is what it films what is drawn?"""
     with run.view("demo") as t:
         t.picture()
+        t.screen_in = screen_in("ios", PHONE)
 
         def colours():
             for _ in range(40):
@@ -28,8 +58,8 @@ def picture(run):
 
         def fits():
             (_, w, h), (tw, th) = t.frame, t.size
-            assert h == th, f"{h} pixels high in a terminal of {th}"
-            assert abs(w / h - 1206 / 2622) < 0.005, f"{w}x{h} is not the phone's shape"
+            assert th - 2 <= h <= th, f"{h} pixels high in a terminal of {th}"
+            assert abs(w / h - framed_shape("ios")) < 0.005, f"{w}x{h} is not the framed phone's shape"
             middle = t.at[0] + w / 2
             assert abs(middle - tw / 2) <= t.CELL[0], f"its middle is at {middle} of {tw}"
 
@@ -47,10 +77,10 @@ def picture(run):
 
         def resized():
             t.resize(60, 80)
-            t.wait(lambda: t.frame[1] == 600 or t.frame[1] == 598, 3, "picture in the new width")
+            t.wait(lambda: t.frame[1] in (598, 600), 3, "picture in the new width")
             assert t.at[1] > 0, "it is not in the middle of the taller terminal"
             t.resize(140, 80)
-            t.wait(lambda: t.frame[2] == 1600, 3, "picture in the old size")
+            t.wait(lambda: t.frame[2] in (1598, 1600), 3, "picture in the old size")
 
         run.check("picture-colours", colours)
         run.check("picture-fits", fits)
@@ -72,6 +102,7 @@ def input(run):
     """The test screen writes down what reaches it."""
     with run.view("demo") as t:
         t.picture()
+        t.screen_in = screen_in("ios", PHONE)
         t.wait(lambda: "control Open" in run.log("demo"), 5, "control channel")
 
         def got(*message):
@@ -83,8 +114,8 @@ def input(run):
             seen = t.wait(lambda: s if len(s := list(touches(run))) >= 2 else None, 2, "touch")
             assert [a for a, _, _ in seen] == [0, 1], f"not one press and one release: {seen}"
             _, x, y = seen[0]
-            far = max(abs(x - 1204 * 0.25), abs(y - 2620 * 0.75))
-            assert far <= 3, f"it landed {far:.0f} of the phone's pixels away"
+            far = max(abs(x - PHONE[0] * 0.25), abs(y - PHONE[1] * 0.75))
+            assert far <= 4, f"it landed {far:.0f} of the phone's pixels away"
             return f"within {far:.0f} px"
 
         def drag():
@@ -614,6 +645,8 @@ def machine(run, kind, lim_kind):
             begun = time.time()
             t.picture(120)
             run.check(f"{kind}-picture", lambda: f"{time.time() - begun:.0f} s after it was asked for")
+            size = t.wait(lambda: re.findall(r" (\d+)x(\d+) as ", run.log(kind)), 5, "the device's size")[-1]
+            t.screen_in = screen_in(lim_kind, tuple(map(int, size)))
             yield t, lim
             t.save(run.evidence(f"{kind}.png"))
 

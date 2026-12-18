@@ -16,6 +16,9 @@ class Terminal:
         self.pictures = pictures
         self.frame = None  # (rgba, width, height)
         self.at = None  # the picture's top left, in pixels
+        # Where the device's screen is in a picture of a size: (width, height)
+        # to (x, y, width, height). Its frame around it is not the device's.
+        self.screen_in = None
         self.shown = 0
         self.output = b""
         self.status = None
@@ -114,11 +117,13 @@ class Terminal:
                        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
                        + chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b""))
 
-    # What a person does. Points are fractions of the picture.
+    # What a person does. Points are fractions of the device's screen, or of
+    # the picture where the screen is not known.
 
     def point(self, fx, fy):
         _, width, height = self.frame
-        return self.at[0] + int(width * fx) + 1, self.at[1] + int(height * fy) + 1
+        x, y, w, h = self.screen_in(width, height) if self.screen_in else (0, 0, width, height)
+        return self.at[0] + x + int(w * fx) + 1, self.at[1] + y + int(h * fy) + 1
 
     def mouse(self, code, fx, fy, up=False):
         x, y = self.point(fx, fy)

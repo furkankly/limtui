@@ -79,7 +79,8 @@ async fn watch(
     quit: oneshot::Sender<()>,
 ) -> Result<(), String> {
     let clock = machine.is_none().then(demo::Clock::new);
-    let screen = Arc::new(Screen::new(clock.as_ref().map(|c| c.probe()), out)?);
+    let kind = machine.map(|m| m.kind);
+    let screen = Arc::new(Screen::new(clock.as_ref().map(|c| c.probe()), out, kind)?);
     let (tx, rx) = unbounded_channel();
     let desktop = machine.is_some_and(|m| matches!(m.kind, Kind::Windows | Kind::Macos));
     match out {

@@ -5,6 +5,7 @@
 
 mod control;
 mod demo;
+mod frame;
 mod input;
 mod lim;
 mod link;
@@ -255,7 +256,9 @@ fn in_a_split(words: &[&str], to: split::Direction) -> Result<(), String> {
         std::env::vars()
             // TMPDIR too: the caller learns from the view's note there when
             // it shows.
-            .filter(|(name, _)| matches!(name.as_str(), "PATH" | "TMPDIR") || name.starts_with("LIM"))
+            .filter(|(name, _)| {
+                matches!(name.as_str(), "PATH" | "TMPDIR") || name.starts_with("LIM")
+            })
             .map(|(name, value)| format!("{name}={value}")),
     );
     program.push(me.to_string_lossy().into_owned());

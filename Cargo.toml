@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 futures-util = "0.3"
+image = { version = "0.25.10", default-features = false, features = ["webp", "png"] }
 libc = "0.2"
 libwebrtc = "0.5.1"
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
