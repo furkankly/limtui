@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use crate::split::Place;
+
 fn folder() -> PathBuf {
     std::env::temp_dir().join("limview-shown")
 }
@@ -15,6 +17,17 @@ fn folder() -> PathBuf {
 pub struct Entry {
     path: PathBuf,
     id: String,
+    place: Option<Place>,
+}
+
+/// A view that runs now.
+pub struct View {
+    pub id: String,
+    pub pid: u32,
+    pub state: State,
+    pub error: Option<String>,
+    /// Its pane, in a terminal limview splits.
+    pub place: Option<Place>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -35,10 +48,11 @@ impl State {
 }
 
 impl Entry {
-    pub fn new(id: &str) -> Self {
+    pub fn new(id: &str, place: Option<Place>) -> Self {
         let entry = Self {
             path: folder().join(format!("{}.json", std::process::id())),
             id: id.to_owned(),
+            place,
         };
         entry.set(State::Starting, None);
         entry
@@ -46,7 +60,16 @@ impl Entry {
 
     pub fn set(&self, state: State, error: Option<&str>) {
         let _ = std::fs::create_dir_all(folder());
-        let record = json!({ "id": self.id, "pid": std::process::id(), "state": state.word(), "error": error });
+        let place = self.place.as_ref();
+        let record = json!({
+            "id": self.id,
+            "pid": std::process::id(),
+            "state": state.word(),
+            "error": error,
+            "terminal": place.map(|p| &p.terminal),
+            "pane": place.map(|p| &p.pane),
+            "at": place.and_then(|p| p.at.as_ref()),
+        });
         // Whole or not at all: written aside, then put in place.
         let aside = self.path.with_extension("new");
         if std::fs::write(&aside, record.to_string()).is_ok() {
@@ -62,16 +85,12 @@ impl Drop for Entry {
 }
 
 /// Every view of a machine whose process still runs: its state, and why it failed.
-pub fn of(id: &str) -> Vec<(u32, State, Option<String>)> {
+pub fn of(id: &str) -> Vec<View> {
     views(Some(id))
-        .into_iter()
-        .map(|(_, pid, state, why)| (pid, state, why))
-        .collect()
 }
 
-/// Every view whose process still runs, of one machine or of all: the
-/// machine's id, the process, its state, and why it failed.
-pub fn views(id: Option<&str>) -> Vec<(String, u32, State, Option<String>)> {
+/// Every view whose process still runs, of one machine or of all.
+pub fn views(id: Option<&str>) -> Vec<View> {
     let Ok(files) = std::fs::read_dir(folder()) else {
         return vec![];
     };
@@ -104,12 +123,22 @@ pub fn views(id: Option<&str>) -> Vec<(String, u32, State, Option<String>)> {
             Some("failed") => State::Failed,
             _ => State::Starting,
         };
-        found.push((
-            its.to_owned(),
+        let text = |key: &str| record[key].as_str().map(str::to_owned);
+        let place = match (text("terminal"), text("pane")) {
+            (Some(terminal), Some(pane)) => Some(Place {
+                terminal,
+                pane,
+                at: text("at"),
+            }),
+            _ => None,
+        };
+        found.push(View {
+            id: its.to_owned(),
             pid,
             state,
-            record["error"].as_str().map(str::to_owned),
-        ));
+            error: text("error"),
+            place,
+        });
     }
     found
 }
@@ -118,14 +147,29 @@ pub fn views(id: Option<&str>) -> Vec<(String, u32, State, Option<String>)> {
 /// runs on. Which machines' views were ended.
 pub fn close(id: Option<&str>) -> Vec<String> {
     let mut closed = vec![];
-    for (its, pid, _, _) in views(id) {
-        if pid != std::process::id()
-            && unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } == 0
+    for view in views(id) {
+        if view.pid != std::process::id()
+            && unsafe { libc::kill(view.pid as libc::pid_t, libc::SIGTERM) } == 0
         {
-            closed.push(its);
+            closed.push(view.id);
         }
     }
     closed
+}
+
+/// Ends a view and waits until it has ended: asked first, then made to.
+pub fn end(pid: u32) {
+    if pid == std::process::id() {
+        return;
+    }
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    for _ in 0..30 {
+        if !alive(pid) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
 }
 
 fn alive(pid: u32) -> bool {

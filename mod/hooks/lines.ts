@@ -66,7 +66,7 @@ export function readAsked(args: string): Asked {
   if (words.length === 0) return { does: 'show', words: [], title: 'this workspace\'s machine', isDesktop: false }
   if (first === 'close' || first === 'stop') return { does: 'close' }
   if (first === 'demo' && words.length === 1) {
-    return { does: 'show', words: ['demo'], title: 'pretend phone', isDesktop: false }
+    return { does: 'show', words: ['demo'], title: 'the test screen', isDesktop: false }
   }
   // An id starts with its kind, as `lim` names it: `ios_euca_01ma…`.
   if (first === 'open' && second !== undefined && words.length === 2 && /^[a-z]+_[A-Za-z0-9_]+$/.test(second)) {

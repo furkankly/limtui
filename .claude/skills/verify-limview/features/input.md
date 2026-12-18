@@ -20,7 +20,7 @@ What a person does in the view happens on the device, at the exact pixel.
 Preconditions: none.
 
 - Run `$V run input`. Proof: the `device got […]` lines in `demo.log`, which
-  the pretend phone writes.
+  the test screen writes.
 
 ## Gotchas
 

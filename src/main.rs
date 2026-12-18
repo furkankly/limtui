@@ -29,7 +29,8 @@ Usage:
   limview              Show the machine lim last started in this workspace:
                        the one an agent here uses
   limview open <id>    Show a machine by its id
-  limview demo         A pretend phone, without Limrun
+  limview demo         A test screen made on this computer, to check that this
+                       terminal can show limview. Needs no Limrun machine
   limview close [<id>] Close the views of a machine, or all; it runs on
 
 Machines are started and deleted with Limrun's lim (lim ios create, lim ios
@@ -169,7 +170,8 @@ fn shown<T>(
     ready: impl FnOnce() -> Result<T, String>,
 ) -> Result<(Option<shown::Entry>, T), String> {
     // A host's pane is the host's to know of.
-    let entry = (out == Out::Terminal).then(|| shown::Entry::new(id));
+    let entry = (out == Out::Terminal)
+        .then(|| shown::Entry::new(id, split::place(|name: &str| std::env::var(name).ok())));
     match ready() {
         Ok(got) => {
             if let Some(entry) = &entry {
@@ -224,14 +226,26 @@ fn in_a_split(words: &[&str], to: split::Direction) -> Result<(), String> {
             json!({ "says": "shown", "id": id, "already": already, "terminal": terminal, "pane": pane })
         );
     };
-    if shown::of(&id)
-        .iter()
-        .any(|(_, state, _)| *state != shown::State::Failed)
-    {
-        said(true, "", "");
-        return Ok(());
+    for view in shown::of(&id) {
+        if view.state == shown::State::Failed {
+            continue;
+        }
+        match &view.place {
+            // Its pane was closed, and the view outlived it: it is shown
+            // nowhere, so it goes and a new one is opened.
+            Some(place) if place.exists() == Some(false) => shown::end(view.pid),
+            Some(place) => {
+                said(true, &place.terminal, &place.pane);
+                return Ok(());
+            }
+            // In a terminal limview does not split: the person's own view.
+            None => {
+                said(true, "", "");
+                return Ok(());
+            }
+        }
     }
-    let terminal = split::detect(|name| std::env::var(name).ok())?;
+    let terminal = split::detect(&|name: &str| std::env::var(name).ok())?;
     let me = std::env::current_exe().map_err(|e| format!("where is limview? {e}"))?;
     // The terminal starts the split's program with its own environment, not
     // this one: what the view needs of this one goes with it. `lim` is found
@@ -239,7 +253,9 @@ fn in_a_split(words: &[&str], to: split::Direction) -> Result<(), String> {
     let mut program = vec!["/usr/bin/env".to_owned()];
     program.extend(
         std::env::vars()
-            .filter(|(name, _)| name == "PATH" || name.starts_with("LIM"))
+            // TMPDIR too: the caller learns from the view's note there when
+            // it shows.
+            .filter(|(name, _)| matches!(name.as_str(), "PATH" | "TMPDIR") || name.starts_with("LIM"))
             .map(|(name, value)| format!("{name}={value}")),
     );
     program.push(me.to_string_lossy().into_owned());
@@ -257,18 +273,13 @@ fn in_a_split(words: &[&str], to: split::Direction) -> Result<(), String> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
         let views = shown::of(&id);
-        if views
-            .iter()
-            .any(|(_, state, _)| *state == shown::State::Showing)
-        {
+        if views.iter().any(|v| v.state == shown::State::Showing) {
             said(false, terminal.name(), &pane);
             return Ok(());
         }
-        if let Some((_, _, why)) = views
-            .iter()
-            .find(|(_, state, _)| *state == shown::State::Failed)
-        {
-            return Err(why
+        if let Some(view) = views.iter().find(|v| v.state == shown::State::Failed) {
+            return Err(view
+                .error
                 .clone()
                 .unwrap_or_else(|| "the view in the split failed".into()));
         }

@@ -3,7 +3,7 @@
 `limview … --pipe` draws nothing. It names each frame on stdout, as shared
 memory a host reads, and takes the room, the pointer and the keys on stdin.
 The Claude Code mod in `mod/` is such a host: `/limview demo` shows the
-pretend phone in a pane.
+test screen in a pane.
 
 ## Sub-features
 

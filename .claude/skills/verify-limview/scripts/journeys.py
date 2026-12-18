@@ -5,7 +5,7 @@ from pathlib import Path
 from host import Host, there
 from terminal import Terminal
 
-# The pretend phone's: red above, blue below, a white bar going down.
+# The test screen's: red above, blue below, a white bar going down.
 RED, BLUE = (254, 0, 0), (0, 0, 253)
 
 
@@ -14,7 +14,7 @@ def near(seen, wanted, by=12):
 
 
 def picture(run):
-    """The pretend phone: is what it films what is drawn?"""
+    """The test screen: is what it films what is drawn?"""
     with run.view("demo") as t:
         t.picture()
 
@@ -61,7 +61,7 @@ def picture(run):
 
 
 def touches(run, log="demo"):
-    """(action, x, y) for every touch the pretend phone got."""
+    """(action, x, y) for every touch the test screen got."""
     for line in re.findall(r"device got \[(.*)\]", run.log(log)):
         m = bytes(map(int, line.split(", ")))
         if m[0] == 2:
@@ -69,7 +69,7 @@ def touches(run, log="demo"):
 
 
 def input(run):
-    """The pretend phone writes down what reaches it."""
+    """The test screen writes down what reaches it."""
     with run.view("demo") as t:
         t.picture()
         t.wait(lambda: "control Open" in run.log("demo"), 5, "control channel")
@@ -455,7 +455,10 @@ def split(run):
     shows there, as the plugin does where Claude Code draws no pictures. Each
     terminal is driven in a background Rex tab that only this run closes."""
     binary = str(run.binary)
-    plain = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "TERM": "xterm-256color"}
+    # Its own note of which views run, apart from any the person has open.
+    tmp = run.evidence("tmp")
+    tmp.mkdir(exist_ok=True)
+    plain = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "TERM": "xterm-256color", "TMPDIR": str(tmp)}
 
     def refused(*words, env=plain):
         out = subprocess.run([binary, *words], capture_output=True, text=True, env=env, timeout=30)
@@ -473,7 +476,7 @@ def split(run):
     run.check("split-refuses", refuses_other_terminals)
 
     if "REX_BLOCK" not in os.environ or subprocess.run(["rex", "whoami"], capture_output=True).returncode:
-        for name in ("split-rex", "split-once", "split-close", "split-tmux"):
+        for name in ("split-rex", "split-once", "split-close", "split-replaces-leftover", "split-tmux"):
             run.skip(name, "not in a Rex pane")
         return
 
@@ -487,6 +490,10 @@ def split(run):
     def panes(window):
         out = subprocess.run(["rex", "block", "ls", "-w", window, "--json"], capture_output=True, text=True)
         return [b["label"] for b in json.loads(out.stdout)["blocks"]]
+
+    def first_pane(window):
+        out = subprocess.run(["rex", "block", "ls", "-w", window, "--json"], capture_output=True, text=True)
+        return json.loads(out.stdout)["blocks"][0]["block_id"]
 
     def said(path, wait=20):
         """The JSON line `limview … --split` printed, once it has."""
@@ -511,7 +518,7 @@ def split(run):
     # Rex: the split is a pane of the caller's tab.
     log, first, again = run.evidence("split-rex.log"), run.evidence("split-1.out"), run.evidence("split-2.out")
     window = tab("verify-limview-split", (
-        f"LIMVIEW_LOG={log} {binary} demo --split right > {first} 2>&1; "
+        f"export TMPDIR={tmp}; LIMVIEW_LOG={log} {binary} demo --split right > {first} 2>&1; "
         f"sleep 3; {binary} demo --split right > {again} 2>&1; sleep 60"))
     try:
         def rex_split():
@@ -528,13 +535,37 @@ def split(run):
         run.check("split-once", once)
 
         def closes():
-            closed = json.loads(run.command(binary, "close", "demo"))
+            closed = json.loads(subprocess.run([binary, "close", "demo"], capture_output=True, text=True,
+                                               env={**os.environ, "TMPDIR": str(tmp)}).stdout)
             assert closed["ids"] == ["demo"], closed
             end = time.time() + 10
             while len(panes(window)) > 1 and time.time() < end:
                 time.sleep(0.2)
             assert panes(window) == ["verify-limview-split"], panes(window)
         run.check("split-close", closes)
+
+        def replaces_leftover():
+            # A view that outlived its closed pane: registered as showing, in
+            # a pane Rex no longer has. Asked again, limview ends it and opens
+            # a split, where it once said "already shown" and opened none.
+            folder = tmp / "limview-shown"
+            folder.mkdir(exist_ok=True)
+            leftover = subprocess.Popen(["sleep", "120"])
+            try:
+                (folder / f"{leftover.pid}.json").write_text(json.dumps({
+                    "id": "demo", "pid": leftover.pid, "state": "showing",
+                    "terminal": "rex", "pane": "block:00000000-0000-0000-0000-000000000000"}))
+                third = run.evidence("split-3.out")
+                subprocess.run(["rex", "run", "--focus=false", "--shell=none", "--split", "below",
+                                "-b", first_pane(window), "--", "sh", "-c",
+                                f"TMPDIR={tmp} {binary} demo --split right > {third} 2>&1; sleep 30"], capture_output=True)
+                told = said(third)
+                assert told["already"] is False, told
+                assert leftover.wait(timeout=5) is not None, "the leftover view was left running"
+                subprocess.run([binary, "close", "demo"], capture_output=True, env={**os.environ, "TMPDIR": str(tmp)})
+            finally:
+                leftover.kill()
+        run.check("split-replaces-leftover", replaces_leftover)
     finally:
         subprocess.run(["rex", "window", "close", window], capture_output=True)
 
@@ -551,7 +582,7 @@ def split(run):
             while tmux("has-session", "-t", "v").returncode and time.time() < end:
                 time.sleep(0.2)
             tmux("set", "-g", "allow-passthrough", "on")
-            tmux("send-keys", "-t", "v", f"LIMVIEW_LOG={log} {binary} demo --split right > {out} 2>&1", "Enter")
+            tmux("send-keys", "-t", "v", f"TMPDIR={tmp} LIMVIEW_LOG={log} {binary} demo --split right > {out} 2>&1", "Enter")
             told = said(out)
             assert told["says"] == "shown" and told["terminal"] == "tmux", told
             listed = tmux("list-panes", "-t", "v", "-F", "#{pane_current_command}").stdout.split()

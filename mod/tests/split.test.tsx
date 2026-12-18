@@ -36,8 +36,12 @@ test('where Claude Code draws no pictures at all, the machine moves to a split o
   await settle()
   await ui.unmount()
 
-  // From then on this session shows in a split, with no pane child.
-  await $.command.run(asked(`open ${IOS}`))
+  // From then on this session shows in a split, with no pane child, and
+  // says whether one opened or was open already.
+  const opened = await $.command.run(asked(`open ${IOS}`))
+  expect('text' in opened && opened.text).toBe(`${IOS} opened in a split beside this conversation`)
+  const again = await $.command.run(asked(`open ${IOS}`))
+  expect('text' in again && again.text).toBe(`${IOS} is already open in the split beside this conversation`)
   expect(w.ran.at(-1)).toEqual(['limview', 'open', IOS, '--split', 'right'])
   expect(w.opened).toEqual([['limview', 'demo', '--pipe']])
   // /limview close closes the split; the machine runs on.

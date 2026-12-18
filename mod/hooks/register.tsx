@@ -62,6 +62,8 @@ const DRAWS_NEITHER = /terminal draws neither/
 let splits = false
 /** The machine last shown in a split, or `demo`. */
 let inSplit: string | undefined
+/** Whether the last split asked for was one already open, so none opened. */
+let wasOpen = false
 
 /** How long the agent's `stream-device` waits to learn whether the pane draws. */
 const OUTCOME_MS = 15_000
@@ -95,7 +97,8 @@ const DENIED_MS = 250
 const HELP =
   '/limview              show the Limrun machine the agent uses in this workspace\n' +
   '/limview open <id>    show a Limrun machine by its id\n' +
-  '/limview demo         a pretend phone, which costs nothing\n' +
+  '/limview demo         a test screen made on this computer, to check that limview\n' +
+  '                      shows here. Needs no Limrun machine\n' +
   '/limview close        close the pane, or the split; the machine runs on\n' +
   '\n' +
   'Where Claude Code draws no pictures in this terminal, the machine is shown in\n' +
@@ -245,9 +248,10 @@ async function split($: EngineInterface, words: string[]): Promise<string> {
   const last = (text: string) => text.trim().split('\n').at(-1) ?? ''
   if (ran.exitCode === 0) {
     try {
-      const said = JSON.parse(last(ran.stdout)) as { says?: unknown; id?: unknown }
+      const said = JSON.parse(last(ran.stdout)) as { says?: unknown; id?: unknown; already?: unknown }
       if (said.says === 'shown' && typeof said.id === 'string') {
         inSplit = said.id
+        wasOpen = said.already === true
         return ''
       }
     } catch {
@@ -337,7 +341,10 @@ async function follow(
 async function open($: EngineInterface, asked: Extract<Asked, { does: 'show' }>, focus: boolean): Promise<string> {
   if (splits) {
     const why = await split($, asked.words)
-    return why || `${asked.title} is shown in a split beside this conversation`
+    if (why) return why
+    return wasOpen
+      ? `${asked.title} is already open in the split beside this conversation`
+      : `${asked.title} opened in a split beside this conversation`
   }
   if (showing !== undefined) {
     return showing.isLeaving

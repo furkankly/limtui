@@ -53,7 +53,7 @@ pub enum Terminal {
 /// from another inherits the other's settings, so a pane's id counts only
 /// beside the mark its own terminal sets afresh in every pane: TERM_PROGRAM,
 /// or TERM for kitty. A multiplexer comes first: its panes are on screen.
-pub fn detect(env: impl Fn(&str) -> Option<String>) -> Result<Terminal, String> {
+pub fn detect(env: &impl Fn(&str) -> Option<String>) -> Result<Terminal, String> {
     let set = |name: &str| env(name).filter(|v| !v.is_empty());
     let program = set("TERM_PROGRAM").unwrap_or_default();
     let term = set("TERM").unwrap_or_default();
@@ -202,6 +202,91 @@ impl Terminal {
     }
 }
 
+/// Where a view is: its terminal, its pane there, and how that terminal is
+/// reached from outside it (tmux's socket, kitty's listening address).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub terminal: String,
+    pub pane: String,
+    pub at: Option<String>,
+}
+
+/// The pane this program runs in, where it is one of a terminal limview
+/// splits.
+pub fn place(env: impl Fn(&str) -> Option<String>) -> Option<Place> {
+    let terminal = detect(&env).ok()?;
+    let set = |name: &str| env(name).filter(|v| !v.is_empty());
+    let (pane, at) = match &terminal {
+        Terminal::Rex { block } => (block.clone(), None),
+        Terminal::Tmux { pane } => (
+            pane.clone(),
+            set("TMUX").and_then(|t| t.split(',').next().map(str::to_owned)),
+        ),
+        Terminal::Wezterm { pane } => (pane.clone(), None),
+        Terminal::Kitty { window } => (window.clone(), set("KITTY_LISTEN_ON")),
+    };
+    Some(Place {
+        terminal: terminal.name().to_owned(),
+        pane,
+        at,
+    })
+}
+
+impl Place {
+    /// Whether the terminal still shows the pane: a closed pane's program
+    /// may outlive it. `None` where the terminal cannot be asked.
+    pub fn exists(&self) -> Option<bool> {
+        let pane = self.pane.as_str();
+        let mut argv: Vec<String> = match self.terminal.as_str() {
+            "rex" => words(&["rex", "block", "ls", "-s", pane, "--json"]).collect(),
+            "tmux" => words(&["tmux"]).collect(),
+            "wezterm" => words(&["wezterm", "cli", "list", "--format", "json"]).collect(),
+            "kitty" => words(&["kitten", "@", "--to", self.at.as_deref()?]).collect(),
+            _ => return None,
+        };
+        match self.terminal.as_str() {
+            "tmux" => {
+                if let Some(socket) = &self.at {
+                    argv.extend(words(&["-S", socket]));
+                }
+                argv.extend(words(&["display-message", "-p", "-t", pane, "#{pane_id}"]));
+            }
+            "kitty" => argv.extend(["ls".to_owned(), "--match".to_owned(), format!("id:{pane}")]),
+            _ => {}
+        }
+        let out = Command::new(&argv[0])
+            .args(&argv[1..])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            // Rex and kitty know no such pane; tmux, no such pane or server.
+            return Some(false);
+        }
+        let said = String::from_utf8_lossy(&out.stdout);
+        let json = || serde_json::from_str::<serde_json::Value>(&said).ok();
+        Some(match self.terminal.as_str() {
+            "rex" => json().is_some_and(|v| {
+                v["blocks"].as_array().is_some_and(|blocks| {
+                    blocks
+                        .iter()
+                        .any(|b| b["block_id"] == pane && b["placement"] == "placed")
+                })
+            }),
+            "tmux" => said.trim() == pane,
+            "wezterm" => json().is_some_and(|v| {
+                v.as_array().is_some_and(|panes| {
+                    panes.iter().any(|p| {
+                        p["pane_id"].as_u64().map(|n| n.to_string()).as_deref() == Some(pane)
+                    })
+                })
+            }),
+            _ => true,
+        })
+    }
+}
+
 fn words<'a>(list: &'a [&'a str]) -> impl Iterator<Item = String> + 'a {
     list.iter().map(|w| (*w).to_owned())
 }
@@ -253,7 +338,7 @@ mod tests {
             ("TERM_PROGRAM", "rex"),
             ("TERM", "xterm-256color"),
         ];
-        assert_eq!(detect(env(&in_rex)), Ok(rex));
+        assert_eq!(detect(&env(&in_rex)), Ok(rex));
         // tmux started in Rex: its panes keep REX_BLOCK, and are tmux's.
         let tmux_in_rex = [
             ("REX_BLOCK", "block:1"),
@@ -263,7 +348,7 @@ mod tests {
             ("TERM", "tmux-256color"),
         ];
         assert_eq!(
-            detect(env(&tmux_in_rex)),
+            detect(&env(&tmux_in_rex)),
             Ok(Terminal::Tmux { pane: "%3".into() })
         );
         // kitty started from Rex keeps REX_BLOCK and TERM_PROGRAM, and is kitty.
@@ -274,7 +359,7 @@ mod tests {
             ("TERM", "xterm-kitty"),
         ];
         assert_eq!(
-            detect(env(&kitty_from_rex)),
+            detect(&env(&kitty_from_rex)),
             Ok(Terminal::Kitty { window: "2".into() })
         );
         // Rex started from kitty keeps KITTY_WINDOW_ID, and is Rex.
@@ -284,19 +369,19 @@ mod tests {
             ("TERM_PROGRAM", "rex"),
         ];
         assert_eq!(
-            detect(env(&rex_from_kitty)),
+            detect(&env(&rex_from_kitty)),
             Ok(Terminal::Rex {
                 block: "block:9".into()
             })
         );
         let wezterm = [("WEZTERM_PANE", "4"), ("TERM_PROGRAM", "WezTerm")];
         assert_eq!(
-            detect(env(&wezterm)),
+            detect(&env(&wezterm)),
             Ok(Terminal::Wezterm { pane: "4".into() })
         );
         // Ghostty started from Rex: REX_BLOCK is left over, and Ghostty is no Rex.
         assert!(
-            detect(env(&[
+            detect(&env(&[
                 ("REX_BLOCK", "block:1"),
                 ("TERM_PROGRAM", "ghostty")
             ]))
@@ -304,7 +389,7 @@ mod tests {
         );
         // A shell that left tmux keeps TMUX.
         assert!(
-            detect(env(&[
+            detect(&env(&[
                 ("TMUX", "/tmp/t,1,0"),
                 ("TERM_PROGRAM", "Apple_Terminal")
             ]))

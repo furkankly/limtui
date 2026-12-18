@@ -11,7 +11,7 @@ root.
 
 ## Driving conventions
 
-- Free journeys use the pretend phone (`limview demo`) or the stand-in for
+- Free journeys use the test screen (`limview demo`) or the stand-in for
   `lim` (`scripts/stand-in/lim`), which writes down what it was asked.
 - Points are fractions of the picture, so a check holds at any size.
 
@@ -35,7 +35,7 @@ An H1 and one paragraph on what a person sees, then four H2 sections:
 | [Mouse and keys](input.md) | `input` | 6 pass |
 | [Machines](machines.md) | `machines` | 8 pass |
 | [A pane that draws for itself](pipe.md) | `pipe` | 15 pass |
-| [A split beside the conversation](split.md) | `split` | 5 pass |
+| [A split beside the conversation](split.md) | `split` | 6 pass |
 | [Real devices](devices.md) | `iphone`, `windows` | 5 and 4 pass |
 
 ## Not covered

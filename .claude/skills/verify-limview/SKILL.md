@@ -1,6 +1,6 @@
 ---
 name: verify-limview
-description: Run limview as a person at a terminal does and prove what they get — the device's picture drawn right and fast, clicks, drags and keys reaching the device, and the machine only looked at: never started or deleted by limview, however the view ends. Mostly free, in a simulated terminal with a pretend phone; real iPhone and Windows journeys by name. Use to verify a change to limview end to end, or whenever unit tests are not enough.
+description: Run limview as a person at a terminal does and prove what they get — the device's picture drawn right and fast, clicks, drags and keys reaching the device, and the machine only looked at: never started or deleted by limview, however the view ends. Mostly free, in a simulated terminal with a test screen; real iPhone and Windows journeys by name. Use to verify a change to limview end to end, or whenever unit tests are not enough.
 ---
 
 # Verify limview
@@ -61,7 +61,7 @@ status 0 means no `FAIL` and no `STOP`.
 A new check is a function in [`scripts/journeys.py`](scripts/journeys.py) that
 raises when it is wrong. Drive with `Terminal`'s `click`, `drag`, `send`,
 `resize`, `quit` and `signal`; then assert on what the *device* says happened:
-the pretend phone's log, or `lim`'s element tree for a real one. What was sent
+the test screen's log, or `lim`'s element tree for a real one. What was sent
 proves nothing.
 
 ## Cost

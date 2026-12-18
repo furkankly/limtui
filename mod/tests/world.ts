@@ -10,7 +10,7 @@ export const PANE = {
   component: 'Pane',
   requestId: 'limview',
   props: {
-    title: 'limview · pretend phone',
+    title: 'limview · the test screen',
     isFocused: true,
     bodyColumns: 40,
     placement: 'dock',
@@ -33,6 +33,8 @@ export function world(on: On) {
   /** Every command run to its end, as \`limview … --split right\`. */
   const ran: string[][] = []
   let splitRefused: string | undefined
+  /** The splits limview has open, as it knows them. */
+  const splitsOpen = new Set<string>()
   const toasts: string[] = []
   /** Every line sent to the child, in order. */
   const sent: string[] = []
@@ -77,10 +79,15 @@ export function world(on: On) {
     const words = e.argv.slice(1)
     const done = (stdout: string, exitCode = 0, stderr = '') =>
       ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
-    if (words[0] === 'close') return done(JSON.stringify({ says: 'closed', ids: words.slice(1) }))
+    if (words[0] === 'close') {
+      for (const id of words.slice(1)) splitsOpen.delete(id)
+      return done(JSON.stringify({ says: 'closed', ids: words.slice(1) }))
+    }
     if (splitRefused !== undefined) return done('', 1, `limview: ${splitRefused}\n`)
-    const id = words[0] === 'open' ? words[1] : words[0] === 'demo' ? 'demo' : 'ios_here_01'
-    return done(`${JSON.stringify({ says: 'shown', id, terminal: 'rex', pane: 'block:9' })}\n`)
+    const id = (words[0] === 'open' ? words[1] : words[0] === 'demo' ? 'demo' : undefined) ?? 'ios_here_01'
+    const already = splitsOpen.has(id)
+    splitsOpen.add(id)
+    return done(`${JSON.stringify({ says: 'shown', id, already, terminal: 'rex', pane: 'block:9' })}\n`)
   })
   on('process.read', async () => {
     while (said.length === 0 && !hasExited) await new Promise<void>(resolve => (wake = resolve))

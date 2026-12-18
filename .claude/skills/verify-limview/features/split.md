@@ -22,7 +22,10 @@ terminal's name: where Claude Code draws (Ghostty, kitty), the pane is used.
   it with its own environment, where `lim` may not be found.
 - The caller waits until the split shows, and prints one line:
   `{"says":"shown","id":…,"terminal":…,"pane":…,"already":false}`. A
-  machine already shown in a terminal is not shown twice: `"already":true`.
+  machine already shown in a terminal is not shown twice: `"already":true`,
+  and the plugin says it is already open. A view records its own pane; one
+  whose pane the terminal no longer has (a closed pane's program can outlive
+  it) is ended, and a new split opened.
   A reason the split cannot show (a terminal that draws no pictures, a
   machine that is gone) is the caller's error, and stays in the split until
   a key is pressed.
@@ -51,6 +54,7 @@ it closes.
 | `split-rex` | a Rex split opens beside the caller and draws at 25 a second or more |
 | `split-once` | asking again for what is shown opens no second split |
 | `split-close` | `limview close demo` closes it, and only the split |
+| `split-replaces-leftover` | a view still running after its pane was closed is ended, and a new split opens: none was, once, and the plugin said it had |
 | `split-tmux` | in a private tmux server in Rex, a tmux split draws through to Rex |
 
 Not in the journey, checked by hand on 2026-12-18: kitty 0.45 started with
