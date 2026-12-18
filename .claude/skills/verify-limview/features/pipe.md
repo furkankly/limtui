@@ -15,6 +15,7 @@ test screen in a pane.
 - `pipe-unanswered` a frame nobody answers for is removed, and the next one comes.
 - `pipe-click` a click lands within one of the phone's pixels.
 - `pipe-drag` a hover touches nothing, a drag ends at the edge, a second release and a right button are left out.
+- `pipe-pinch` `pointer down … left alt` pinches: two fingers until the left button comes up.
 - `pipe-typing` text, also outside ASCII, and named keys arrive.
 - `pipe-nonsense` lines it cannot read do not end it and reach nothing.
 - `pipe-quit` `quit` ends it with status 0, with nothing but JSON lines on stdout and nothing left in shared memory.

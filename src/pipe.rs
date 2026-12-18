@@ -11,7 +11,8 @@
 //!   room <columns> <rows> <cell width> <cell height>   the room to draw in
 //!   shown | dropped                                     what became of a frame
 //!   again                                               send the frame once more
-//!   pointer down|up|move <x> <y> [left|right|middle]    x and y from 0 to 1
+//!   pointer down|up|move <x> <y> [left|right|middle] [alt]
+//!                                                       x and y from 0 to 1
 //!   scroll <x> <y> <ticks>
 //!   key <name> | control <letter> | text <JSON string>
 //!   quit
@@ -37,6 +38,8 @@ pub enum Said {
         button: i32,
         x: f64,
         y: f64,
+        /// Alt held: on a phone, the primary button pinches.
+        alt: bool,
     },
     Scroll {
         x: f64,
@@ -70,22 +73,30 @@ pub fn read(line: &str) -> Option<Said> {
                 cell: (n(2)?, n(3)?),
             }
         }
-        "pointer" => Said::Pointer {
-            action: match *words.first()? {
-                "down" => Action::Down,
-                "up" => Action::Up,
-                "move" => Action::Move,
-                _ => return None,
-            },
-            x: part(1)?,
-            y: part(2)?,
-            button: match words.get(3).copied() {
-                None | Some("left") => 1,
-                Some("right") => 2,
-                Some("middle") => 4,
-                Some(_) => return None,
-            },
-        },
+        "pointer" => {
+            let alt = words.last() == Some(&"alt") && words.len() > 3;
+            let button = words.get(3).filter(|_| !(alt && words.len() == 4));
+            if words.len() > 4 + usize::from(alt) {
+                return None;
+            }
+            Said::Pointer {
+                action: match *words.first()? {
+                    "down" => Action::Down,
+                    "up" => Action::Up,
+                    "move" => Action::Move,
+                    _ => return None,
+                },
+                x: part(1)?,
+                y: part(2)?,
+                button: match button.copied() {
+                    None | Some("left") => 1,
+                    Some("right") => 2,
+                    Some("middle") => 4,
+                    Some(_) => return None,
+                },
+                alt,
+            }
+        }
         "scroll" => Said::Scroll {
             x: part(0)?,
             y: part(1)?,
@@ -144,8 +155,28 @@ mod tests {
             button: 2,
             x: 0.5,
             y: 1.0,
+            alt: false,
         };
         assert_eq!(read("pointer down 0.5 1.5 right"), Some(down));
+        let pinch = |action, alt| Said::Pointer {
+            action,
+            button: 1,
+            x: 0.25,
+            y: 0.75,
+            alt,
+        };
+        assert_eq!(
+            read("pointer down 0.25 0.75 left alt"),
+            Some(pinch(Action::Down, true))
+        );
+        assert_eq!(
+            read("pointer move 0.25 0.75 alt"),
+            Some(pinch(Action::Move, true))
+        );
+        assert_eq!(
+            read("pointer up 0.25 0.75 left"),
+            Some(pinch(Action::Up, false))
+        );
         assert_eq!(read("key pageup"), Some(Said::Key(Key::PageUp)));
         assert_eq!(read("control c"), Some(Said::Control('c')));
         assert_eq!(
@@ -163,6 +194,8 @@ mod tests {
             "pointer down x 1",
             "pointer hover 0 0",
             "pointer down 0 0 fourth",
+            "pointer down 0 0 left alt more",
+            "pointer down 0 0 alt left",
             "scroll 0 0 NaN",
             "key f13",
             "control C",

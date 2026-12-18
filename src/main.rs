@@ -51,7 +51,8 @@ does: Ghostty, kitty and Rex do. Inside tmux it draws through to the terminal
 tmux runs in, once tmux allows it: tmux set -g allow-passthrough on.
 
 In the view, Ctrl+Q closes it, and on a phone the Home key goes to the home
-screen. Closing the view leaves the machine running.";
+screen and dragging with Alt held pinches, a second finger mirrored through
+the middle. Closing the view leaves the machine running.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

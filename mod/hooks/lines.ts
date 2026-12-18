@@ -90,8 +90,10 @@ export function pointerLine(p: ClientPointerEvent, columns: number, rows: number
   // Whole cells are aimed at their middle; held past the edge, a move still
   // comes, from outside, and `part` pins it.
   const at = `${part((p.fine?.x ?? p.x + 0.5) / columns)} ${part((p.fine?.y ?? p.y + 0.5) / rows)}`
-  if (p.type === 'move') return `pointer move ${at}`
-  return `pointer ${p.type} ${at} ${p.button ?? 'left'}`
+  // Alt with the primary button pinches a phone, as in Limrun's own viewer.
+  const alt = p.alt ? ' alt' : ''
+  if (p.type === 'move') return `pointer move ${at}${alt}`
+  return `pointer ${p.type} ${at} ${p.button ?? 'left'}${alt}`
 }
 
 /** Named keys a Client reports, as the child names them. */

@@ -31,6 +31,34 @@ pub fn touch(action: Action, p: Point) -> Vec<u8> {
     m
 }
 
+/// Two fingers on an iPhone at once, as one message.
+pub fn two_fingers(action: Action, a: Point, b: Point) -> Vec<u8> {
+    let mut m = vec![18, action as u8];
+    for p in [a, b] {
+        m.extend(p.x.to_le_bytes());
+        m.extend(p.y.to_le_bytes());
+    }
+    m.extend(a.width.to_le_bytes());
+    m.extend(a.height.to_le_bytes());
+    m.extend(0u16.to_le_bytes());
+    m
+}
+
+/// One of two fingers on an Android phone, told apart by `id`. As Limrun's
+/// viewer sends them: pressed all through, with the primary button.
+pub fn finger(action: Action, id: i64, p: Point) -> Vec<u8> {
+    let mut m = vec![2, action as u8];
+    m.extend(id.to_le_bytes());
+    m.extend(p.x.to_le_bytes());
+    m.extend(p.y.to_le_bytes());
+    m.extend(p.width.to_le_bytes());
+    m.extend(p.height.to_le_bytes());
+    m.extend(0xffffu16.to_le_bytes());
+    m.extend(1i32.to_le_bytes());
+    m.extend(1i32.to_le_bytes());
+    m
+}
+
 /// A desktop's pointer. `buttons`: 1 primary, 2 secondary, 4 middle.
 pub fn mouse(action: Action, p: Point, buttons: i32) -> Vec<u8> {
     let mut m = vec![40, action as u8];
@@ -182,5 +210,30 @@ mod tests {
         assert_eq!(m[14..18], 200i32.to_le_bytes());
         assert_eq!(m[18..22], [0xd0, 0x02, 0x50, 0x06]);
         assert_eq!(m[22..24], [0, 0]);
+    }
+
+    #[test]
+    fn two_fingers_are_laid_out_as_limruns() {
+        let other = Point {
+            x: 619,
+            y: 1415,
+            ..P
+        };
+        let m = two_fingers(Action::Move, P, other);
+        assert_eq!(m.len(), 24);
+        assert_eq!(m[..2], [18, 2]);
+        assert_eq!(m[2..6], 100i32.to_le_bytes());
+        assert_eq!(m[6..10], 200i32.to_le_bytes());
+        assert_eq!(m[10..14], 619i32.to_le_bytes());
+        assert_eq!(m[14..18], 1415i32.to_le_bytes());
+        assert_eq!(m[18..22], [0xd0, 0x02, 0x50, 0x06]);
+        assert_eq!(m[22..24], [0, 0]);
+
+        let f = finger(Action::Up, -2, P);
+        assert_eq!(f.len(), 32);
+        assert_eq!(f[..2], [2, 1]);
+        assert_eq!(f[2..10], (-2i64).to_le_bytes());
+        assert_eq!(f[22..24], [0xff, 0xff]);
+        assert_eq!(f[24..32], [1, 0, 0, 0, 1, 0, 0, 0]);
     }
 }

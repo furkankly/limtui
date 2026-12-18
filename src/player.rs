@@ -81,10 +81,11 @@ async fn watch(
     let clock = machine.is_none().then(demo::Clock::new);
     let screen = Arc::new(Screen::new(clock.as_ref().map(|c| c.probe()), out)?);
     let (tx, rx) = unbounded_channel();
-    let desktop = machine.is_some_and(|m| matches!(m.kind, Kind::Windows | Kind::Macos));
+    // The test screen takes what an iPhone does.
+    let kind = machine.map_or(Kind::Iphone, |m| m.kind);
     match out {
-        Out::Terminal => listen(screen.clone(), desktop, tx, quit),
-        Out::Pipe => listen_to_host(screen.clone(), desktop, tx, quit),
+        Out::Terminal => listen(screen.clone(), kind, tx, quit),
+        Out::Pipe => listen_to_host(screen.clone(), kind, tx, quit),
     }
     let ticker = tokio::spawn(numbers(screen.clone(), clock.clone(), log.clone()));
     let result = match (machine, clock) {
@@ -146,15 +147,16 @@ async fn pretend(
 /// Reads the terminal. Its end, or Ctrl+Q, drops `quit`, which ends the player.
 fn listen(
     screen: Arc<Screen>,
-    desktop: bool,
+    kind: Kind,
     out: UnboundedSender<Vec<u8>>,
     quit: oneshot::Sender<()>,
 ) {
+    let desktop = is_desktop(kind);
     std::thread::spawn(move || {
         let _quit = quit;
         let mut stdin = std::io::stdin().lock();
         let (mut bytes, mut chunk) = (vec![], [0; 4096]);
-        let mut held = 0;
+        let mut held = Held::default();
         loop {
             match stdin.read(&mut chunk) {
                 Ok(n) if n > 0 => bytes.extend(&chunk[..n]),
@@ -185,9 +187,7 @@ fn listen(
                         x,
                         y,
                         released,
-                    } => pointer(&screen, desktop, &mut held, code, (x, y), released)
-                        .into_iter()
-                        .collect(),
+                    } => pointer(&screen, kind, &mut held, code, (x, y), released),
                 };
                 for message in messages {
                     if out.send(message).is_err() {
@@ -202,10 +202,11 @@ fn listen(
 /// Reads the host's lines. Their end, or `quit`, drops `quit`.
 fn listen_to_host(
     screen: Arc<Screen>,
-    desktop: bool,
+    kind: Kind,
     out: UnboundedSender<Vec<u8>>,
     quit: oneshot::Sender<()>,
 ) {
+    let desktop = is_desktop(kind);
     // Drawing waits for the host's answer, which only this thread reads, so
     // a frame asked for again is drawn on another.
     let (again, asked) = std::sync::mpsc::channel::<()>();
@@ -217,7 +218,7 @@ fn listen_to_host(
     });
     std::thread::spawn(move || {
         let _quit = quit;
-        let mut held = 0;
+        let mut held = Held::default();
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { return };
             let Some(said) = pipe::read(&line) else {
@@ -252,11 +253,11 @@ fn listen_to_host(
                     button,
                     x,
                     y,
+                    alt,
                 } => screen
                     .at(x, y)
-                    .and_then(|point| pointed(desktop, &mut held, action, button, point))
-                    .into_iter()
-                    .collect(),
+                    .map(|point| pointed(kind, &mut held, action, button, point, alt))
+                    .unwrap_or_default(),
                 Said::Scroll { x, y, ticks } if desktop => screen
                     .at(x, y)
                     .map(|point| control::scroll(point, ticks * 60.0))
@@ -293,20 +294,37 @@ fn typed_on_desktop(text: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
-/// `held` is the mask of the buttons the device was told are down.
+fn is_desktop(kind: Kind) -> bool {
+    matches!(kind, Kind::Windows | Kind::Macos)
+}
+
+/// What the device was told is down.
+#[derive(Default)]
+struct Held {
+    /// 1 primary, 2 secondary, 4 middle.
+    buttons: i32,
+    /// The two fingers of a pinch, where they last were.
+    pinch: Option<[control::Point; 2]>,
+}
+
 fn pointer(
     screen: &Screen,
-    desktop: bool,
-    held: &mut i32,
+    kind: Kind,
+    held: &mut Held,
     code: u16,
     (x, y): (i32, i32),
     released: bool,
-) -> Option<Vec<u8>> {
-    // Bits 4, 8 and 16 are modifiers, 32 is a move, 64 the wheel.
+) -> Vec<Vec<u8>> {
+    // Bits 4, 8 and 16 are Shift, Alt and Ctrl, 32 is a move, 64 the wheel.
     if code & 64 != 0 {
-        let point = screen.point(x, y, false)?;
+        let Some(point) = screen.point(x, y, false) else {
+            return vec![];
+        };
         let dy = if code & 1 == 0 { -60.0 } else { 60.0 };
-        return (desktop && code & 2 == 0).then(|| control::scroll(point, dy));
+        return (is_desktop(kind) && code & 2 == 0)
+            .then(|| control::scroll(point, dy))
+            .into_iter()
+            .collect();
     }
     let button = [1, 4, 2, 0][usize::from(code & 3)];
     let action = match (code & 32 != 0, released) {
@@ -315,33 +333,91 @@ fn pointer(
         (_, false) => Action::Down,
     };
     // What went down on the picture also comes up, wherever the mouse is.
-    let point = screen.point(x, y, *held != 0)?;
-    pointed(desktop, held, action, button, point)
+    match screen.point(x, y, held.buttons != 0) {
+        Some(point) => pointed(kind, held, action, button, point, code & 8 != 0),
+        None => vec![],
+    }
 }
 
-/// A button or a move at a point of the device, as its kind takes it.
+/// A button or a move at a point of the device, as its kind takes it. On a
+/// phone, the primary button pressed with Alt puts down two fingers, the
+/// second mirrored through the middle of the screen, to pinch with, as
+/// Limrun's own viewer does; they lift with that button, Alt or not.
 fn pointed(
-    desktop: bool,
-    held: &mut i32,
+    kind: Kind,
+    held: &mut Held,
     action: Action,
     button: i32,
     point: control::Point,
-) -> Option<Vec<u8>> {
+    alt: bool,
+) -> Vec<Vec<u8>> {
+    let desktop = is_desktop(kind);
+    if let Some(fingers) = held.pinch {
+        return match action {
+            Action::Move => {
+                let moved = pinch_at(point);
+                held.pinch = Some(moved);
+                pinch(kind, Action::Move, moved)
+            }
+            Action::Up if button == 1 => {
+                held.pinch = None;
+                held.buttons &= !1;
+                pinch(kind, Action::Up, fingers)
+            }
+            // Other buttons do nothing to a finger.
+            _ => vec![],
+        };
+    }
+    let pinched = !desktop && alt && action == Action::Down && button == 1;
     match action {
-        Action::Down => *held |= button,
-        Action::Up if *held & button == 0 => return None,
-        Action::Up => *held &= !button,
+        Action::Down => held.buttons |= button,
+        Action::Up if held.buttons & button == 0 => return vec![],
+        Action::Up => held.buttons &= !button,
         Action::Move => {}
     }
+    if pinched {
+        let fingers = pinch_at(point);
+        held.pinch = Some(fingers);
+        return pinch(kind, Action::Down, fingers);
+    }
     if desktop {
-        return Some(control::mouse(action, point, *held));
+        return vec![control::mouse(action, point, held.buttons)];
     }
     // A finger has one button and no hover.
     let finger = match action {
-        Action::Move => *held & 1 != 0,
+        Action::Move => held.buttons & 1 != 0,
         _ => button == 1,
     };
-    finger.then(|| control::touch(action, point))
+    finger
+        .then(|| control::touch(action, point))
+        .into_iter()
+        .collect()
+}
+
+/// The pointer's finger, and the other mirrored through the middle.
+fn pinch_at(p: control::Point) -> [control::Point; 2] {
+    let mirrored = control::Point {
+        x: i32::from(p.width) - 1 - p.x,
+        y: i32::from(p.height) - 1 - p.y,
+        ..p
+    };
+    [p, mirrored]
+}
+
+/// Two fingers as the phone takes them: an iPhone in one message, Android as
+/// a finger each, the first down first and up last.
+fn pinch(kind: Kind, action: Action, [a, b]: [control::Point; 2]) -> Vec<Vec<u8>> {
+    if kind != Kind::Android {
+        return vec![control::two_fingers(action, a, b)];
+    }
+    let (first, second) = (
+        control::finger(action, -1, a),
+        control::finger(action, -2, b),
+    );
+    match action {
+        Action::Up => vec![second, first],
+        _ => vec![first, second],
+    }
 }
 
 async fn numbers(screen: Arc<Screen>, clock: Option<Arc<demo::Clock>>, log: Log) {
@@ -383,5 +459,78 @@ async fn numbers(screen: Arc<Screen>, clock: Option<Arc<demo::Clock>>, log: Log)
 fn note(log: &Log, line: &str) {
     if let Some(file) = log.lock().unwrap().as_mut() {
         let _ = writeln!(file, "{line}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use control::Point;
+
+    const AT: Point = Point {
+        x: 100,
+        y: 200,
+        width: 1206,
+        height: 2622,
+    };
+    const MIRRORED: Point = Point {
+        x: 1105,
+        y: 2421,
+        ..AT
+    };
+
+    #[test]
+    fn alt_and_the_primary_button_pinch_an_iphone() {
+        let mut held = Held::default();
+        let down = pointed(Kind::Iphone, &mut held, Action::Down, 1, AT, true);
+        assert_eq!(down, [control::two_fingers(Action::Down, AT, MIRRORED)]);
+        // Alt may be let go: the pinch goes on until the button comes up.
+        let to = Point {
+            x: 300,
+            y: 400,
+            ..AT
+        };
+        let moved = pointed(Kind::Iphone, &mut held, Action::Move, 1, to, false);
+        let other = Point {
+            x: 905,
+            y: 2221,
+            ..AT
+        };
+        assert_eq!(moved, [control::two_fingers(Action::Move, to, other)]);
+        assert!(pointed(Kind::Iphone, &mut held, Action::Down, 2, AT, false).is_empty());
+        let up = pointed(Kind::Iphone, &mut held, Action::Up, 1, AT, false);
+        assert_eq!(up, [control::two_fingers(Action::Up, to, other)]);
+        assert_eq!(held.buttons, 0);
+        // After it, a press is one finger again.
+        let one = pointed(Kind::Iphone, &mut held, Action::Down, 1, AT, false);
+        assert_eq!(one, [control::touch(Action::Down, AT)]);
+    }
+
+    #[test]
+    fn android_takes_a_finger_each() {
+        let mut held = Held::default();
+        let down = pointed(Kind::Android, &mut held, Action::Down, 1, AT, true);
+        let first = control::finger(Action::Down, -1, AT);
+        assert_eq!(down, [first, control::finger(Action::Down, -2, MIRRORED)]);
+        let up = pointed(Kind::Android, &mut held, Action::Up, 1, AT, true);
+        let last = control::finger(Action::Up, -1, AT);
+        assert_eq!(up, [control::finger(Action::Up, -2, MIRRORED), last]);
+    }
+
+    #[test]
+    fn alt_does_not_pinch_a_desktop_or_another_button() {
+        let mut held = Held::default();
+        let down = pointed(Kind::Windows, &mut held, Action::Down, 1, AT, true);
+        assert_eq!(down, [control::mouse(Action::Down, AT, 1)]);
+        let mut held = Held::default();
+        assert!(pointed(Kind::Iphone, &mut held, Action::Down, 2, AT, true).is_empty());
+        assert!(held.pinch.is_none());
+    }
+
+    #[test]
+    fn the_mirror_stays_on_the_screen() {
+        let corner = Point { x: 0, y: 0, ..AT };
+        let [_, other] = pinch_at(corner);
+        assert_eq!((other.x, other.y), (1205, 2621));
     }
 }
