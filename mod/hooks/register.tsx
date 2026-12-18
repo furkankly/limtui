@@ -31,6 +31,13 @@ import type { ViewProps } from './view'
 // so. Deleting the machine shown, either way, closes the pane. The agent is
 // given no tool of ours, and asked nothing.
 //
+// Where Claude Code says it cannot draw pictures in this terminal at all,
+// though the terminal can (Rex is one), the machine moves to a split the
+// terminal makes beside the conversation, `limview … --split right`, which
+// draws for itself; and so does every machine shown after it this session.
+// Claude Code's own answer decides, not the terminal's name: a pane is
+// used wherever it draws.
+//
 //   lines.ts   the child's lines and the overlay's, read and written
 //   view.tsx   the overlay on the picture, which takes the pointer and keys
 
@@ -44,6 +51,20 @@ const VIEW = 'view'
  */
 const DEFAULT_BINARY = 'limview'
 let binary = DEFAULT_BINARY
+
+/**
+ * Why a frame was refused, when the refusal is for good: Claude Code draws no
+ * pictures in this terminal. Any other refusal passes.
+ */
+const DRAWS_NEITHER = /terminal draws neither/
+
+/** Whether this session shows machines in a split of the terminal's, not the pane. */
+let splits = false
+/** The machine last shown in a split, or `demo`. */
+let inSplit: string | undefined
+
+/** How long the agent's `stream-device` waits to learn whether the pane draws. */
+const OUTCOME_MS = 15_000
 
 /** Whether the pane follows the machines the agent starts. The `follow` option. */
 let follows = true
@@ -65,7 +86,7 @@ const UNDER = 2
 const PHONE = { columns: 46, rows: 44 }
 const DESKTOP = { columns: 120, rows: 36 }
 
-/** How long a child told to quit has to delete its machine before it is ended. */
+/** How long a child told to quit has to end before it is ended. */
 const QUIT_MS = 30_000
 
 /** A frame the terminal would not take is answered for this late, so a pane that cannot draw is not fed at full pace. */
@@ -75,7 +96,10 @@ const HELP =
   '/limview              show the Limrun machine the agent uses in this workspace\n' +
   '/limview open <id>    show a Limrun machine by its id\n' +
   '/limview demo         a pretend phone, which costs nothing\n' +
-  '/limview close        close the pane; the machine runs on'
+  '/limview close        close the pane, or the split; the machine runs on\n' +
+  '\n' +
+  'Where Claude Code draws no pictures in this terminal, the machine is shown in\n' +
+  'a split beside the conversation instead: in Rex, tmux, WezTerm or kitty.'
 
 type Child = Awaited<ReturnType<EngineInterface['process']['open']>>['token']
 
@@ -83,7 +107,13 @@ type Child = Awaited<ReturnType<EngineInterface['process']['open']>>['token']
 type Showing = {
   token: Child
   title: string
+  /** The words it was started with. */
+  words: string[]
   isDesktop: boolean
+  /** Whether a frame was drawn, or the child ended first; unknown till then. */
+  outcome?: 'drawn' | 'ended'
+  /** Its move to a split, once the pane was found to draw no pictures: why not, or ''. */
+  moved?: Promise<string>
   /** What stands in the pane while there is no picture. */
   status: string
   machine?: { id: string; kind: string }
@@ -127,11 +157,17 @@ async function shown($: EngineInterface, s: Showing, frame: Frame) {
   }
   const { deny } = await $.ui.blit({ requestId: PANE, key: VIEW, source: sourceOf(frame) })
   if (deny === undefined) {
+    s.outcome ??= 'drawn'
     if (s.denied !== undefined) {
       s.denied = undefined
       $.ui.invalidate('ui.render')
     }
     say($, s, 'shown')
+    return
+  }
+  if (DRAWS_NEITHER.test(deny) && s.moved === undefined && !s.isLeaving) {
+    say($, s, 'dropped')
+    s.moved = moveToSplit($, s)
     return
   }
   if (s.denied !== deny) {
@@ -174,11 +210,59 @@ async function pump($: EngineInterface, s: Showing) {
   } catch (err) {
     s.error ??= String(err).slice(0, 200)
   }
+  if (s.moved === undefined) s.outcome ??= 'ended'
   if (showing === s) showing = undefined
   // The child's own last words, when it did not say why in a line.
   const words = errors.trim().split('\n').at(-1) ?? ''
   ended = s.isLeaving ? '' : (s.error ?? words) || 'the machine went away'
   $.ui.invalidate('ui.render')
+}
+
+/**
+ * Shows in a split what the pane could not: this session's machines go there
+ * from now on. Why it could not, or ''.
+ */
+async function moveToSplit($: EngineInterface, s: Showing): Promise<string> {
+  splits = true
+  leave($)
+  await $.ui.close({ id: PANE })
+  const why = await split($, s.machine === undefined ? s.words : ['open', s.machine.id])
+  if (why) $.ui.toast(`limview: ${why}`)
+  return why
+}
+
+/**
+ * Has the terminal open a split beside this pane showing what `words` name,
+ * and waits until it shows. Why it did not, or ''.
+ */
+async function split($: EngineInterface, words: string[]): Promise<string> {
+  let ran
+  try {
+    ran = await $.process.run([binary, ...words, '--split', 'right'])
+  } catch (err) {
+    return `could not run ${binary}: ${String(err).slice(0, 160)}`
+  }
+  const last = (text: string) => text.trim().split('\n').at(-1) ?? ''
+  if (ran.exitCode === 0) {
+    try {
+      const said = JSON.parse(last(ran.stdout)) as { says?: unknown; id?: unknown }
+      if (said.says === 'shown' && typeof said.id === 'string') {
+        inSplit = said.id
+        return ''
+      }
+    } catch {
+      // Not its answer: said below.
+    }
+  }
+  return last(ran.stderr).replace(/^limview: /, '') || `${binary} ended with ${ran.exitCode}`
+}
+
+/** Closes the split showing `id`, any when absent. The machine runs on. */
+async function closeSplit($: EngineInterface, id?: string) {
+  if (inSplit === undefined || (id !== undefined && id !== inSplit)) return
+  const closing = inSplit
+  inSplit = undefined
+  await $.process.run([binary, 'close', closing]).catch(() => undefined)
 }
 
 /** Starts the child for what was asked. Throws when it cannot be run. */
@@ -187,6 +271,7 @@ async function start($: EngineInterface, asked: Extract<Asked, { does: 'show' }>
   const s: Showing = {
     token,
     title: asked.title,
+    words: asked.words,
     isDesktop: asked.isDesktop,
     status: 'finding the machine…',
     isOwed: false,
@@ -229,8 +314,14 @@ async function follow(
   $: EngineInterface,
   id: string | undefined,
   kind = id?.split('_')[0] ?? '',
-): Promise<'shown' | 'waits' | undefined> {
-  if (!follows || surface !== 'terminal' || showing !== undefined) return
+): Promise<'shown' | 'waits' | 'split' | undefined> {
+  if (!follows || surface !== 'terminal') return
+  if (splits) {
+    const why = await split($, id === undefined ? [] : ['open', id])
+    if (why) $.ui.toast(`limview: ${why}`)
+    return why ? undefined : 'split'
+  }
+  if (showing !== undefined) return
   const asked: Extract<Asked, { does: 'show' }> = {
     does: 'show',
     words: id === undefined ? [] : ['open', id],
@@ -244,6 +335,10 @@ async function follow(
 
 /** Opens the pane and starts what was asked; the words for whoever asked. */
 async function open($: EngineInterface, asked: Extract<Asked, { does: 'show' }>, focus: boolean): Promise<string> {
+  if (splits) {
+    const why = await split($, asked.words)
+    return why || `${asked.title} is shown in a split beside this conversation`
+  }
   if (showing !== undefined) {
     return showing.isLeaving
       ? `${showing.title} is still closing; try again in a moment`
@@ -272,7 +367,7 @@ export const register: Register = (on, options) => {
     await $.command.register({
       name: 'limview',
       description: 'Show a cloud machine or phone live in a pane, and use it with the mouse and keys',
-      argumentHint: '[iphone | android | windows | macos | demo | open <id> | close]',
+      argumentHint: '[demo | open <id> | close]',
       immediate: true,
     })
     return next(e)
@@ -285,6 +380,7 @@ export const register: Register = (on, options) => {
       // The pane may still be open on a viewer that ended by itself.
       if (showing !== undefined) leave($)
       await $.ui.close({ id: PANE })
+      await closeSplit($)
       return {}
     }
     const text = await open($, asked, true)
@@ -366,7 +462,7 @@ export const register: Register = (on, options) => {
             </Button>
           )}
           {/* No hotkey: a letter pressed before a click has given the machine
-              the keys would close it, and closing deletes the machine. */}
+              the keys would close it. */}
           <Button
             key="close"
             plain
@@ -376,7 +472,6 @@ export const register: Register = (on, options) => {
             }}
           >
             <Text backgroundColor="subtle" color="text">{' close '}</Text>
-            <Text dimColor>{s.machine === undefined ? '' : ' and delete the machine'}</Text>
           </Button>
         </Box>
       </Box>
@@ -421,13 +516,15 @@ export const register: Register = (on, options) => {
     const printed = typeof result?.stdout === 'string' ? result.stdout : ''
     const shown = showing?.machine
     for (const act of acts) {
-      if (act.does === 'delete' && shown !== undefined && shown.id.startsWith(`${act.kind}_`)) {
-        // With no id, lim deletes the one it remembers, which is the one followed.
-        if (act.id === undefined || act.id === shown.id) {
-          leave($)
-          await $.ui.close({ id: PANE })
-        }
+      if (act.does !== 'delete') continue
+      // With no id, lim deletes the one it remembers, which is the one followed.
+      const isIt = (id: string | undefined) =>
+        id?.startsWith(`${act.kind}_`) === true && (act.id === undefined || act.id === id)
+      if (isIt(shown?.id)) {
+        leave($)
+        await $.ui.close({ id: PANE })
       }
+      if (isIt(inSplit)) await closeSplit($)
     }
     const created = acts.findLast(act => act.does === 'create')
     if (created !== undefined) {
@@ -453,21 +550,35 @@ export const register: Register = (on, options) => {
         leave($)
         await $.ui.close({ id: PANE })
       }
+      await closeSplit($, asked)
       return ran
     }
     if (machineIn(asked) === undefined) return ran
-    const followed = await follow($, asked)
-    // Shown just now, or before; not the person's own other machine.
-    if (surface !== 'terminal' || showing?.machine?.id !== asked) return ran
+    let followed = await follow($, asked)
+    const s = showing
+    if (followed === 'shown' && s?.machine?.id === asked) {
+      // Whether the pane draws is known from the first frames: the agent is
+      // told where it really is.
+      for (let waited = 0; s.outcome === undefined && s.moved === undefined && waited < OUTCOME_MS; waited += 250) {
+        await $.clock.sleep(250)
+      }
+      if (s.moved !== undefined) followed = (await s.moved) ? undefined : 'split'
+    }
     const link = /https:\/\/\S+?(?=["\s]|$)/.exec(ran.text ?? '')?.[0]
     const where =
-      followed === 'waits'
-        ? 'in the limview pane, which opens beside this conversation once the terminal is wide enough'
-        : 'live in the limview pane beside this conversation'
+      followed === 'split' && inSplit === asked
+        ? 'live in a terminal split beside this conversation'
+        : showing?.machine?.id !== asked
+          ? undefined
+          : followed === 'waits'
+            ? 'in the limview pane, which opens beside this conversation once the terminal is wide enough'
+            : 'live in the limview pane beside this conversation'
+    // Shown just now, or before; not the person's own other machine.
+    if (surface !== 'terminal' || where === undefined) return ran
+    const there = followed === 'split' ? 'the split' : 'the pane'
     const text =
       `${asked} is showing ${where}, where the person can watch it and tap, click or type on it. ` +
-      'Tell them it is in the pane. Give them no link unless they say they see no picture there ' +
-      '(the pane draws pictures in Ghostty and kitty only)' +
+      `Tell them it is in ${there}. Give them no link unless they say they see no picture there` +
       (link ? `; then this one: ${link}` : '') + '.'
     return { result: ran.result, content: [{ type: 'text' as const, text }] }
   })

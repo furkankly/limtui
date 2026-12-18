@@ -1,5 +1,5 @@
 """The journeys. Each takes a Run and records one line per check."""
-import contextlib, json, os, re, signal, socket, struct, subprocess, time
+import contextlib, json, os, re, shutil, signal, socket, struct, subprocess, time
 from pathlib import Path
 
 from host import Host, there
@@ -450,6 +450,119 @@ def rex(run):
         subprocess.run(["rex", "window", "close", tab], capture_output=True)
 
 
+def split(run):
+    """`--split`: limview has the terminal it runs in open a pane beside it and
+    shows there, as the plugin does where Claude Code draws no pictures. Each
+    terminal is driven in a background Rex tab that only this run closes."""
+    binary = str(run.binary)
+    plain = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "TERM": "xterm-256color"}
+
+    def refused(*words, env=plain):
+        out = subprocess.run([binary, *words], capture_output=True, text=True, env=env, timeout=30)
+        assert out.returncode != 0, f"it ran: {out.stdout[-200:]}"
+        return out.stderr.strip()
+
+    def refuses_other_terminals():
+        # Ghostty, Terminal.app and the like make no split for another program.
+        said = refused("demo", "--split", "right", env={**plain, "TERM_PROGRAM": "ghostty"})
+        assert "Rex, tmux, WezTerm and kitty" in said, said
+        said = refused("demo", "--split", "sideways")
+        assert "right, left, down or up" in said, said
+        said = refused("demo", "--split", "right", "--pipe")
+        assert "do not go together" in said, said
+    run.check("split-refuses", refuses_other_terminals)
+
+    if "REX_BLOCK" not in os.environ or subprocess.run(["rex", "whoami"], capture_output=True).returncode:
+        for name in ("split-rex", "split-once", "split-close", "split-tmux"):
+            run.skip(name, "not in a Rex pane")
+        return
+
+    def tab(label, script):
+        """A background tab running `script`, and its id."""
+        out = subprocess.run(
+            ["rex", "run", "--focus=false", "--json", "--shell=none", "--label", label,
+             "--", "sh", "-c", script], capture_output=True, text=True)
+        return json.loads(out.stdout)["window_id"]
+
+    def panes(window):
+        out = subprocess.run(["rex", "block", "ls", "-w", window, "--json"], capture_output=True, text=True)
+        return [b["label"] for b in json.loads(out.stdout)["blocks"]]
+
+    def said(path, wait=20):
+        """The JSON line `limview … --split` printed, once it has."""
+        end = time.time() + wait
+        while time.time() < end:
+            for line in run.text(path).splitlines():
+                if line.startswith("{"):
+                    return json.loads(line)
+            time.sleep(0.2)
+        raise AssertionError(f"it said nothing: {run.text(path)[-300:]}")
+
+    def draws(log):
+        end = time.time() + 15
+        while time.time() < end:
+            rates = re.findall(r"fps (\d+) .* refused 0 unanswered 0", run.text(log))
+            if len(rates) > 4:
+                assert int(rates[-1]) >= 25, f"{rates[-1]} pictures a second"
+                return f"{rates[-1]} a second"
+            time.sleep(0.2)
+        raise AssertionError(f"the split showed nothing: {run.text(log)[-200:]}")
+
+    # Rex: the split is a pane of the caller's tab.
+    log, first, again = run.evidence("split-rex.log"), run.evidence("split-1.out"), run.evidence("split-2.out")
+    window = tab("verify-limview-split", (
+        f"LIMVIEW_LOG={log} {binary} demo --split right > {first} 2>&1; "
+        f"sleep 3; {binary} demo --split right > {again} 2>&1; sleep 60"))
+    try:
+        def rex_split():
+            told = said(first)
+            assert told["says"] == "shown" and told["terminal"] == "rex", told
+            assert panes(window) == ["verify-limview-split", "limview"], panes(window)
+            return draws(log)
+        run.check("split-rex", rex_split)
+
+        def once():
+            told = said(again)
+            assert told["already"] is True, told
+            assert len(panes(window)) == 2, panes(window)
+        run.check("split-once", once)
+
+        def closes():
+            closed = json.loads(run.command(binary, "close", "demo"))
+            assert closed["ids"] == ["demo"], closed
+            end = time.time() + 10
+            while len(panes(window)) > 1 and time.time() < end:
+                time.sleep(0.2)
+            assert panes(window) == ["verify-limview-split"], panes(window)
+        run.check("split-close", closes)
+    finally:
+        subprocess.run(["rex", "window", "close", window], capture_output=True)
+
+    # tmux, in Rex: tmux shows no pictures, so they pass through it to Rex.
+    if shutil.which("tmux") is None:
+        return run.skip("split-tmux", "no tmux")
+    server = f"verify-limview-{os.getpid()}"
+    log, out = run.evidence("split-tmux.log"), run.evidence("split-tmux.out")
+    window = tab("verify-limview-tmux", f"tmux -L {server} new-session -s v")
+    try:
+        def tmux_split():
+            tmux = lambda *words: subprocess.run(["tmux", "-L", server, *words], capture_output=True, text=True)
+            end = time.time() + 10
+            while tmux("has-session", "-t", "v").returncode and time.time() < end:
+                time.sleep(0.2)
+            tmux("set", "-g", "allow-passthrough", "on")
+            tmux("send-keys", "-t", "v", f"LIMVIEW_LOG={log} {binary} demo --split right > {out} 2>&1", "Enter")
+            told = said(out)
+            assert told["says"] == "shown" and told["terminal"] == "tmux", told
+            listed = tmux("list-panes", "-t", "v", "-F", "#{pane_current_command}").stdout.split()
+            assert listed[-1] == "limview", listed
+            return draws(log)
+        run.check("split-tmux", tmux_split)
+    finally:
+        subprocess.run(["tmux", "-L", server, "kill-server"], capture_output=True)
+        subprocess.run(["rex", "window", "close", window], capture_output=True)
+
+
 # Below: real machines, by name only. They cost minutes.
 
 
@@ -580,5 +693,5 @@ def windows(run):
         run.check("windows-shortcuts", shortcuts)
 
 
-FREE = {"picture": picture, "input": input, "machines": machines, "pipe": pipe, "rex": rex}
+FREE = {"picture": picture, "input": input, "machines": machines, "pipe": pipe, "rex": rex, "split": split}
 PAID = {"iphone": iphone, "windows": windows}

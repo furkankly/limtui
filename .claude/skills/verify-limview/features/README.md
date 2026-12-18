@@ -35,6 +35,7 @@ An H1 and one paragraph on what a person sees, then four H2 sections:
 | [Mouse and keys](input.md) | `input` | 6 pass |
 | [Machines](machines.md) | `machines` | 8 pass |
 | [A pane that draws for itself](pipe.md) | `pipe` | 15 pass |
+| [A split beside the conversation](split.md) | `split` | 5 pass |
 | [Real devices](devices.md) | `iphone`, `windows` | 5 and 4 pass |
 
 ## Not covered

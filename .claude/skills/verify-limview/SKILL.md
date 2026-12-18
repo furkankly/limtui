@@ -15,8 +15,9 @@ V=.claude/skills/verify-limview/scripts/verify
 It needs `python3` (3.9 or later) and nothing else. The terminal is
 [`scripts/terminal.py`](scripts/terminal.py): a pty that takes each picture
 out of shared memory, answers as kitty's protocol asks, and sends the mouse in
-pixels. No real terminal is needed, and none is part of the product: limview
-must never call one. The `rex` journey checks a real one when run inside Rex.
+pixels. No real terminal is needed for drawing. limview calls a terminal
+only for `--split`, to have it open a pane: Rex, tmux, WezTerm or kitty. The
+`rex` and `split` journeys check real ones when run inside Rex.
 
 ## Launch
 
@@ -86,6 +87,6 @@ ignores it, and nothing deletes it. No token is written there.
 ## Cleanup
 
 Every check ends the program it started, by its process ID, and first by
-asking. A machine a paid journey started is deleted with `lim` after. `rex` closes the tab it made, by its window
-ID. Never close a pane by "the first block ID" in Rex's answer: in a split
+asking. A machine a paid journey started is deleted with `lim` after. `rex` and `split` close the tabs they
+made, by their window IDs, and `split` kills the private tmux server it started (`tmux -L verify-limview-<pid>`). Never close a pane by "the first block ID" in Rex's answer: in a split
 that is the pane that was already there.

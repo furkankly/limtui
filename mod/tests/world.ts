@@ -30,6 +30,10 @@ export async function settle() {
 
 export function world(on: On) {
   const opened: string[][] = []
+  /** Every command run to its end, as \`limview … --split right\`. */
+  const ran: string[][] = []
+  let splitRefused: string | undefined
+  const toasts: string[] = []
   /** Every line sent to the child, in order. */
   const sent: string[] = []
   const blits: string[] = []
@@ -67,6 +71,17 @@ export function world(on: On) {
     return { value: undefined }
   })
   on('process.close', () => ({ value: undefined }))
+  // \`limview … --split\` and \`limview close\`, which run to their end.
+  on('process.run', (_, e) => {
+    ran.push([...e.argv])
+    const words = e.argv.slice(1)
+    const done = (stdout: string, exitCode = 0, stderr = '') =>
+      ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
+    if (words[0] === 'close') return done(JSON.stringify({ says: 'closed', ids: words.slice(1) }))
+    if (splitRefused !== undefined) return done('', 1, `limview: ${splitRefused}\n`)
+    const id = words[0] === 'open' ? words[1] : words[0] === 'demo' ? 'demo' : 'ios_here_01'
+    return done(`${JSON.stringify({ says: 'shown', id, terminal: 'rex', pane: 'block:9' })}\n`)
+  })
   on('process.read', async () => {
     while (said.length === 0 && !hasExited) await new Promise<void>(resolve => (wake = resolve))
     const text = said.shift()
@@ -87,6 +102,10 @@ export function world(on: On) {
     return { value: denying === undefined ? {} : { deny: denying } }
   })
   on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('ui.toast', (_, e) => {
+    toasts.push(typeof e === 'string' ? e : JSON.stringify(e))
+    return { value: undefined }
+  })
   // The pane's own scroll, when the plugin leaves the wheel to it.
   on('ui.scroll', () => ({}))
   // No wait is waited: what comes after one is what a test looks at.
@@ -96,6 +115,12 @@ export function world(on: On) {
 
   return {
     opened,
+    ran,
+    toasts,
+    /** The terminal will not split, for this reason. */
+    refuseSplits(why: string) {
+      splitRefused = why
+    },
     opensAsked,
     prints(text: string) {
       printed = text
