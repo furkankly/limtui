@@ -7,12 +7,14 @@ import base64, ctypes, fcntl, mmap, os, pty, re, select, signal, struct, termios
 
 LIBC = ctypes.CDLL(None, use_errno=True)
 GRAPHICS = re.compile(rb"(?:\x1b\[(\d+);(\d+)H)?\x1b_G([^;\x1b]*)(?:;([^\x1b]*))?\x1b\\", re.S)
+# What text needs: pictures and other strings, control sequences, the rest.
+PIECES = re.compile(rb"\x1b[_P\]][^\x1b]*\x1b\\|\x1b\[([0-?]*)[ -/]*([@-~])|\x1b[^\[_P\]]|([^\x1b]+)", re.S)
 
 
 class Terminal:
     CELL = (10, 20)
 
-    def __init__(self, argv, env=None, columns=140, rows=80, pictures=True):
+    def __init__(self, argv, env=None, columns=140, rows=80, pictures=True, cwd=None):
         self.pictures = pictures
         self.frame = None  # (rgba, width, height)
         self.at = None  # the picture's top left, in pixels
@@ -21,16 +23,22 @@ class Terminal:
         self.screen_in = None
         self.shown = 0
         self.output = b""
+        self.unread = b""  # text not yet laid in the grid
         self.status = None
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             time.sleep(0.2)  # until the size below is set
+            if cwd:
+                os.chdir(cwd)
             os.execve(argv[0], argv, {**os.environ, **(env or {})})
         self.resize(columns, rows)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
     def resize(self, columns, rows):
+        self.cells = (columns, rows)
+        self.grid = [[" "] * columns for _ in range(rows)]
+        self.cursor = (0, 0)
         self.size = (columns * self.CELL[0], rows * self.CELL[1])
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, *self.size))
 
@@ -50,6 +58,7 @@ class Terminal:
             if not data:
                 return
             self.output = (self.output + data)[-1 << 20:]
+            self._text(data)
             buffer += data
             if b"\x1b[?1016$p" in buffer:
                 buffer = buffer.replace(b"\x1b[?1016$p", b"")
@@ -61,6 +70,46 @@ class Terminal:
             if b"\x1b[c" in buffer:
                 buffer = buffer.split(b"\x1b[c", 1)[1]
                 self.send("\x1b[?62c")
+
+    def _text(self, data):
+        """Lays text where the cursor puts it: enough to find a word on the
+        screen, not colours or wide letters."""
+        self.unread += data
+        at, columns, rows = 0, *self.cells
+        while (piece := PIECES.match(self.unread, at)) and piece.end() <= len(self.unread):
+            params, final, text = piece[1], piece[2], piece[3]
+            if text is not None and piece.end() == len(self.unread):
+                break  # it may go on in the next read
+            at = piece.end()
+            if text is not None:
+                row, column = self.cursor
+                for letter in text.decode(errors="replace"):
+                    if letter >= " " and 0 <= row < rows and 0 <= column < columns:
+                        self.grid[row][column] = letter
+                    column += letter >= " "
+                self.cursor = (row, column)
+            elif final == b"H":
+                numbers = [int(n or 1) for n in params.decode().split(";")] + [1, 1]
+                self.cursor = (numbers[0] - 1, numbers[1] - 1)
+            elif final == b"X":
+                row, column = self.cursor
+                for c in range(column, min(columns, column + int(params or 1))):
+                    if 0 <= row < rows:
+                        self.grid[row][c] = " "
+            elif final == b"J" and params == b"2":
+                self.grid = [[" "] * columns for _ in range(rows)]
+        self.unread = self.unread[at:]
+
+    def text(self):
+        return "\n".join("".join(row) for row in self.grid)
+
+    def find(self, word):
+        """The cell a word starts at, if it is on the screen."""
+        for y, row in enumerate(self.grid):
+            x = "".join(row).find(word)
+            if x >= 0:
+                return x, y
+        return None
 
     def _picture(self, match):
         keys = dict(pair.split("=") for pair in match[3].decode().split(","))
@@ -135,6 +184,15 @@ class Terminal:
         self.mouse(0, fx, fy)
         time.sleep(0.08)
         self.mouse(0, fx, fy, up=True)
+
+    def press(self, word):
+        """Clicks the middle of a word on the screen, as a person would."""
+        at = self.wait(lambda: self.find(word), 5, f"{word} on the screen")
+        x = (at[0] + len(word) // 2) * self.CELL[0] + self.CELL[0] // 2 + 1
+        y = at[1] * self.CELL[1] + self.CELL[1] // 2 + 1
+        for code, end in ((35, "M"), (0, "M"), (0, "m")):
+            self.send(f"\x1b[<{code};{x};{y}{end}")
+            time.sleep(0.05)
 
     def drag(self, start, end, seconds=0.4):
         self.mouse(0, *start)

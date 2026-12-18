@@ -33,6 +33,13 @@ def screen_in(kind, device):
     return place
 
 
+# The console in the terminal of 140 by 80 cells of 10 by 20 pixels the
+# journeys use: a header of 3 rows, a footer of 1 and a margin of 1 around
+# the stage leave the picture 74 rows; the sidebar (24) and the inspector (38)
+# fit beside a phone, and a margin of 2 each side leaves it columns 26 to 100.
+STAGE = (26, 4, 74, 74)
+
+
 def framed_shape(kind):
     w, h = SHAPES[kind]
     return w / h
@@ -57,11 +64,13 @@ def picture(run):
             raise AssertionError(f"red over blue is drawn as {upper} over {lower}")
 
         def fits():
-            (_, w, h), (tw, th) = t.frame, t.size
-            assert th - 2 <= h <= th, f"{h} pixels high in a terminal of {th}"
+            (_, w, h), (cw, ch) = t.frame, t.CELL
+            x, y, columns, rows = STAGE
+            room = rows * ch
+            assert room - 2 <= h <= room, f"{h} pixels high in a stage of {room}"
             assert abs(w / h - framed_shape("ios")) < 0.005, f"{w}x{h} is not the framed phone's shape"
-            middle = t.at[0] + w / 2
-            assert abs(middle - tw / 2) <= t.CELL[0], f"its middle is at {middle} of {tw}"
+            middle, wanted = t.at[0] + w / 2, (x + columns / 2) * cw
+            assert abs(middle - wanted) <= cw, f"its middle is at {middle}, the stage's at {wanted}"
 
         def pace():
             before, at = t.shown, time.time()
@@ -76,11 +85,12 @@ def picture(run):
             return f"{late[-1]} ms"
 
         def resized():
+            # 60 columns: no panels, and 56 of them for the picture.
             t.resize(60, 80)
-            t.wait(lambda: t.frame[1] in (598, 600), 3, "picture in the new width")
-            assert t.at[1] > 0, "it is not in the middle of the taller terminal"
+            t.wait(lambda: 554 <= t.frame[1] <= 560, 3, "picture in the new width")
+            assert t.at[1] > 4 * t.CELL[1], "it is not in the middle of the taller stage"
             t.resize(140, 80)
-            t.wait(lambda: t.frame[2] in (1598, 1600), 3, "picture in the old size")
+            t.wait(lambda: t.frame[2] in (1478, 1480), 3, "picture in the old size")
 
         run.check("picture-colours", colours)
         run.check("picture-fits", fits)
@@ -88,6 +98,71 @@ def picture(run):
         run.check("picture-delay", delay)
         run.check("picture-resize", resized)
         t.save(run.evidence("picture.png"))
+
+
+def console(run):
+    """Limrun's console around the picture: its panels, and its buttons."""
+    with run.view("demo", name="console", cwd=run.folder) as t:
+        t.picture()
+        t.screen_in = screen_in("ios", PHONE)
+
+        def reads():
+            words = ["Limrun", "Test screen", "Running", "Screenshot", "Close", "Stats", "Events", "Playback stats", "Ctrl+Q"]
+            t.wait(lambda: all(w in t.text() for w in words), 5, "the console's words")
+            t.wait(lambda: re.search(r"Last second\s+Dropped.*\n.*\b(5\d|6\d) fps", t.text()), 3, "the frames a second")
+
+        def inspector():
+            before = t.at[0]
+            t.press("Inspector")
+            t.wait(lambda: t.at[0] > before + 10 * t.CELL[0], 3, "the picture moved into the inspector's room")
+            assert "Playback stats" not in t.text(), "the inspector is still there"
+            t.press("Inspector")
+            t.wait(lambda: t.at[0] == before, 3, "the picture back where it was")
+            t.wait(lambda: "Playback stats" in t.text(), 3, "the inspector back")
+
+        def events():
+            t.press("Events")
+            t.wait(lambda: "starting the test screen" in t.text(), 3, "the events")
+            t.press("Stats")
+
+        def screenshot():
+            t.press("Screenshot")
+            saved = t.wait(lambda: list(run.folder.glob("limview-demo-*.png")), 5, "a screenshot saved")
+            with open(saved[0], "rb") as file:
+                head = file.read(24)
+            w, h = struct.unpack(">II", head[16:24])
+            assert (w, h) == t.frame[1:], f"it saved {w}x{h}, the picture is {t.frame[1]}x{t.frame[2]}"
+            t.wait(lambda: f"Screenshot saved: {saved[0].name}" in t.text(), 3, "the footer saying so")
+            return saved[0].name
+
+        def tap_still_reaches_it():
+            before = len(list(touches(run, "console")))
+            t.click(0.5, 0.5)
+            t.wait(lambda: len(list(touches(run, "console"))) > before, 3, "the tap on the phone")
+
+        def closes():
+            t.press("Close")
+            status = t.finish(5)
+            assert status == 0, f"it ended with {status}"
+
+        run.check("console-reads", reads)
+        t.save(run.evidence("console.png"))
+        (run.folder / "console.txt").write_text(t.text())
+        run.check("console-inspector", inspector)
+        run.check("console-events", events)
+        run.check("console-screenshot", screenshot)
+        run.check("console-taps", tap_still_reaches_it)
+        run.check("console-close", closes)
+
+    with run.view("demo", "--plain", name="plain") as t:
+        t.picture()
+
+        def plain():
+            (_, w, h), (tw, th) = t.frame, t.size
+            assert th - 2 <= h <= th, f"{h} pixels high in a terminal of {th}"
+            assert "Limrun" not in t.text(), "the console is drawn"
+
+        run.check("plain-fills", plain)
 
 
 def touches(run, log="demo"):
@@ -757,5 +832,5 @@ def windows(run):
         run.check("windows-shortcuts", shortcuts)
 
 
-FREE = {"picture": picture, "input": input, "machines": machines, "pipe": pipe, "rex": rex, "split": split}
+FREE = {"picture": picture, "console": console, "input": input, "machines": machines, "pipe": pipe, "rex": rex, "split": split}
 PAID = {"iphone": iphone, "windows": windows}

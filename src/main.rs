@@ -3,10 +3,12 @@
 //! It only looks: machines are started and deleted through Limrun, by the
 //! agent or the person, and closing the view leaves the machine running.
 
+mod console;
 mod control;
 mod demo;
 mod frame;
 mod input;
+mod journal;
 mod lim;
 mod link;
 mod peer;
@@ -46,13 +48,17 @@ Options:
               machine already shown
   --pipe      Draw nothing: name each frame on stdout for a host that draws it,
               and read the pointer and keys from stdin (an agent's pane does)
+  --plain     The picture alone, without Limrun's console around it
 
 It draws in the terminal it runs in, which must show pictures the way kitty
 does: Ghostty, kitty and Rex do. Inside tmux it draws through to the terminal
 tmux runs in, once tmux allows it: tmux set -g allow-passthrough on.
 
-In the view, Ctrl+Q closes it, and on a phone the Home key goes to the home
-screen. Closing the view leaves the machine running.";
+The view is Limrun's console: the device in its frame, with its name,
+buttons, numbers and events around it; panels hide where there is no room.
+Keys go to the machine. Ctrl+Q or Close closes the view, and on a phone the
+Home key goes to the home screen. Closing the view leaves the machine
+running.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -92,7 +98,7 @@ fn run(args: &[String]) -> Result<(), String> {
         println!("{USAGE}");
         return Ok(());
     }
-    let known = ["--pipe", "--in-split"];
+    let known = ["--pipe", "--in-split", "--plain"];
     if let Some(unknown) = flags.iter().find(|f| !known.contains(f)) {
         return Err(format!("unknown option {unknown}\n\n{USAGE}"));
     }
@@ -117,16 +123,17 @@ fn run(args: &[String]) -> Result<(), String> {
         if out == Out::Pipe {
             return Err("--split and --pipe do not go together: a split draws for itself".into());
         }
-        return in_a_split(&words, to);
+        return in_a_split(&words, to, flags.contains(&"--plain"));
     }
     let in_split = flags.contains(&"--in-split");
+    let console = !flags.contains(&"--plain");
 
     match words.as_slice() {
         ["demo"] => shown("demo", out, in_split, || {
             check()?;
             Ok(())
         })
-        .and_then(|_entry| player::demo(out)),
+        .and_then(|_entry| player::demo(out, console)),
         [] | ["here"] => {
             check()?;
             let machine = lim::here()?;
@@ -134,7 +141,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 "machine",
                 json!({ "id": machine.id, "kind": machine.kind.name() }),
             );
-            player::play(&machine, out)
+            player::play(&machine, out, console)
         }
         ["open", id] => {
             let (_entry, machine) = shown(id, out, in_split, || {
@@ -145,7 +152,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 "machine",
                 json!({ "id": machine.id, "kind": machine.kind.name() }),
             );
-            player::play(&machine, out)
+            player::play(&machine, out, console)
         }
         ["close"] | ["close", _] => {
             let closed = shown::close(words.get(1).copied());
@@ -197,7 +204,7 @@ fn shown<T>(
 
 /// Opens a split beside this pane showing the machine, once the machine is
 /// known to run, and waits for the view in it to show or say why not.
-fn in_a_split(words: &[&str], to: split::Direction) -> Result<(), String> {
+fn in_a_split(words: &[&str], to: split::Direction, plain: bool) -> Result<(), String> {
     let kind_of = |id: &str| Kind::of_id(id).ok_or(format!("{id} is not a machine's id"));
     let (id, desktop) = match words {
         ["demo"] => ("demo".to_owned(), false),
@@ -268,6 +275,9 @@ fn in_a_split(words: &[&str], to: split::Direction) -> Result<(), String> {
         vec!["open".to_owned(), id.clone()]
     });
     program.push("--in-split".into());
+    if plain {
+        program.push("--plain".into());
+    }
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     // A phone is tall and narrow; a desktop wants room.
     let share = if desktop { 55 } else { 35 };

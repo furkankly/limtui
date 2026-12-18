@@ -13,7 +13,8 @@ root.
 
 - Free journeys use the test screen (`limview demo`) or the stand-in for
   `lim` (`scripts/stand-in/lim`), which writes down what it was asked.
-- Points are fractions of the picture, so a check holds at any size.
+- Points are fractions of the device's screen in its frame, so a check
+  holds at any size. The console's buttons are clicked by their words.
 
 ## Proof and skip reporting
 
@@ -31,7 +32,8 @@ An H1 and one paragraph on what a person sees, then four H2 sections:
 
 | Feature | Journeys | Last run, 2026-12-18 |
 |---|---|---|
-| [The picture](picture.md) | `picture`, `rex` | 6 pass |
+| [The picture](picture.md) | `picture`, `rex` | 6 pass, 2026-12-19 |
+| [The console](console.md) | `console` | 7 pass, 2026-12-19 |
 | [Mouse and keys](input.md) | `input` | 6 pass |
 | [Machines](machines.md) | `machines` | 8 pass |
 | [A pane that draws for itself](pipe.md) | `pipe` | 15 pass |

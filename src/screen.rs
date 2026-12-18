@@ -102,6 +102,33 @@ pub struct Screen {
     /// Inside tmux, the frames handed on lately: nobody says when one was
     /// read, so the one before last is removed.
     handed: Mutex<std::collections::VecDeque<String>>,
+    /// Where the next picture drawn is saved, as a PNG in its frame.
+    capture: Mutex<Option<std::path::PathBuf>>,
+}
+
+/// The part of the terminal the console leaves the picture, in cells from
+/// its top left, and the colour it is erased with.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Stage {
+    pub column: u16,
+    pub row: u16,
+    pub columns: u16,
+    pub rows: u16,
+    pub background: (u8, u8, u8),
+}
+
+impl Stage {
+    /// Erases the stage, in its own colour: what was there goes, and the
+    /// console's panels beside it stay.
+    fn erase(&self) -> String {
+        let (r, g, b) = self.background;
+        let mut out = format!("\x1b[0m\x1b[48;2;{r};{g};{b}m");
+        for row in 0..self.rows {
+            let at = (self.row + row + 1, self.column + 1);
+            out += &format!("\x1b[{};{}H\x1b[{}X", at.0, at.1, self.columns);
+        }
+        out + "\x1b[0m"
+    }
 }
 
 impl Drop for Screen {
@@ -128,6 +155,8 @@ pub struct Stats {
     pub terminal_us: AtomicU64,
     pub refusal: Mutex<String>,
     pub size: Mutex<String>,
+    /// The device's screen, and the picture drawn of it, frame and all.
+    pub sizes: Mutex<((u32, u32), (u32, u32))>,
 }
 
 #[derive(Default)]
@@ -138,6 +167,8 @@ struct State {
     /// The room a host gave.
     room: Option<Window>,
     mouse_in_pixels: bool,
+    /// Where the console wants the picture; none, all of the terminal.
+    stage: Option<Stage>,
     frames: u64,
     place: Place,
     window: Window,
@@ -313,7 +344,37 @@ impl Screen {
             probe,
             stats: Stats::default(),
             handed: Mutex::default(),
+            capture: Mutex::default(),
         })
+    }
+
+    /// Where the picture goes from now. It is drawn there anew with the
+    /// next frame, or by `again`.
+    pub fn stage(&self, stage: Option<Stage>) {
+        let mut state = self.state();
+        state.stage = stage;
+        state.place = Place::default();
+    }
+
+    /// Saves the next picture drawn, in its frame. `again` draws one.
+    pub fn screenshot(&self, path: std::path::PathBuf) {
+        *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+    }
+
+    /// A cell's size in pixels, as last drawn.
+    pub fn cell_size(&self) -> (u32, u32) {
+        self.state().window.cell()
+    }
+
+    /// The cell under the mouse.
+    pub fn cell(&self, x: i32, y: i32) -> (i32, i32) {
+        let state = self.state();
+        let (cw, ch) = state.window.cell();
+        if state.mouse_in_pixels {
+            (x / cw as i32, y / ch as i32)
+        } else {
+            (x, y)
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -356,6 +417,21 @@ impl Screen {
         };
         let Some(window) = window else { return };
         let started = Instant::now();
+        // The console's stage, as a terminal of its own, and where it starts.
+        let (cw, ch) = window.cell();
+        let stage = self.state().stage.filter(|_| self.out == Out::Terminal);
+        let (room, origin) = match stage {
+            Some(s) => (
+                Window {
+                    columns: s.columns.into(),
+                    rows: s.rows.into(),
+                    width: u32::from(s.columns) * cw,
+                    height: u32::from(s.rows) * ch,
+                },
+                (u32::from(s.column) * cw, u32::from(s.row) * ch),
+            ),
+            None => (window, (0, 0)),
+        };
         let device = (full.width(), full.height());
         // In a terminal the device is drawn in Limrun's frame for it.
         let mut framer = self.framer.lock().unwrap_or_else(|e| e.into_inner());
@@ -367,10 +443,12 @@ impl Screen {
         }
         let shape = framer.shape().unwrap_or(device);
         let mut place = match self.out {
-            Out::Terminal if in_tmux() => Place::cells_in_the_middle(window, shape),
-            Out::Terminal => Place::fit(window, shape),
+            Out::Terminal if in_tmux() => Place::cells_in_the_middle(room, shape),
+            Out::Terminal => Place::fit(room, shape),
             Out::Pipe => Place::cells(window, device),
         };
+        place.x += origin.0;
+        place.y += origin.1;
         if self.out == Out::Terminal {
             let look = framer.look(device, (place.width, place.height));
             place = place.framed(look, device);
@@ -406,6 +484,15 @@ impl Screen {
         };
         drop(framer);
         let (w, h) = (place.image.0 as usize, place.image.1 as usize);
+        let asked = self
+            .capture
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(path) = asked.filter(|_| self.out == Out::Terminal) {
+            let rgba = image::ExtendedColorType::Rgba8;
+            let _ = image::save_buffer(path, &pixels, w as u32, h as u32, rgba);
+        }
 
         let mut state = self.state();
         state.frames += 1;
@@ -427,8 +514,12 @@ impl Screen {
         } else {
             (2, 1)
         };
-        let (cw, ch) = window.cell();
         let (column, row) = (place.x / cw + 1, place.y / ch + 1);
+        // What was there goes: all of the terminal, or only the stage.
+        let clear = match stage {
+            Some(stage) => stage.erase(),
+            None => "\x1b[2J".to_owned(),
+        };
         let out = if self.out == Out::Pipe {
             let line = json!({
                 "says": "frame", "shm": name, "width": w, "height": h,
@@ -441,7 +532,7 @@ impl Screen {
             let cells = if moved {
                 let (columns, rows) = (place.width / cw, place.height / ch);
                 format!(
-                    "\x1b[2J{}",
+                    "{clear}{}",
                     placeholder::cells(PLACED, column, row, columns, rows)
                 )
             } else {
@@ -456,7 +547,7 @@ impl Screen {
             ));
             format!("\x1b[?2026h{send}{cells}\x1b[?2026l")
         } else {
-            let clear = if moved { "\x1b[2J" } else { "" };
+            let clear = if moved { clear.as_str() } else { "" };
             format!(
                 "\x1b[?2026h{clear}\x1b[{row};{column}H\
                  \x1b_Ga=T,t=s,f=32,s={w},v={h},S={},i={new},p=1,C=1;{}\x1b\\\
@@ -510,6 +601,7 @@ impl Screen {
             .terminal_us
             .fetch_add(us(prepared.elapsed()), Relaxed);
         *self.stats.size.lock().unwrap() = format!("{}x{} as {sw}x{sh}", device.0, device.1);
+        *self.stats.sizes.lock().unwrap() = (device, place.image);
         if let Some(probe) = &self.probe {
             probe(&screen_pixels, sw, sh);
         }
@@ -694,6 +786,11 @@ impl Drop for View {
         let _ = write(picture(CLEAR).as_bytes());
         let _ = write(LEAVE);
     }
+}
+
+/// The terminal's size in cells.
+pub fn size() -> Option<(u16, u16)> {
+    Window::now().map(|w| (w.columns as u16, w.rows as u16))
 }
 
 pub fn write(bytes: &[u8]) -> std::io::Result<()> {

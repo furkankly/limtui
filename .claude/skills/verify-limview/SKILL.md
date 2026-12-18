@@ -14,8 +14,9 @@ V=.claude/skills/verify-limview/scripts/verify
 
 It needs `python3` (3.9 or later) and nothing else. The terminal is
 [`scripts/terminal.py`](scripts/terminal.py): a pty that takes each picture
-out of shared memory, answers as kitty's protocol asks, and sends the mouse in
-pixels. No real terminal is needed for drawing. limview calls a terminal
+out of shared memory, answers as kitty's protocol asks, keeps the text where
+the cursor puts it (enough to find and click a word of the console), and sends
+the mouse in pixels. No real terminal is needed for drawing. limview calls a terminal
 only for `--split`, to have it open a pane: Rex, tmux, WezTerm or kitty. The
 `rex` and `split` journeys check real ones when run inside Rex.
 

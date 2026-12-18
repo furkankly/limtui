@@ -2,7 +2,7 @@
 //!
 //! LIMVIEW_LOG names a file for what happens and a line of numbers a second.
 
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Read};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,27 +12,29 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
+use crate::console::{About, Chrome, Console};
 use crate::control::{self, Action};
 use crate::input::{self, Input};
+use crate::journal::Journal;
 use crate::lim::{Kind, Machine};
 use crate::pipe::{self, Said};
 use crate::screen::{self, Out, Screen};
 use crate::{demo, link, peer};
 
-type Log = Arc<Mutex<Option<std::fs::File>>>;
+type Log = Arc<Journal>;
 
-pub fn play(machine: &Machine, out: Out) -> Result<(), String> {
-    run(Some(machine), out)
+/// `console`: Limrun's console around the picture, in a terminal.
+pub fn play(machine: &Machine, out: Out, console: bool) -> Result<(), String> {
+    run(Some(machine), out, console)
 }
 
 /// A pretend phone on this computer, to try the terminal with.
-pub fn demo(out: Out) -> Result<(), String> {
-    run(None, out)
+pub fn demo(out: Out, console: bool) -> Result<(), String> {
+    run(None, out, console)
 }
 
-fn run(machine: Option<&Machine>, out: Out) -> Result<(), String> {
-    let file = std::env::var_os("LIMVIEW_LOG").and_then(|p| std::fs::File::create(p).ok());
-    let log: Log = Arc::new(Mutex::new(file));
+fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String> {
+    let log: Log = Arc::new(Journal::new());
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     // A host draws for itself, and its pipe is no terminal.
     let raw = match out {
@@ -42,21 +44,25 @@ fn run(machine: Option<&Machine>, out: Out) -> Result<(), String> {
     // Closes when the person quits, so that works while still connecting.
     let (quit_tx, quit_rx) = oneshot::channel::<()>();
     let view = (out == Out::Terminal).then(screen::View::open);
+    let shown = Arc::new(Mutex::new(None::<Arc<Console>>));
     let result = runtime.block_on(async {
         tokio::select! {
-            result = watch(machine, out, &log, quit_tx) => result,
+            result = watch(machine, out, console, &log, &shown, quit_tx) => result,
             _ = quit_rx => Ok(()),
-            // A closed pane or window ends here, so the machine is deleted.
+            // A closed pane or window ends here; the machine runs on.
             () = told_to_stop() => Ok(()),
         }
     });
+    if let Some(console) = shown.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        console.stop();
+    }
     // Not waited for: a frame still on its way would hold it up.
     runtime.shutdown_background();
     screen::forget_in_flight();
     drop(view);
     drop(raw);
     if let Err(e) = &result {
-        note(&log, &format!("error: {e}"));
+        log.note(&format!("error: {e}"));
     }
     result
 }
@@ -75,7 +81,9 @@ async fn told_to_stop() {
 async fn watch(
     machine: Option<&Machine>,
     out: Out,
+    console: bool,
     log: &Log,
+    shown: &Mutex<Option<Arc<Console>>>,
     quit: oneshot::Sender<()>,
 ) -> Result<(), String> {
     let clock = machine.is_none().then(demo::Clock::new);
@@ -83,15 +91,30 @@ async fn watch(
     let screen = Arc::new(Screen::new(clock.as_ref().map(|c| c.probe()), out, kind)?);
     let (tx, rx) = unbounded_channel();
     let desktop = machine.is_some_and(|m| matches!(m.kind, Kind::Windows | Kind::Macos));
+    let console = (console && out == Out::Terminal).then(|| {
+        let about = About::of(kind, machine.map_or("demo", |m| m.id.as_str()));
+        Console::start(screen.clone(), log.clone(), about)
+    });
+    shown
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone_from(&console);
+    log.note(
+        match machine {
+            Some(m) => format!("connecting to {}", m.id),
+            None => "starting the test screen".to_owned(),
+        }
+        .as_str(),
+    );
     match out {
-        Out::Terminal => listen(screen.clone(), desktop, tx, quit),
+        Out::Terminal => listen(screen.clone(), console, desktop, tx, quit),
         Out::Pipe => listen_to_host(screen.clone(), desktop, tx, quit),
     }
     let ticker = tokio::spawn(numbers(screen.clone(), clock.clone(), log.clone()));
     let result = match (machine, clock) {
         (Some(machine), _) => {
             let log = log.clone();
-            let say = move |line: String| note(&log, &line);
+            let say = move |line: String| log.note(&line);
             link::run(&machine.url, &machine.token, &screen, rx, say).await
         }
         (None, Some(clock)) => pretend(&screen, clock, rx, log).await,
@@ -120,7 +143,7 @@ async fn pretend(
         .lines()
         .filter(|l| l.starts_with("a=rtpmap"))
     {
-        note(log, line);
+        log.quiet(line);
     }
     viewer
         .pc
@@ -131,11 +154,11 @@ async fn pretend(
         tokio::select! {
             Some(event) = events.recv() => match event {
                 peer::Event::Candidate(c) => device.pc.add_ice_candidate(c).await.map_err(peer::text)?,
-                peer::Event::State(s) => note(log, &format!("connection {s:?}")),
-                peer::Event::Control(s) => note(log, &format!("control {s:?}")),
+                peer::Event::State(s) => log.note(&format!("connection {s:?}")),
+                peer::Event::Control(s) => log.note(&format!("control {s:?}")),
             },
             Some(c) = theirs.recv() => viewer.pc.add_ice_candidate(c).await.map_err(peer::text)?,
-            Some(m) = received.recv() => note(log, &format!("device got {m:?}")),
+            Some(m) = received.recv() => log.quiet(&format!("device got {m:?}")),
             message = input.recv() => {
                 let Some(message) = message else { return Ok(()) };
                 let _ = viewer.control.send(&message, true);
@@ -144,9 +167,11 @@ async fn pretend(
     }
 }
 
-/// Reads the terminal. Its end, or Ctrl+Q, drops `quit`, which ends the player.
+/// Reads the terminal. Its end, Ctrl+Q or the console's Close drops `quit`,
+/// which ends the player.
 fn listen(
     screen: Arc<Screen>,
+    console: Option<Arc<Console>>,
     desktop: bool,
     out: UnboundedSender<Vec<u8>>,
     quit: oneshot::Sender<()>,
@@ -186,9 +211,22 @@ fn listen(
                         x,
                         y,
                         released,
-                    } => pointer(&screen, desktop, &mut held, code, (x, y), released)
-                        .into_iter()
-                        .collect(),
+                    } => {
+                        let chrome = console.as_ref().map_or(Chrome::Picture, |c| {
+                            c.mouse(code, screen.cell(x, y), released, held != 0)
+                        });
+                        match chrome {
+                            Chrome::Picture => {
+                                pointer(&screen, desktop, &mut held, code, (x, y), released)
+                                    .into_iter()
+                                    .collect()
+                            }
+                            Chrome::Used => vec![],
+                            Chrome::Home if desktop => vec![],
+                            Chrome::Home => control::key(input::Key::Home.phone()).to_vec(),
+                            Chrome::Quit => return,
+                        }
+                    }
                 };
                 for message in messages {
                     if out.send(message).is_err() {
@@ -363,8 +401,7 @@ async fn numbers(screen: Arc<Screen>, clock: Option<Arc<demo::Clock>>, log: Log)
         ];
         let by = |i: usize| (now[i] - last[i]) as f64;
         let each = |i: usize, n: f64| by(i) / n.max(1.0) / 1000.0;
-        note(
-            &log,
+        log.quiet(
             &format!(
                 "fps {:.0} prepare {:.1}ms terminal {:.1}ms end-to-end {:.0}ms refused {} unanswered {} {} {}",
                 by(0) / then.elapsed().as_secs_f64(),
@@ -378,11 +415,5 @@ async fn numbers(screen: Arc<Screen>, clock: Option<Arc<demo::Clock>>, log: Log)
             ),
         );
         (last, then) = (now, Instant::now());
-    }
-}
-
-fn note(log: &Log, line: &str) {
-    if let Some(file) = log.lock().unwrap().as_mut() {
-        let _ = writeln!(file, "{line}");
     }
 }
