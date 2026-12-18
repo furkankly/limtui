@@ -126,28 +126,26 @@ test('away from a terminal nothing is followed: Limrun draws its own view there'
   expect(w.opened).toEqual([])
 })
 
-test("Limrun's MCP tools are followed under any server name", async ($, on) => {
+test("Limrun's MCP server is followed under any server name, and its delete closes the pane", async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.run({ tool: STREAM, instanceId: IOS } as never)
   expect(w.opened).toEqual([['sidescreen', 'open', IOS, '--pipe']])
   // Another machine's delete leaves the pane; this one's closes it.
-  await $.tool.call({ tool: 'mcp__plugin_limrun_limrun__delete-instance', instanceId: WIN } as never)
+  await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__delete-instance', instanceId: WIN } as never)
   expect(w.closed).toEqual([])
-  await $.tool.call({ tool: 'mcp__plugin_limrun_limrun__delete-instance', instanceId: IOS } as never)
+  await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__delete-instance', instanceId: IOS } as never)
   expect(w.sent.at(-1)).toBe('quit')
   expect(w.closed).toEqual(['sidescreen'])
   w.exit()
   await settle()
 })
 
-test('an MCP create is followed by the id it answered', async ($, on) => {
+test('a machine Limrun\'s MCP server creates is not shown: Limrun shows none until asked', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  w.answers({ content: [{ type: 'text', text: JSON.stringify({ instanceId: WIN, state: 'ready' }) }] })
-  await $.tool.call({ tool: 'mcp__plugin_limrun_limrun__create-windows-instance' } as never)
-  expect(w.opened).toEqual([['sidescreen', 'open', WIN, '--pipe']])
-  await $.command.run(asked('close'))
-  w.exit()
-  await settle()
+  w.answers({ instanceId: WIN })
+  await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__create-windows-instance' } as never)
+  await $.tool.run({ tool: 'mcp__limrun__create-ios-simulator' } as never)
+  expect(w.opened).toEqual([])
 })

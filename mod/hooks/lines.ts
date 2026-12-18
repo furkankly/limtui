@@ -64,18 +64,12 @@ export type Asked =
   | { does: 'close' }
   | { does: 'help' }
 
-const KINDS: Record<string, Kind> = {
-  windows: 'windows',
-  macos: 'macos',
-  mac: 'macos',
-  iphone: 'iphone',
-  ios: 'iphone',
-  android: 'android',
-}
 
 export function readAsked(args: string): Asked {
   const words = args.trim().split(/\s+/).filter(Boolean)
   const [first = '', second] = words
+  // Nothing named: the machine the agent here uses, as `lim` remembers it.
+  if (words.length === 0) return { does: 'show', words: [], title: 'this workspace\'s machine', isDesktop: false }
   if (first === 'close' || first === 'stop') return { does: 'close' }
   if (first === 'demo' && words.length === 1) {
     return { does: 'show', words: ['demo'], title: 'pretend phone', isDesktop: false }
@@ -85,10 +79,7 @@ export function readAsked(args: string): Asked {
     const kind = second.split('_')[0] ?? ''
     return { does: 'show', words: ['open', second], title: second, isDesktop: kind === 'windows' || kind === 'macos' }
   }
-  const kind = KINDS[first]
-  if (kind !== undefined && words.length === 1) {
-    return { does: 'show', words: [kind], title: kind, isDesktop: kind === 'windows' || kind === 'macos' }
-  }
+  // Machines are started through Limrun, by the agent or the person: never here.
   return { does: 'help' }
 }
 
@@ -189,11 +180,9 @@ export function machineIn(text: string, kind?: LimKind): string | undefined {
   return new RegExp(`\\b(?:${kinds})_[a-z0-9]+_[a-z0-9]{8,}\\b`).exec(text)?.[0]
 }
 
-/** Limrun's MCP tool that deletes a machine, under any prefix. */
-export const LIMRUN_MCP_DELETE = /^mcp__(?:.*_)?limrun__delete-instance$/
-
-/** Limrun's MCP tool that shows the person a machine, under any prefix. */
-export const LIMRUN_MCP_STREAM = /^mcp__(?:.*_)?limrun__stream-device$/
-
-/** Limrun's MCP tools that start a machine, whatever prefix the server is installed under. */
-export const LIMRUN_MCP = /^mcp__(?:.*_)?limrun__(?:create-ios-simulator|create-android-emulator|create-macos-instance|create-windows-instance)$/
+/**
+ * Limrun's MCP tools the pane answers to, under any server prefix: the one
+ * that shows the person a machine, and the one that deletes it. A machine the
+ * server creates is not shown: Limrun shows none until asked to.
+ */
+export const LIMRUN_MCP = /^mcp__(?:.*_)?limrun__(?:stream-device|delete-instance)$/

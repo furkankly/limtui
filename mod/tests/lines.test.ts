@@ -21,8 +21,8 @@ test('a frame line is read only as an Image can take it', () => {
 })
 
 test('the command is read into the child\'s words', () => {
-  expect(readAsked(' iphone ')).toEqual({ does: 'show', words: ['iphone'], title: 'iphone', isDesktop: false })
-  expect(readAsked('mac')).toMatchObject({ words: ['macos'], isDesktop: true })
+  expect(readAsked('  ')).toMatchObject({ does: 'show', words: [] })
+  expect(readAsked(' iphone ')).toEqual({ does: 'help' })
   expect(readAsked('open windows_euca_01')).toMatchObject({ words: ['open', 'windows_euca_01'], isDesktop: true })
   expect(readAsked('stop')).toEqual({ does: 'close' })
   expect(readAsked('open -rf')).toEqual({ does: 'help' })

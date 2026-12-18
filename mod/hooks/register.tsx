@@ -2,8 +2,6 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import {
   LIMRUN_MCP,
-  LIMRUN_MCP_DELETE,
-  LIMRUN_MCP_STREAM,
   limActs,
   machineIn,
   readAsked,
@@ -18,17 +16,20 @@ import type { ViewProps } from './view'
 
 // A machine's screen in a pane, live, with the person's mouse and keys.
 //
-// The work is the binary's: `sidescreen <machine> --pipe` starts the machine,
-// decodes its video, and puts each frame in shared memory under a name it
-// writes on a line. This module is the host of that pipe. It hands each name
-// to the terminal, which reads the pixels itself, so none crosses here; it
-// tells the child how much room the pane has; and it passes on what the
-// overlay heard. The child deletes the machine it started when it ends.
+// The work is the binary's: `sidescreen [open <id>] --pipe` connects to a
+// machine, decodes its video, and puts each frame in shared memory under a
+// name it writes on a line. This module is the host of that pipe. It hands
+// each name to the terminal, which reads the pixels itself, so none crosses
+// here; it tells the child how much room the pane has; and it passes on what
+// the overlay heard.
 //
-// It also follows the agent. Machines are Limrun's to start, through its `lim`
-// CLI or its MCP server, as Limrun's own skills teach the agent; when the agent
-// starts one, or asks Limrun to show one, the pane shows it, and when the agent
-// deletes it, the pane closes. Nothing is asked of the agent for that.
+// Machines are Limrun's: the agent starts, drives and deletes them with
+// Limrun's `lim` CLI or MCP server, as Limrun's own skills teach it, and the
+// pane shows one where Limrun would. `lim <kind> create` opens Limrun's view
+// in the browser, so the pane opens on it; MCP `stream-device` is the agent
+// showing the person a machine, so the pane opens on it and the agent is told
+// so. Deleting the machine shown, either way, closes the pane. The agent is
+// given no tool of ours, and asked nothing.
 //
 //   lines.ts   the child's lines and the overlay's, read and written
 //   view.tsx   the overlay on the picture, which takes the pointer and keys
@@ -36,7 +37,6 @@ import type { ViewProps } from './view'
 /** The pane, and the picture in it. */
 const PANE = 'sidescreen'
 const VIEW = 'view'
-const TOOL = 'mcp__sidescreen__screen'
 
 /**
  * The binary, unless the `binary` option names another. A default here and
@@ -72,10 +72,10 @@ const QUIT_MS = 30_000
 const DENIED_MS = 250
 
 const HELP =
-  '/sidescreen iphone | android | windows | macos   start a cloud machine and show it (billed by the minute until closed)\n' +
-  '/sidescreen open <id>                            show a machine that already runs\n' +
-  '/sidescreen demo                                 a pretend phone, which costs nothing\n' +
-  '/sidescreen close                                close the pane, and delete the machine it started'
+  '/sidescreen              show the Limrun machine the agent uses in this workspace\n' +
+  '/sidescreen open <id>    show a Limrun machine by its id\n' +
+  '/sidescreen demo         a pretend phone, which costs nothing\n' +
+  '/sidescreen close        close the pane; the machine runs on'
 
 type Child = Awaited<ReturnType<EngineInterface['process']['open']>>['token']
 
@@ -227,9 +227,12 @@ function leave($: EngineInterface) {
  * the pane on another: theirs is not taken from them. `id` absent: the one
  * `lim` remembers for this workspace.
  */
-async function follow($: EngineInterface, id: string | undefined): Promise<'shown' | 'waits' | undefined> {
+async function follow(
+  $: EngineInterface,
+  id: string | undefined,
+  kind = id?.split('_')[0] ?? '',
+): Promise<'shown' | 'waits' | undefined> {
   if (!follows || surface !== 'terminal' || showing !== undefined) return
-  const kind = id?.split('_')[0] ?? ''
   const asked: Extract<Asked, { does: 'show' }> = {
     does: 'show',
     words: id === undefined ? [] : ['open', id],
@@ -274,28 +277,6 @@ export const register: Register = (on, options) => {
       argumentHint: '[iphone | android | windows | macos | demo | open <id> | close]',
       immediate: true,
     })
-    await $.tool.register({
-      name: 'screen',
-      description:
-        'Shows a machine in a pane beside the conversation, live, so the person can watch and use it ' +
-        'while you work on it. `open` with a `kind` starts one: `iphone`, `android`, `windows` and `macos` ' +
-        'are cloud machines from Limrun, billed by the minute until closed, so close what you open; `demo` is a ' +
-        'pretend phone that costs nothing. `status` says what is shown and the machine\'s id, which the `lim` ' +
-        'command takes to drive it. `close` closes the pane and deletes the machine it started. ' +
-        'A machine takes up to a minute to start: `open` answers at once, and `status` has the id when it is there.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['open', 'status', 'close'] },
-          kind: {
-            type: 'string',
-            enum: ['iphone', 'android', 'windows', 'macos', 'demo'],
-            description: 'What to open. Only with `open`.',
-          },
-        },
-        required: ['action'],
-      },
-    })
     return next(e)
   })
 
@@ -312,39 +293,6 @@ export const register: Register = (on, options) => {
     return text ? { text } : {}
   })
 
-  // At `tool.run`, after the call is allowed: an answer at `tool.call` would
-  // skip the permission check, and `open` spends the person's money.
-  on('tool.run', { tool: TOOL }, async ($, e) => {
-    const { action, kind } = e as { action?: unknown; kind?: unknown }
-    if (action === 'status') {
-      const s = showing
-      if (s === undefined) return { result: ended ? `nothing is shown; the last ended: ${ended}` : 'nothing is shown' }
-      if (s.machine === undefined) return { result: `${s.title}: ${s.status}` }
-      const lim = s.machine.id.split('_')[0] ?? ''
-      return {
-        result:
-          `${s.machine.kind} ${s.machine.id} is shown${s.frame === undefined ? ', and still connecting' : ''}. ` +
-          `Drive it with \`lim ${lim} … --id ${s.machine.id}\` (\`lim ${lim} --help\` lists what it takes). ` +
-          'Do not delete it yourself: closing the pane does.',
-      }
-    }
-    if (action === 'close') {
-      if (showing === undefined) return { result: 'nothing is shown' }
-      leave($)
-      await $.ui.close({ id: PANE })
-      return { result: 'closing; the machine sidescreen started is being deleted' }
-    }
-    if (action !== 'open') return { deny: 'action is open, status or close' }
-    const asked = readAsked(typeof kind === 'string' ? kind : '')
-    // A machine that already runs is the person's to open, by its id.
-    if (asked.does !== 'show' || asked.words[0] === 'open') {
-      return { deny: 'kind is iphone, android, windows, macos or demo' }
-    }
-    const text = await open($, asked, false)
-    if (showing === undefined || text.includes('already') || text.includes('closing')) return { deny: text }
-    return { result: `starting ${asked.title}${text ? ` (${text})` : ''}; ask for status in a while` }
-  })
-
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     if (e.surface !== 'terminal') {
       const { Text } = $.ui.resolve(e)
@@ -355,7 +303,7 @@ export const register: Register = (on, options) => {
     if (s === undefined) {
       return (
         <Text dimColor wrap="wrap">
-          {ended ? `it ended: ${ended}` : 'nothing is shown: /sidescreen iphone, android, windows, macos or demo'}
+          {ended ? `it ended: ${ended}` : 'nothing is shown: /sidescreen shows the agent\'s machine'}
         </Text>
       )
     }
@@ -487,31 +435,31 @@ export const register: Register = (on, options) => {
     if (created !== undefined) {
       // Its id as printed; failing that, the machine lim remembers here.
       const id = machineIn(printed, created.kind)
-      if (id !== undefined || /\bready\b|created/i.test(printed)) await follow($, id)
+      if (id !== undefined || /\bready\b|created/i.test(printed)) await follow($, id, created.kind)
     }
     return ran
   })
 
-  // Limrun's MCP server: a machine it started, or one the agent asks it to show.
-  on('tool.call', { tool: LIMRUN_MCP }, async ($, e, next) => {
+  // Limrun's MCP server. `stream-device` is the agent showing the person a
+  // machine: Limrun answers with a page that apps drawing MCP Apps show
+  // inline, and a terminal gets its link. Shown in the pane instead, the
+  // agent is told so, and passes on no link. `delete-instance` of the machine
+  // shown closes the pane. At `tool.run`, as only there a plugin rewrites what
+  // the model reads, and after the call was allowed and answered.
+  on('tool.run', { tool: LIMRUN_MCP }, async ($, e, next) => {
     const ran = await next(e)
     const asked = (e as { instanceId?: unknown }).instanceId
-    const id = typeof asked === 'string' ? machineIn(asked) : machineIn(JSON.stringify(ran))
-    if (id !== undefined && !('deny' in ran && ran.deny)) await follow($, id)
-    return ran
-  })
-
-  // The agent asking Limrun to show the person a machine. Limrun's answer is
-  // a page that apps drawing MCP Apps show inline; a terminal gets its link.
-  // Shown in the pane instead, the agent is told so, and passes on no link.
-  // At `tool.run`, as only there a plugin rewrites what the model reads.
-  on('tool.run', { tool: LIMRUN_MCP_STREAM }, async ($, e, next) => {
-    const ran = await next(e)
-    const asked = (e as { instanceId?: unknown }).instanceId
-    if ('deny' in ran && ran.deny) return ran
-    if (ran.isError || typeof asked !== 'string' || machineIn(asked) === undefined) return ran
+    if (('deny' in ran && ran.deny) || ran.isError || typeof asked !== 'string') return ran
+    if (e.tool.endsWith('__delete-instance')) {
+      if (showing !== undefined && asked === showing.machine?.id) {
+        leave($)
+        await $.ui.close({ id: PANE })
+      }
+      return ran
+    }
+    if (machineIn(asked) === undefined) return ran
     const followed = await follow($, asked)
-    // Shown by an earlier create, or just now; not the person's other machine.
+    // Shown just now, or before; not the person's own other machine.
     if (surface !== 'terminal' || showing?.machine?.id !== asked) return ran
     const link = /https:\/\/\S+?(?=["\s]|$)/.exec(ran.text ?? '')?.[0]
     const where =
@@ -526,18 +474,7 @@ export const register: Register = (on, options) => {
     return { result: ran.result, content: [{ type: 'text' as const, text }] }
   })
 
-  // The agent deleting the shown machine through Limrun's MCP server.
-  on('tool.call', { tool: LIMRUN_MCP_DELETE }, async ($, e, next) => {
-    const ran = await next(e)
-    const asked = (e as { instanceId?: unknown }).instanceId
-    if (!('deny' in ran && ran.deny) && showing !== undefined && asked === showing.machine?.id) {
-      leave($)
-      await $.ui.close({ id: PANE })
-    }
-    return ran
-  })
-
-  // The person's own close of the pane: the child quits, and deletes its machine.
+  // The person's own close of the pane: the child quits. The machine runs on.
   on('ui.close', async ($, e, next) => {
     if (e.id === PANE) leave($)
     return next(e)

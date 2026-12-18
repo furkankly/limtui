@@ -107,7 +107,7 @@ test('the pointer and the keys reach the child as its lines', async ($, on) => {
 test('the wheel over the picture scrolls the machine, and the pane elsewhere', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.command.run(asked('windows'))
+  await $.command.run(asked('open windows_euca_01abcdefgh'))
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   w.say(`${frame(1, 40, 22)}\n`)
   await settle()
@@ -125,19 +125,19 @@ test('the wheel over the picture scrolls the machine, and the pane elsewhere', a
   await ui.unmount()
 })
 
-test('closing the pane has the child quit, which deletes its machine', async ($, on) => {
+test('closing the pane has the child quit', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.command.run(asked('iphone'))
-  expect(w.opened).toEqual([['sidescreen', 'iphone', '--pipe']])
-  const second = await $.command.run(asked('android'))
+  await $.command.run(asked(''))
+  expect(w.opened).toEqual([['sidescreen', '--pipe']])
+  const second = await $.command.run(asked('open android_euca_01abcdefgh'))
   expect(second.text).toMatch(/shown already/)
   expect(w.opened).toHaveLength(1)
 
   await $.command.run(asked('close'))
   expect(w.sent.at(-1)).toBe('quit')
   expect(w.closed).toEqual(['sidescreen'])
-  const again = await $.command.run(asked('android'))
+  const again = await $.command.run(asked('demo'))
   expect(again.text).toMatch(/still closing/)
   w.exit()
   await settle()
@@ -149,7 +149,7 @@ test('closing the pane has the child quit, which deletes its machine', async ($,
 test('a child that ends by itself says why in the pane', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  await $.command.run(asked('iphone'))
+  await $.command.run(asked('open ios_euca_01abcdefgh'))
   w.say(`${JSON.stringify({ says: 'error', text: 'lim is not installed' })}\n`)
   w.exit()
   await settle()
@@ -161,36 +161,12 @@ test('a child that ends by itself says why in the pane', async ($, on) => {
 test('words it cannot act on are help, and nothing is started', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  for (const args of ['', 'ipad', 'iphone --keep', 'open', 'open a b', 'open ../x', 'demo now']) {
+  // Machines are started through Limrun, never here.
+  for (const args of ['help', 'iphone', 'windows', 'iphone --keep', 'open', 'open a b', 'open ../x', 'demo now']) {
     const said = await $.command.run(asked(args))
-    expect(said.text, args).toMatch(/\/sidescreen iphone/)
+    expect(said.text, args).toMatch(/\/sidescreen open <id>/)
   }
   expect(w.opened).toEqual([])
-})
-
-test('the tool opens, says and closes, and its open waits for permission', async ($, on) => {
-  const w = world(on)
-  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
-  const tool = 'mcp__sidescreen__screen'
-
-  expect((await $.tool.run({ tool, action: 'status' } as never)).result).toBe('nothing is shown')
-  const bad = await $.tool.run({ tool, action: 'open', kind: 'open ios_1' } as never)
-  expect(bad.deny).toMatch(/kind is/)
-  const opened = await $.tool.run({ tool, action: 'open', kind: 'iphone' } as never)
-  expect(opened.result).toMatch(/starting iphone/)
-  expect(w.opened).toEqual([['sidescreen', 'iphone', '--pipe']])
-
-  w.say(`${JSON.stringify({ says: 'machine', id: 'ios_euca_01', kind: 'iphone' })}\n`)
-  await settle()
-  const status = await $.tool.run({ tool, action: 'status' } as never)
-  expect(status.result).toMatch(/ios_euca_01 is shown, and still connecting/)
-  expect(status.result).toMatch(/lim ios … --id ios_euca_01/)
-
-  const closed = await $.tool.run({ tool, action: 'close' } as never)
-  expect(closed.result).toMatch(/deleted/)
-  expect(w.sent.at(-1)).toBe('quit')
-  w.exit()
-  await settle()
 })
 
 test('another surface is told where it draws', async ($, on) => {
