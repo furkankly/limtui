@@ -282,8 +282,8 @@ export const register: Register = (on, options) => {
     const asked = readAsked(e.args)
     if (asked.does === 'help') return { text: HELP }
     if (asked.does === 'close') {
-      if (showing === undefined) return { text: 'nothing is shown' }
-      leave($)
+      // The pane may still be open on a viewer that ended by itself.
+      if (showing !== undefined) leave($)
       await $.ui.close({ id: PANE })
       return {}
     }

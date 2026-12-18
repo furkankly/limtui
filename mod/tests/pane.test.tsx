@@ -156,6 +156,9 @@ test('a child that ends by itself says why in the pane', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect((await ui.find({ type: 'Text' }))?.text).toBe('it ended: lim is not installed')
   await ui.unmount()
+  // Its pane still closes.
+  await $.command.run(asked('close'))
+  expect(w.closed).toEqual(['limview'])
 })
 
 test('words it cannot act on are help, and nothing is started', async ($, on) => {
