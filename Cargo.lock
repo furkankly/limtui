@@ -902,6 +902,8 @@ dependencies = [
 name = "limview"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
+ "flate2",
  "futures-util",
  "image",
  "libc",

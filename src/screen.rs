@@ -37,6 +37,56 @@ fn picture(command: &str) -> String {
 /// The picture's id inside tmux, where one placement is redrawn in place.
 const PLACED: u8 = 77;
 
+/// How the pixels reach the terminal: through shared memory, which only a
+/// terminal on this computer can read, or inside the escape sequences, as
+/// base64, plain or compressed. LIMVIEW_TRANSPORT=shared|inline|zlib, while
+/// the ways are compared.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Transport {
+    Shared,
+    Inline,
+    Zlib,
+}
+
+pub fn transport() -> Transport {
+    static WAY: std::sync::OnceLock<Transport> = std::sync::OnceLock::new();
+    *WAY.get_or_init(|| match std::env::var("LIMVIEW_TRANSPORT").as_deref() {
+        Ok("inline") => Transport::Inline,
+        Ok("zlib") => Transport::Zlib,
+        _ => Transport::Shared,
+    })
+}
+
+/// A picture command with its pixels inside: `keys` first, then the pixels
+/// as base64 in chunks of 4096, each a command of its own, as kitty asks.
+fn inline(keys: &str, pixels: &[u8], zlib: bool) -> String {
+    use base64::Engine;
+    let compressed;
+    let (data, how) = if zlib {
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        let _ = z.write_all(pixels);
+        compressed = z.finish().unwrap_or_default();
+        (&compressed[..], ",o=z")
+    } else {
+        (pixels, "")
+    };
+    let mut encoded = String::with_capacity(data.len().div_ceil(3) * 4);
+    base64::engine::general_purpose::STANDARD.encode_string(data, &mut encoded);
+    let chunks: Vec<&[u8]> = encoded.as_bytes().chunks(4096).collect();
+    let mut out = String::with_capacity(encoded.len() + chunks.len() * 16 + keys.len());
+    for (i, chunk) in chunks.iter().enumerate() {
+        let more = u8::from(i + 1 < chunks.len());
+        let head = if i == 0 {
+            format!("{keys}{how},m={more}")
+        } else {
+            format!("m={more}")
+        };
+        let chunk = std::str::from_utf8(chunk).unwrap_or_default();
+        out.push_str(&picture(&format!("\x1b_G{head};{chunk}\x1b\\")));
+    }
+    out
+}
+
 /// The other screen, no cursor, every mouse move, in pixels where known.
 const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?1016$p";
 const LEAVE: &[u8] = b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l";
@@ -126,6 +176,8 @@ pub struct Stats {
     pub prepare_us: AtomicU64,
     /// From the escape sequence to the terminal's answer.
     pub terminal_us: AtomicU64,
+    /// Written to the terminal, pictures and all.
+    pub bytes: AtomicU64,
     pub refusal: Mutex<String>,
     pub size: Mutex<String>,
 }
@@ -410,15 +462,26 @@ impl Screen {
         let mut state = self.state();
         state.frames += 1;
         let name = format!("/limview-{}-{}", std::process::id(), state.frames % 64);
-        match share_in_flight(&name, &pixels) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(e) => {
-                self.stats.refused.fetch_add(1, Relaxed);
-                *self.stats.refusal.lock().unwrap() = e;
-                return;
+        // A host reads shared memory, whatever a terminal is sent.
+        let way = if self.out == Out::Pipe {
+            Transport::Shared
+        } else {
+            transport()
+        };
+        if way == Transport::Shared {
+            match share_in_flight(&name, &pixels) {
+                Ok(true) => {}
+                Ok(false) => return,
+                Err(e) => {
+                    self.stats.refused.fetch_add(1, Relaxed);
+                    *self.stats.refusal.lock().unwrap() = e;
+                    return;
+                }
             }
+        } else if in_flight().1 {
+            return;
         }
+        let zlib = way == Transport::Zlib;
         let moved = state.window != window || state.place != place;
         (state.window, state.place) = (window, place);
         // Two pictures take turns, so one is always on the screen.
@@ -447,24 +510,39 @@ impl Screen {
             } else {
                 String::new()
             };
-            let send = picture(&format!(
-                "\x1b_Ga=T,U=1,t=s,f=32,s={w},v={h},S={},i={PLACED},c={},r={},q=2;{}\x1b\\",
-                pixels.len(),
-                place.width / cw,
-                place.height / ch,
-                base64(name.as_bytes()),
-            ));
+            let (columns, rows) = (place.width / cw, place.height / ch);
+            let send = if way == Transport::Shared {
+                picture(&format!(
+                    "\x1b_Ga=T,U=1,t=s,f=32,s={w},v={h},S={},i={PLACED},c={columns},r={rows},q=2;{}\x1b\\",
+                    pixels.len(),
+                    base64(name.as_bytes()),
+                ))
+            } else {
+                let keys = format!("a=T,U=1,f=32,s={w},v={h},i={PLACED},c={columns},r={rows},q=2");
+                inline(&keys, &pixels, zlib)
+            };
             format!("\x1b[?2026h{send}{cells}\x1b[?2026l")
         } else {
             let clear = if moved { "\x1b[2J" } else { "" };
+            let send = if way == Transport::Shared {
+                format!(
+                    "\x1b_Ga=T,t=s,f=32,s={w},v={h},S={},i={new},p=1,C=1;{}\x1b\\",
+                    pixels.len(),
+                    base64(name.as_bytes()),
+                )
+            } else {
+                inline(
+                    &format!("a=T,f=32,s={w},v={h},i={new},p=1,C=1"),
+                    &pixels,
+                    zlib,
+                )
+            };
             format!(
-                "\x1b[?2026h{clear}\x1b[{row};{column}H\
-                 \x1b_Ga=T,t=s,f=32,s={w},v={h},S={},i={new},p=1,C=1;{}\x1b\\\
-                 \x1b_Ga=d,d=I,i={old},q=2\x1b\\\x1b[?2026l",
-                pixels.len(),
-                base64(name.as_bytes()),
+                "\x1b[?2026h{clear}\x1b[{row};{column}H{send}\
+                 \x1b_Ga=d,d=I,i={old},q=2\x1b\\\x1b[?2026l"
             )
         };
+        self.stats.bytes.fetch_add(out.len() as u64, Relaxed);
         // Inside tmux no answer comes: taken as sent.
         state.waiting = !(self.out == Out::Terminal && in_tmux());
         state.taken = !state.waiting;
@@ -570,12 +648,16 @@ pub fn check() -> Result<(), String> {
         return check_tmux();
     }
     let name = format!("/limview-{}-check", std::process::id());
-    share(&name, &[0; 4])?;
     // Every terminal answers the second question, so the wait is short.
-    let ask = format!(
-        "\x1b_Ga=q,i=9,t=s,f=32,s=1,v=1,S=4;{}\x1b\\\x1b[c",
-        base64(name.as_bytes())
-    );
+    let ask = if transport() == Transport::Shared {
+        share(&name, &[0; 4])?;
+        format!(
+            "\x1b_Ga=q,i=9,t=s,f=32,s=1,v=1,S=4;{}\x1b\\\x1b[c",
+            base64(name.as_bytes())
+        )
+    } else {
+        "\x1b_Ga=q,i=9,f=32,s=1,v=1;AAAAAA==\x1b\\\x1b[c".to_owned()
+    };
     let _ = write(ask.as_bytes());
     let said = listen_until(b'c', Duration::from_secs(2));
     unlink(&name);
