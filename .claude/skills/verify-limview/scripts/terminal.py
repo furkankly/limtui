@@ -21,7 +21,6 @@ class Terminal:
         self.screen_in = None
         self.shown = 0
         self.output = b""
-        self.chunks = None  # a picture sent in parts: (where, keys, parts)
         self.status = None
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
@@ -65,46 +64,22 @@ class Terminal:
 
     def _picture(self, match):
         keys = dict(pair.split("=") for pair in match[3].decode().split(","))
-        payload = match[4] or b""
-        where = (match[1], match[2])
-        # A picture sent inside the sequences may come in parts, m=1 till the last.
-        if self.chunks is not None:
-            first_where, first, parts = self.chunks
-            parts.append(payload)
-            if keys.get("m") == "1":
-                return
-            self.chunks = None
-            where, keys, payload = first_where, first, b"".join(parts)
-        elif keys.get("m") == "1":
-            self.chunks = (where, keys, [payload])
-            return
         if keys.get("a") not in ("T", "q"):
             return
         width, height = int(keys["s"]), int(keys["v"])
-        if keys.get("t", "d") == "d":
-            pixels = base64.b64decode(payload)
-            if keys.get("o") == "z":
-                pixels = zlib.decompress(pixels)
-            if len(pixels) != width * height * 4:
-                return self.send(f"\x1b_Gi={keys['i']};EINVAL\x1b\\")
-            self.inline = True
-        else:
-            name = base64.b64decode(payload)
-            memory = LIBC.shm_open(name, os.O_RDONLY, 0)
-            if memory < 0:
-                return self.send(f"\x1b_Gi={keys['i']};ENOENT\x1b\\")
-            view = mmap.mmap(memory, width * height * 4, mmap.MAP_SHARED, mmap.PROT_READ)
-            pixels = view[:]
-            view.close()
-            os.close(memory)
-            if keys["a"] == "T":
-                LIBC.shm_unlink(name)
+        name = base64.b64decode(match[4])
+        memory = LIBC.shm_open(name, os.O_RDONLY, 0)
+        if memory < 0:
+            return self.send(f"\x1b_Gi={keys['i']};ENOENT\x1b\\")
+        view = mmap.mmap(memory, width * height * 4, mmap.MAP_SHARED, mmap.PROT_READ)
         if keys["a"] == "T":
-            if where[0]:
-                row, column = int(where[0]) - 1, int(where[1]) - 1
-                self.at = (column * self.CELL[0], row * self.CELL[1])
-            self.frame = (pixels, width, height)
+            row, column = int(match[1]) - 1, int(match[2]) - 1
+            self.at = (column * self.CELL[0], row * self.CELL[1])
+            self.frame = (view[:], width, height)
             self.shown += 1
+            LIBC.shm_unlink(name)
+        view.close()
+        os.close(memory)
         self.send(f"\x1b_Gi={keys['i']};OK\x1b\\")
 
     # What a person sees

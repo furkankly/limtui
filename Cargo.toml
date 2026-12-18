@@ -8,8 +8,6 @@ license = "MIT"
 publish = false
 
 [dependencies]
-base64 = "0.22"
-flate2 = "1.1.11"
 futures-util = "0.3"
 image = { version = "0.25.10", default-features = false, features = ["webp", "png"] }
 libc = "0.2"

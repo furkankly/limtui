@@ -348,7 +348,7 @@ fn pointed(
 async fn numbers(screen: Arc<Screen>, clock: Option<Arc<demo::Clock>>, log: Log) {
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let stats = &screen.stats;
-    let (mut last, mut then) = ([0; 6], Instant::now());
+    let (mut last, mut then) = ([0; 5], Instant::now());
     loop {
         tick.tick().await;
         let (total, count) = clock.as_ref().map_or((0, 0), |c| {
@@ -360,19 +360,17 @@ async fn numbers(screen: Arc<Screen>, clock: Option<Arc<demo::Clock>>, log: Log)
             stats.terminal_us.load(Relaxed),
             total,
             count,
-            stats.bytes.load(Relaxed),
         ];
         let by = |i: usize| (now[i] - last[i]) as f64;
         let each = |i: usize, n: f64| by(i) / n.max(1.0) / 1000.0;
         note(
             &log,
             &format!(
-                "fps {:.0} prepare {:.1}ms terminal {:.1}ms end-to-end {:.0}ms sent {:.1}MB/s refused {} unanswered {} {} {}",
+                "fps {:.0} prepare {:.1}ms terminal {:.1}ms end-to-end {:.0}ms refused {} unanswered {} {} {}",
                 by(0) / then.elapsed().as_secs_f64(),
                 each(1, by(0)),
                 each(2, by(0)),
                 each(3, by(4)),
-                by(5) / then.elapsed().as_secs_f64() / 1e6,
                 stats.refused.load(Relaxed),
                 stats.unanswered.load(Relaxed),
                 stats.size.lock().unwrap(),
