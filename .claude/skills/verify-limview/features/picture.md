@@ -14,7 +14,7 @@ middle, in its own shape and colours.
 
 ## How to get to it (user POV)
 
-- Run `sidescreen demo`, or any command that shows a machine.
+- Run `limview demo`, or any command that shows a machine.
 
 ## Driving it with verify
 

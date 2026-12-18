@@ -54,8 +54,8 @@ impl Kind {
     }
 }
 
-/// The display name that marks a machine as one sidescreen started.
-const NAME: &str = "sidescreen";
+/// The display name that marks a machine as one limview started.
+const NAME: &str = "limview";
 
 pub struct Machine {
     pub id: String,
@@ -95,7 +95,7 @@ pub fn create(kind: Kind) -> Result<Machine, String> {
         "--no-open",
         "--display-name",
         NAME,
-        // Minutes are paid for: should sidescreen die without deleting it.
+        // Minutes are paid for: should limview die without deleting it.
         "--inactivity-timeout",
         "5m",
         "--hard-timeout",
@@ -163,7 +163,7 @@ pub fn here() -> Result<Machine, String> {
         (None, Some(e)) if answered == 0 => Err(e),
         (None, _) => Err(
             "no machine was created in this workspace. Start one here with \
-             `lim ios create` (or android, windows, macos), or name one: sidescreen open <id>"
+             `lim ios create` (or android, windows, macos), or name one: limview open <id>"
                 .into(),
         ),
     }
@@ -181,7 +181,7 @@ fn remembered(kind: Kind, record: &Value) -> Option<(String, Machine)> {
     Some((made.unwrap_or("").to_owned(), machine))
 }
 
-/// The running machines sidescreen started, asking for all the kinds at once.
+/// The running machines limview started, asking for all the kinds at once.
 pub fn started() -> Result<Vec<Value>, String> {
     let kinds = [Kind::Windows, Kind::Macos, Kind::Iphone, Kind::Android];
     let lists = std::thread::scope(|scope| {
@@ -285,7 +285,7 @@ mod tests {
     #[test]
     fn only_machines_by_our_name_are_ours() {
         let list = json!([
-            { "metadata": { "id": "ios_1", "displayName": "sidescreen" } },
+            { "metadata": { "id": "ios_1", "displayName": "limview" } },
             { "metadata": { "id": "ios_2", "displayName": "theirs" } },
             { "metadata": { "id": "ios_3" } },
         ]);

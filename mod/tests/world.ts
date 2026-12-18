@@ -3,14 +3,14 @@ import type { TestBody } from 'claude-code/testing'
 export type On = Parameters<TestBody>[1]
 
 // The world a pane runs in. Nothing sits beneath the plugin: each hook here
-// stands for the engine, the terminal or the `sidescreen --pipe` child.
+// stands for the engine, the terminal or the `limview --pipe` child.
 
 export const PANE = {
-  plugin: 'sidescreen',
+  plugin: 'limview',
   component: 'Pane',
-  requestId: 'sidescreen',
+  requestId: 'limview',
   props: {
-    title: 'sidescreen · pretend phone',
+    title: 'limview · pretend phone',
     isFocused: true,
     bodyColumns: 40,
     placement: 'dock',
@@ -21,7 +21,7 @@ export const PANE = {
 
 /** A frame as the child names it, for a phone in 40 by 30 cells of 10 by 20. */
 export const frame = (n: number, columns = 28, rows = 30) =>
-  JSON.stringify({ says: 'frame', shm: `/sidescreen-1-${n}`, width: columns * 10, height: rows * 20, columns, rows })
+  JSON.stringify({ says: 'frame', shm: `/limview-1-${n}`, width: columns * 10, height: rows * 20, columns, rows })
 
 /** Lets pending work run: a line is read, a frame drawn, a child ends. */
 export async function settle() {
@@ -92,7 +92,7 @@ export function world(on: On) {
   // No wait is waited: what comes after one is what a test looks at.
   on('clock.sleep', () => ({ value: undefined }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
-  on('tool.register', (_, e) => ({ value: { tool: `mcp__sidescreen__${e.name}` } }))
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__limview__${e.name}` } }))
 
   return {
     opened,
@@ -125,10 +125,10 @@ export function world(on: On) {
   }
 }
 
-/** The person's `/sidescreen <args>`. */
+/** The person's `/limview <args>`. */
 export const asked = (args: string) =>
   ({
-    command: 'sidescreen',
+    command: 'limview',
     args,
     origin: { kind: 'person' },
     presentation: { isFullscreen: true, columns: 160 },

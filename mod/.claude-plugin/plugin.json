@@ -1,5 +1,5 @@
 {
-  "name": "sidescreen",
+  "name": "limview",
   "version": "0.0.1",
   "description": "Shows a cloud machine or phone live in a pane beside the conversation, and passes it your mouse and keys",
   "license": "MIT",
@@ -7,9 +7,9 @@
   "userConfig": {
     "binary": {
       "type": "string",
-      "title": "sidescreen binary",
-      "description": "Path to the sidescreen binary, or its name if it is on PATH",
-      "default": "sidescreen"
+      "title": "limview binary",
+      "description": "Path to the limview binary, or its name if it is on PATH",
+      "default": "limview"
     },
     "follow": {
       "type": "boolean",

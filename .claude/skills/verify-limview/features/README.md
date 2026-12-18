@@ -1,7 +1,7 @@
-# sidescreen verification map
+# limview verification map
 
-The maintained source for what a person gets from sidescreen. `$V` is
-`.claude/skills/verify-sidescreen/scripts/verify`, run from the repository
+The maintained source for what a person gets from limview. `$V` is
+`.claude/skills/verify-limview/scripts/verify`, run from the repository
 root.
 
 ## Baseline preconditions
@@ -11,7 +11,7 @@ root.
 
 ## Driving conventions
 
-- Free journeys use the pretend phone (`sidescreen demo`) or the stand-in for
+- Free journeys use the pretend phone (`limview demo`) or the stand-in for
   `lim` (`scripts/stand-in/lim`), which writes down what it was asked.
 - Points are fractions of the picture, so a check holds at any size.
 
@@ -40,7 +40,7 @@ An H1 and one paragraph on what a person sees, then four H2 sections:
 ## Not covered
 
 - macOS and Android devices.
-- A connection that drops and comes back: sidescreen does not reconnect.
+- A connection that drops and comes back: limview does not reconnect.
 - The mod's pane driven by hand in Ghostty: picture checked by its numbers,
   not by eye; clicks there not tried.
 - Ghostty and kitty by themselves. The demo ran in Ghostty by hand on

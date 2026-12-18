@@ -1,21 +1,21 @@
 ---
-name: verify-sidescreen
-description: Run sidescreen as a person at a terminal does and prove what they get — the device's picture drawn right and fast, clicks, drags and keys reaching the device, and every machine it started deleted however the view ends. Mostly free, in a simulated terminal with a pretend phone; real iPhone and Windows journeys by name. Use to verify a change to sidescreen end to end, or whenever unit tests are not enough.
+name: verify-limview
+description: Run limview as a person at a terminal does and prove what they get — the device's picture drawn right and fast, clicks, drags and keys reaching the device, and every machine it started deleted however the view ends. Mostly free, in a simulated terminal with a pretend phone; real iPhone and Windows journeys by name. Use to verify a change to limview end to end, or whenever unit tests are not enough.
 ---
 
-# Verify sidescreen
+# Verify limview
 
-The surface is one program, `sidescreen`, that takes over the terminal it runs
+The surface is one program, `limview`, that takes over the terminal it runs
 in. Everything goes through one helper, run from the repository root:
 
 ```sh
-V=.claude/skills/verify-sidescreen/scripts/verify
+V=.claude/skills/verify-limview/scripts/verify
 ```
 
 It needs `python3` (3.9 or later) and nothing else. The terminal is
 [`scripts/terminal.py`](scripts/terminal.py): a pty that takes each picture
 out of shared memory, answers as kitty's protocol asks, and sends the mouse in
-pixels. No real terminal is needed, and none is part of the product: sidescreen
+pixels. No real terminal is needed, and none is part of the product: limview
 must never call one. The `rex` journey checks a real one when run inside Rex.
 
 ## Launch
@@ -24,7 +24,7 @@ must never call one. The `rex` journey checks a real one when run inside Rex.
 cargo build --release
 ```
 
-There is no server. Each check starts its own `target/release/sidescreen` in
+There is no server. Each check starts its own `target/release/limview` in
 its own pty, so runs can go side by side, except the paid ones (see Cost).
 
 If the C++ build says `'algorithm' file not found`, this Mac's Command Line
@@ -41,7 +41,7 @@ $V doctor
 ```
 
 Read-only: the binary is newer than its sources, `lim` is signed in (needed by
-paid journeys only), and no machine sidescreen started is still running. Exit
+paid journeys only), and no machine limview started is still running. Exit
 status 0 means all is well.
 
 ## Drive
@@ -71,11 +71,11 @@ something the free journeys cannot, never two at once, and check the last
 line is `<kind>-deleted` with `PASS`. Then:
 
 ```sh
-target/release/sidescreen ls      # []
+target/release/limview ls      # []
 ```
 
-Anything else: `target/release/sidescreen stop` deletes all it started, also
-those another run or person is using through sidescreen.
+Anything else: `target/release/limview stop` deletes all it started, also
+those another run or person is using through limview.
 
 ## Evidence
 

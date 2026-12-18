@@ -1,8 +1,8 @@
 # A pane that draws for itself
 
-`sidescreen … --pipe` draws nothing. It names each frame on stdout, as shared
+`limview … --pipe` draws nothing. It names each frame on stdout, as shared
 memory a host reads, and takes the room, the pointer and the keys on stdin.
-The Claude Code mod in `mod/` is such a host: `/sidescreen demo` shows the
+The Claude Code mod in `mod/` is such a host: `/limview demo` shows the
 pretend phone in a pane.
 
 ## Sub-features
@@ -27,9 +27,9 @@ pretend phone in a pane.
 
 ## How to get to it (user POV)
 
-- In Claude Code with the mod loaded: `/sidescreen demo`, `/sidescreen iphone`, and so on;
-  `/sidescreen close` or the pane's close button deletes the machine.
-- The model has a tool for the same, `mcp__sidescreen__screen`, whose `open` goes through permission.
+- In Claude Code with the mod loaded: `/limview demo`, `/limview iphone`, and so on;
+  `/limview close` or the pane's close button deletes the machine.
+- The model has a tool for the same, `mcp__limview__screen`, whose `open` goes through permission.
 - Following the agent: when it runs `lim <kind> create`, or Limrun's MCP server
   starts or streams a machine, the pane opens on it unasked; `lim <kind> delete`
   of that machine closes it. Off with the plugin's `follow` option. An unasked
@@ -43,8 +43,8 @@ Preconditions: none.
   the `device got […]` lines in `pipe.log`.
 - The mod: `claude plugin test mod` and `claude plugin validate mod`. These
   stand in for the engine and the child.
-- The mod in a real Claude Code: run `claude --plugin-dir mod "/sidescreen demo"`
-  in Ghostty, with `target/release` on `PATH` and `SIDESCREEN_LOG` set. Proof: the
+- The mod in a real Claude Code: run `claude --plugin-dir mod "/limview demo"`
+  in Ghostty, with `target/release` on `PATH` and `LIMVIEW_LOG` set. Proof: the
   log's `fps` line, with `refused` no higher than 1. By hand, 2026-12-18: 60 a
   second, 80 ms from filmed to drawn.
 
@@ -56,11 +56,11 @@ Preconditions: none.
 - **A fake `lim` on `PATH` does not reach a live agent.** Claude Code's Bash
   loads the person's shell profile, which puts the real `lim` first. On
   2026-12-18 a test agent so created a real iPhone (deleted a minute later).
-  Following was proven on it: `lim ios create` opened `sidescreen open <id>`,
+  Following was proven on it: `lim ios create` opened `limview open <id>`,
   and `lim ios delete <id>` ended it. Drive following through
   `claude plugin test mod` instead, or with a real machine on purpose.
 - Through Limrun's MCP server, on a real iPhone (2026-12-18, about 3 minutes):
-  the test agent's `stream-device` call opened `sidescreen open <id>`, which
+  the test agent's `stream-device` call opened `limview open <id>`, which
   connected (control open; no frames, as Rex draws no images). `stream-device`
   answers only `{instanceId, consoleUrl}`: no stream address or token. The
   agent's `delete-instance` then ended the viewer; closing the pane on it was

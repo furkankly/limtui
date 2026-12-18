@@ -1,6 +1,6 @@
 import type { ClientKeyEvent, ClientPointerEvent } from 'claude-code'
 
-// The two languages of `sidescreen --pipe`, which only read what they are
+// The two languages of `limview --pipe`, which only read what they are
 // handed: the JSON lines it writes, and the lines it reads. The binary's
 // `src/pipe.rs` holds the other end of both.
 
@@ -58,7 +58,7 @@ export function wholeLines(text: string): { lines: string[]; rest: string } {
   return { lines, rest }
 }
 
-/** What `/sidescreen` was asked, as the child's own words. */
+/** What `/limview` was asked, as the child's own words. */
 export type Asked =
   | { does: 'show'; words: string[]; title: string; isDesktop: boolean }
   | { does: 'close' }

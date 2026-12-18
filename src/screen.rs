@@ -282,7 +282,7 @@ impl Screen {
 
         let mut state = self.state();
         state.frames += 1;
-        let name = format!("/sidescreen-{}-{}", std::process::id(), state.frames % 64);
+        let name = format!("/limview-{}-{}", std::process::id(), state.frames % 64);
         match share_in_flight(&name, &pixels) {
             Ok(true) => {}
             Ok(false) => return,
@@ -404,7 +404,7 @@ impl Screen {
 pub fn check() -> Result<(), String> {
     let _raw = Raw::enter()?;
     Window::now().ok_or("this terminal does not say its size in pixels")?;
-    let name = format!("/sidescreen-{}-check", std::process::id());
+    let name = format!("/limview-{}-check", std::process::id());
     share(&name, &[0; 4])?;
     // Every terminal answers the second question, so the wait is short.
     let ask = format!(

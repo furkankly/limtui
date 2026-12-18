@@ -4,7 +4,7 @@ Research notes, 2026-12-18. An idea, not a decision. Nothing here is built.
 
 ## The idea
 
-sidescreen shows any machine's screen in a terminal or an agent's pane, and
+limview shows any machine's screen in a terminal or an agent's pane, and
 passes it the mouse and the keys. A provider integrates with as little as
 possible, and an agent could write the integration.
 
@@ -62,12 +62,12 @@ stdin so that no secret is in the arguments:
 }
 ```
 
-`sidescreen open -` shows it. `drive` is told to the agent and never run.
+`limview open -` shows it. `drive` is told to the agent and never run.
 
-**2. A provider.** A program on the `PATH` named `sidescreen-<name>`, as git and
+**2. A provider.** A program on the `PATH` named `limview-<name>`, as git and
 kubectl do it, in any language. Four commands: `create`, `get <id>`, `list`,
-`delete <id>`. The first two print a connection. With it `sidescreen e2b` works
-like `sidescreen iphone`, deletion on close included. Limrun would be the first
+`delete <id>`. The first two print a connection. With it `limview e2b` works
+like `limview iphone`, deletion on close included. Limrun would be the first
 one, which keeps us honest.
 
 Inside, a protocol gives frames and takes the pointer, keys and text. Drawing,
@@ -94,9 +94,9 @@ input and the panes do not change.
 
 1. VNC, tried on a local Docker desktop, which is free. One protocol, and E2B,
    Daytona, Cua and Lume come within reach.
-2. `sidescreen open -` with the JSON above.
+2. `limview open -` with the JSON above.
 3. screen-relay, for Vercel Sandbox.
-4. Only then `sidescreen-<name>` providers, with Limrun moved to it.
+4. Only then `limview-<name>` providers, with Limrun moved to it.
 
 ## Not checked
 

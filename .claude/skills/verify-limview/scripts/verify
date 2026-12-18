@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drives sidescreen as a person at a terminal does. See ../SKILL.md."""
+"""Drives limview as a person at a terminal does. See ../SKILL.md."""
 import contextlib, os, shutil, subprocess, sys, time
 from pathlib import Path
 
@@ -10,7 +10,7 @@ from journeys import FREE, PAID  # noqa: E402
 from terminal import Terminal  # noqa: E402
 
 ROOT = HERE.parents[3]
-BINARY = ROOT / "target/release/sidescreen"
+BINARY = ROOT / "target/release/limview"
 os.environ["LIM_DISABLE_TELEMETRY"] = "1"
 
 
@@ -45,7 +45,7 @@ class Run:
     @contextlib.contextmanager
     def view(self, *words, env=None, name=None, **options):
         log = self.evidence(f"{name or words[0]}.log")
-        terminal = Terminal([str(BINARY), *words], {"SIDESCREEN_LOG": str(log), **(env or {})}, **options)
+        terminal = Terminal([str(BINARY), *words], {"LIMVIEW_LOG": str(log), **(env or {})}, **options)
         try:
             yield terminal
         finally:

@@ -15,11 +15,11 @@ A real Limrun machine in the view, used by hand.
 
 ## How to get to it (user POV)
 
-- Run `sidescreen iphone` or `sidescreen windows`.
+- Run `limview iphone` or `limview windows`.
 
 ## Driving it with verify
 
-Preconditions: `lim` is signed in, and no machine of that kind that sidescreen
+Preconditions: `lim` is signed in, and no machine of that kind that limview
 started is running. It costs minutes.
 
 - Run `$V run iphone` or `$V run windows`. The device's own element tree says

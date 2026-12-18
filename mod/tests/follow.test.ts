@@ -25,14 +25,14 @@ test('a machine the agent creates with lim is shown, without taking the keys', a
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   w.prints(`Instance ${IOS} is ready\nConsole: https://console.limrun.com/stream/${IOS}\n`)
   await $.tool.call({ tool: 'Bash', command: 'lim ios create --inactivity-timeout 30m' })
-  expect(w.opened).toEqual([['sidescreen', 'open', IOS, '--pipe']])
+  expect(w.opened).toEqual([['limview', 'open', IOS, '--pipe']])
   expect(w.opensAsked).toEqual([{}])
 
   // The agent deletes it, by lim's memory: the pane goes, and the child is not
   // left to find out.
   await $.tool.call({ tool: 'Bash', command: 'lim ios delete' })
   expect(w.sent.at(-1)).toBe('quit')
-  expect(w.closed).toEqual(['sidescreen'])
+  expect(w.closed).toEqual(['limview'])
   w.exit()
   await settle()
 })
@@ -42,7 +42,7 @@ test('a create that printed no id shows the machine lim remembers here', async (
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   w.prints('Windows instance created and ready.\n')
   await $.tool.call({ tool: 'Bash', command: 'lim windows create' })
-  expect(w.opened).toEqual([['sidescreen', '--pipe']])
+  expect(w.opened).toEqual([['limview', '--pipe']])
   w.exit()
   await settle()
 })
@@ -66,7 +66,7 @@ test("the pane the person has is not taken for the agent's machine", async ($, o
   await $.tool.call({ tool: 'Bash', command: 'lim windows create' })
   // And deleting a machine it does not show leaves it be.
   await $.tool.call({ tool: 'Bash', command: `lim windows delete ${WIN}` })
-  expect(w.opened).toEqual([['sidescreen', 'demo', '--pipe']])
+  expect(w.opened).toEqual([['limview', 'demo', '--pipe']])
   expect(w.closed).toEqual([])
   w.exit()
   await settle()
@@ -80,11 +80,11 @@ test('stream-device is answered from the pane: the agent hands out no link', asy
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   w.answers({ instanceId: IOS, consoleUrl: CONSOLE })
   const ran = await $.tool.run({ tool: STREAM, instanceId: IOS } as never)
-  expect(w.opened).toEqual([['sidescreen', 'open', IOS, '--pipe']])
+  expect(w.opened).toEqual([['limview', 'open', IOS, '--pipe']])
   expect('content' in ran && ran.content?.length).toBe(1)
   const block = 'content' in ran ? ran.content?.[0] : undefined
   const read = block?.type === 'text' ? block.text : ''
-  expect(read).toContain('live in the sidescreen pane')
+  expect(read).toContain('live in the limview pane')
   expect(read).toContain('Give them no link unless they say they see no picture')
   expect(read).toContain(`then this one: ${CONSOLE}.`)
   // Asked again for the machine already shown: the same answer, no second viewer.
@@ -109,7 +109,7 @@ test("stream-device is Limrun's to answer where the pane is not the person's vie
   w.answers({ instanceId: IOS, consoleUrl: CONSOLE })
   const theirs = await $.tool.run({ tool: STREAM, instanceId: IOS } as never)
   expect('content' in theirs && theirs.content).toBeFalsy()
-  expect(w.opened).toEqual([['sidescreen', 'demo', '--pipe']])
+  expect(w.opened).toEqual([['limview', 'demo', '--pipe']])
   await $.command.run(asked('close'))
   w.exit()
   await settle()
@@ -130,13 +130,13 @@ test("Limrun's MCP server is followed under any server name, and its delete clos
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.tool.run({ tool: STREAM, instanceId: IOS } as never)
-  expect(w.opened).toEqual([['sidescreen', 'open', IOS, '--pipe']])
+  expect(w.opened).toEqual([['limview', 'open', IOS, '--pipe']])
   // Another machine's delete leaves the pane; this one's closes it.
   await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__delete-instance', instanceId: WIN } as never)
   expect(w.closed).toEqual([])
   await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__delete-instance', instanceId: IOS } as never)
   expect(w.sent.at(-1)).toBe('quit')
-  expect(w.closed).toEqual(['sidescreen'])
+  expect(w.closed).toEqual(['limview'])
   w.exit()
   await settle()
 })

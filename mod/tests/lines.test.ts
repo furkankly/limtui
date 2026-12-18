@@ -2,10 +2,10 @@ import { expect, test } from 'claude-code/testing'
 import { keyLine, pointerLine, readAsked, readLine, unseen } from '../hooks/lines'
 
 test('a frame line is read only as an Image can take it', () => {
-  const good = { says: 'frame', shm: '/sidescreen-12-3', width: 280, height: 600, columns: 28, rows: 30 }
+  const good = { says: 'frame', shm: '/limview-12-3', width: 280, height: 600, columns: 28, rows: 30 }
   expect(readLine(JSON.stringify(good))).toEqual({ says: 'frame', frame: { ...good, says: undefined } })
   for (const bad of [
-    { ...good, shm: 'sidescreen-1' },
+    { ...good, shm: 'limview-1' },
     { ...good, shm: '/a/b' },
     { ...good, shm: '/a-name-longer-than-macos-takes-it' },
     { ...good, width: 5000 },

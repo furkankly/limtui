@@ -12,13 +12,13 @@ shown, and deleted however its view ends.
 - `deletes-on-quit`, `deletes-on-closed-pane`, `deletes-on-terminate` also
   while it is still connecting.
 - `keeps-with-keep`, `keeps-what-it-opened` the two cases that leave it.
-- `lists-ours` `sidescreen ls` names them as JSON.
+- `lists-ours` `limview ls` names them as JSON.
 - `token-not-in-arguments` other programs cannot read the token.
 
 ## How to get to it (user POV)
 
-- Run `sidescreen iphone`, `sidescreen iphone --keep`, `sidescreen open <id>`
-  or `sidescreen ls`; close the view with Ctrl+Q, or close its pane.
+- Run `limview iphone`, `limview iphone --keep`, `limview open <id>`
+  or `limview ls`; close the view with Ctrl+Q, or close its pane.
 
 ## Driving it with verify
 
@@ -31,4 +31,4 @@ Preconditions: none. `lim` is the stand-in, so nothing is billed.
 
 - `kill -9` deletes nothing. The machine's limits then end it: 5 minutes idle,
   an hour at most. Not tested.
-- `sidescreen stop` has no check.
+- `limview stop` has no check.

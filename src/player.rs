@@ -1,6 +1,6 @@
 //! Plays a device in this terminal, and passes it the mouse and the keys.
 //!
-//! SIDESCREEN_LOG names a file for what happens and a line of numbers a second.
+//! LIMVIEW_LOG names a file for what happens and a line of numbers a second.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::atomic::Ordering::Relaxed;
@@ -31,7 +31,7 @@ pub fn demo(out: Out) -> Result<(), String> {
 }
 
 fn run(machine: Option<&Machine>, out: Out) -> Result<(), String> {
-    let file = std::env::var_os("SIDESCREEN_LOG").and_then(|p| std::fs::File::create(p).ok());
+    let file = std::env::var_os("LIMVIEW_LOG").and_then(|p| std::fs::File::create(p).ok());
     let log: Log = Arc::new(Mutex::new(file));
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     // A host draws for itself, and its pipe is no terminal.

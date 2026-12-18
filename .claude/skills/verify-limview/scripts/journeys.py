@@ -234,7 +234,7 @@ def pipe(run):
     """`--pipe`, for a host that draws for itself, as an agent's pane does. This
     plays the host: no terminal is there at all."""
     log = run.evidence("pipe.log")
-    host = Host([str(run.binary), "demo", "--pipe"], {"SIDESCREEN_LOG": str(log)})
+    host = Host([str(run.binary), "demo", "--pipe"], {"LIMVIEW_LOG": str(log)})
     logged = lambda line: line in run.log("pipe")
     try:
         def waits():
@@ -268,7 +268,7 @@ def pipe(run):
             host.wait(lambda: host.frame[1:] == (280, 600), 3, "frame for the old room")
 
         def dropped():
-            # A frame the host could not draw is removed by sidescreen.
+            # A frame the host could not draw is removed by limview.
             host.answer = "dropped"
             seen = len(host.frames)
             host.wait(lambda: len(host.frames) >= seen + 3, 3, "frames")
@@ -442,8 +442,8 @@ def rex(run):
         return run.skip("rex-shows", "not in a Rex pane")
     log = run.evidence("rex.log")
     out = subprocess.run(
-        ["rex", "run", "--focus=false", "--json", "--shell=none", "--label", "verify-sidescreen",
-         "--env", f"SIDESCREEN_LOG={log}", "--", str(run.binary), "demo"],
+        ["rex", "run", "--focus=false", "--json", "--shell=none", "--label", "verify-limview",
+         "--env", f"LIMVIEW_LOG={log}", "--", str(run.binary), "demo"],
         capture_output=True, text=True)
     made = json.loads(out.stdout)
     run.evidence("rex.json").write_text(out.stdout)

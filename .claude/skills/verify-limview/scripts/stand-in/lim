@@ -3,7 +3,7 @@
 # STAND_IN is a folder; its url file says where the pretend machine listens.
 echo "$*" >>"$STAND_IN/asked"
 record() {
-  printf '{"metadata":{"id":"%s","displayName":"sidescreen","createdAt":"%s"},"status":{"state":"ready","endpointWebSocketUrl":"%s","streamToken":"stream","token":"control"}}' \
+  printf '{"metadata":{"id":"%s","displayName":"limview","createdAt":"%s"},"status":{"state":"ready","endpointWebSocketUrl":"%s","streamToken":"stream","token":"control"}}' \
     "$1_standin_01" "$(cat "$STAND_IN/here-$1" 2>/dev/null)" "$(cat "$STAND_IN/url")"
 }
 case "$2" in

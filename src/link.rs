@@ -43,7 +43,7 @@ pub async fn run(
             _ => "could not reach the machine".to_owned(),
         })?;
     let (mut out, mut messages) = ws.split();
-    let session = format!("sidescreen-{}", std::process::id());
+    let session = format!("limview-{}", std::process::id());
     let mut send = async |mut message: Value| {
         message["sessionId"] = json!(session);
         let sent = out.send(Message::text(message.to_string())).await;

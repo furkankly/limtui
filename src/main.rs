@@ -24,13 +24,13 @@ const USAGE: &str = "\
 See and use a cloud machine from your terminal.
 
 Usage:
-  sidescreen                                         Show the machine lim last started in
+  limview                                         Show the machine lim last started in
                                                      this workspace: the one an agent here uses
-  sidescreen windows|macos|iphone|android [--keep]   Start a machine and show it
-  sidescreen open <id>                               Show a machine that already runs
-  sidescreen ls                                      The machines sidescreen started, as JSON
-  sidescreen stop [<id>]                             Delete one machine, or all of those
-  sidescreen demo                                    A pretend phone, without Limrun
+  limview windows|macos|iphone|android [--keep]   Start a machine and show it
+  limview open <id>                               Show a machine that already runs
+  limview ls                                      The machines limview started, as JSON
+  limview stop [<id>]                             Delete one machine, or all of those
+  limview demo                                    A pretend phone, without Limrun
 
 Options:
   --keep      Leave the machine running when the view is closed
@@ -52,7 +52,7 @@ fn main() -> ExitCode {
             if args.iter().any(|a| a == "--pipe") {
                 pipe::say("error", json!({ "text": message }));
             }
-            eprintln!("sidescreen: {message}");
+            eprintln!("limview: {message}");
             ExitCode::FAILURE
         }
     }
