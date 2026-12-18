@@ -52,8 +52,14 @@ Preconditions: none.
 
 ## Gotchas
 
-- Claude Code draws pictures only in kitty and Ghostty. In Rex the pane shows
-  its alt text and every frame is dropped, which is correct.
+- Claude Code (2.1.345) draws pane pictures in kitty and Ghostty, not in Rex.
+  In Rex the pane shows its alt text, "the terminal draws neither kitty
+  placeholder images (probe: graphics reply OK, terminal rex 1.0.1) nor iTerm2
+  inline images", and every frame is dropped, which is correct for limview.
+  Rex itself does draw kitty placeholder images: on 2026-12-18 a red picture
+  drawn with U=1 and U+10EEEE cells showed in a Rex split beside an ordinary
+  green one. So the refusal is Claude Code's choice for Rex, by name after its
+  probe, not something Rex lacks.
 - In `claude plugin test` a pane is drawn again only when the test reads it.
 - **A fake `lim` on `PATH` does not reach a live agent.** Claude Code's Bash
   loads the person's shell profile, which puts the real `lim` first. On
@@ -63,7 +69,7 @@ Preconditions: none.
   `claude plugin test mod` instead, or with a real machine on purpose.
 - Through Limrun's MCP server, on a real iPhone (2026-12-18, about 3 minutes):
   the test agent's `stream-device` call opened `limview open <id>`, which
-  connected (control open; no frames, as Rex draws no images). `stream-device`
+  connected (control open; no frames, as Claude Code draws no pane pictures in Rex). `stream-device`
   answers only `{instanceId, consoleUrl}`: no stream address or token. The
   agent's `delete-instance` then ended the viewer; closing the pane on it was
   added after, and is covered by `claude plugin test mod` alone.
