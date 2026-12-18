@@ -56,8 +56,9 @@ tmux runs in, once tmux allows it: tmux set -g allow-passthrough on.
 
 The view is Limrun's console: the device in its frame, with its name,
 buttons, numbers and events around it; panels hide where there is no room.
-Keys go to the machine. Ctrl+Q or Close closes the view, and on a phone the
-Home key goes to the home screen. Closing the view leaves the machine
+Keys go to the machine. Ctrl+Q or Close closes the view; on a phone the Home
+key goes to the home screen, and dragging with Alt held pinches, a second
+finger mirrored through the middle. Closing the view leaves the machine
 running.";
 
 fn main() -> ExitCode {

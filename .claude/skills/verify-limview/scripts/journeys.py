@@ -1,5 +1,5 @@
 """The journeys. Each takes a Run and records one line per check."""
-import contextlib, json, os, re, shutil, signal, socket, struct, subprocess, time
+import contextlib, json, math, os, re, shutil, signal, socket, struct, subprocess, time
 from pathlib import Path
 
 from host import Host, there
@@ -173,6 +173,30 @@ def touches(run, log="demo"):
             yield m[1], *struct.unpack_from("<ii", m, 10)
 
 
+def pinches(run, log="demo"):
+    """(action, x0, y0, x1, y1, width, height) for every two-finger message."""
+    for line in re.findall(r"device got \[(.*)\]", run.log(log)):
+        m = bytes(map(int, line.split(", ")))
+        if m[0] == 18:
+            yield m[1], *struct.unpack_from("<iiiiHH", m, 2)
+
+
+def pinched(seen, start):
+    """Raises unless `seen` is one pinch, down to up, its second finger
+    mirrored through the middle, starting at `start` and spreading."""
+    assert seen, "no two-finger message reached the phone"
+    actions = [a for a, *_ in seen]
+    assert actions[0] == 0 and actions[-1] == 1 and set(actions[1:-1]) == {2}, f"not down, moves, up: {actions}"
+    for _, x0, y0, x1, y1, w, h in seen:
+        assert (x0 + x1, y0 + y1) == (w - 1, h - 1), f"({x1}, {y1}) is not ({x0}, {y0}) mirrored in {w} by {h}"
+    _, x0, y0, x1, y1, w, h = seen[0]
+    far = max(abs(x0 - w * start[0]), abs(y0 - h * start[1]))
+    assert far <= 3, f"the first finger went down {far:.0f} of the phone's pixels away"
+    spread = lambda m: math.dist(m[1:3], m[3:5])
+    assert spread(seen[-1]) > 1.5 * spread(seen[0]), f"the fingers went from {spread(seen[0]):.0f} to {spread(seen[-1]):.0f} apart"
+    return f"{len(seen)} messages, {spread(seen[0]):.0f} to {spread(seen[-1]):.0f} px apart"
+
+
 def input(run):
     """The test screen writes down what reaches it."""
     with run.view("demo") as t:
@@ -212,6 +236,18 @@ def input(run):
             seen = list(touches(run))[before:]
             assert not seen, f"a hover or a click beside the phone touched it: {seen}"
 
+        def pinch():
+            before = len(list(touches(run)))
+            # Alt and the left button; the moves too say Alt, and the release does not.
+            t.mouse(8, 0.4, 0.45)
+            for step in range(1, 11):
+                time.sleep(0.016)
+                t.mouse(40, 0.4 - 0.02 * step, 0.45 - 0.02 * step)
+            t.mouse(0, 0.2, 0.25, up=True)
+            time.sleep(0.3)
+            assert len(list(touches(run))) == before, "a single finger touched it too"
+            return pinched(list(pinches(run)), (0.4, 0.45))
+
         def text():
             t.send("hi ş")
             got(1, 0, 0, 0, 5, *"hi ş".encode())
@@ -225,6 +261,7 @@ def input(run):
         run.check("input-click", click)
         run.check("input-drag", drag)
         run.check("input-hover", hover)
+        run.check("input-pinch", pinch)
         run.check("input-text", text)
         run.check("input-keys", keys)
 
@@ -406,6 +443,17 @@ def pipe(run):
             assert [a for a, _, _ in seen] == [0, 2, 2, 1], f"hover, drag, second release, right button: {seen}"
             assert seen[-1][1] == 1203, f"the edge is the last pixel, not {seen[-1][1]}"
 
+        def pinch():
+            before = len(list(touches(run, "pipe")))
+            for line in ("pointer down 0.4 0.45 left alt", "pointer move 0.3 0.35 alt",
+                         "pointer move 0.2 0.25", "pointer up 0.2 0.25 left"):
+                host.send(line)
+            time.sleep(0.4)
+            assert len(list(touches(run, "pipe"))) == before, "a single finger touched it too"
+            seen = list(pinches(run, "pipe"))
+            assert [a for a, *_ in seen] == [0, 2, 2, 1], f"not down, two moves, up: {seen}"
+            return pinched(seen, (0.4, 0.45))
+
         def typed():
             host.send('text "hi  \u015f"')
             got(1, 0, 0, 0, 6, *"hi  ş".encode())
@@ -439,6 +487,7 @@ def pipe(run):
         run.check("pipe-unanswered", unanswered)
         run.check("pipe-click", click)
         run.check("pipe-drag", drag)
+        run.check("pipe-pinch", pinch)
         run.check("pipe-typing", typed)
         run.check("pipe-nonsense", nonsense)
         run.check("pipe-quit", quits)
@@ -751,6 +800,60 @@ def labels(tree):
     return found
 
 
+# A page that says how many fingers it felt at once, and how far apart the
+# last two went against where they started. It takes the touches itself, so
+# Safari does not zoom.
+PINCH_PAGE = """<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<style>html, body { margin: 0; height: 100%; touch-action: none } h1 { font: 32px sans-serif; padding: 40px }</style>
+<h1 id="said">fingers 0</h1>
+<script>
+  let most = 0, first = null, scale = 1
+  const apart = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY)
+  const felt = e => {
+    e.preventDefault()
+    most = Math.max(most, e.touches.length)
+    if (e.touches.length === 2) first === null ? (first = apart(e.touches)) : (scale = apart(e.touches) / first)
+    said.textContent = `fingers ${most} scale ${scale.toFixed(2)}`
+  }
+  for (const kind of ["touchstart", "touchmove"]) addEventListener(kind, felt, { passive: false })
+</script>
+"""
+
+
+@contextlib.contextmanager
+def served(run, lim, page):
+    """`page` served from this computer, at the address the simulator reaches it by."""
+    import http.server, threading
+    folder = run.evidence("served")
+    folder.mkdir(exist_ok=True)
+    (folder / "index.html").write_text(page)
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+    handler = lambda *a: Quiet(*a, directory=str(folder))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    with open(run.evidence("reverse.log"), "w") as log:
+        tunnel = subprocess.Popen(
+            ["lim", "ios", "reverse", f"57090:{server.server_address[1]}", "--id", lim.id, "--no-detach"],
+            stdout=log, stderr=subprocess.STDOUT)
+    try:
+        # The simulator reaches it at the address lim says, not at localhost.
+        end, said = time.time() + 30, ""
+        while not (at := re.search(r"Remote endpoint: (\S+)", said)) and time.time() < end:
+            assert tunnel.poll() is None, f"lim ios reverse ended: {said[-200:]}"
+            time.sleep(0.5)
+            said = run.text(run.evidence("reverse.log"))
+        assert at, f"lim ios reverse said no address: {said[-200:]}"
+        yield f"http://{at[1]}/"
+    finally:
+        tunnel.terminate()
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            tunnel.wait(10)
+        server.shutdown()
+
+
 def iphone(run):
     with machine(run, "iphone", "ios") as (t, lim):
         def tree():
@@ -786,10 +889,36 @@ def iphone(run):
             t.send("\x1b[H")
             see("Calendar")
 
+        def said(prefix, seconds=10):
+            end = time.time() + seconds
+            while time.time() < end:
+                found = [name for name, _ in tree() if name.startswith(prefix)]
+                if found:
+                    return found[0]
+                time.sleep(0.5)
+            raise AssertionError(f"no {prefix}… among {[n for n, _ in tree()][:15]}")
+
+        def pinch():
+            with served(run, lim, PINCH_PAGE) as url:
+                lim("open-url", url)
+                said("fingers 0", 30)
+                # Alt and the left button, spreading out from the middle.
+                t.mouse(8, 0.4, 0.45)
+                for step in range(1, 21):
+                    time.sleep(0.03)
+                    t.mouse(40, 0.4 - 0.01 * step, 0.45 - 0.01 * step)
+                t.mouse(0, 0.2, 0.25, up=True)
+                felt = said("fingers 2")
+                t.save(run.evidence("iphone-pinch.png"))
+                scale = float(felt.split()[-1])
+                assert scale > 2, f"the page felt two fingers but only {felt}"
+                return felt
+
         run.check("iphone-tap", tap)
         t.save(run.evidence("iphone-settings.png"))
         run.check("iphone-scroll", scroll)
         run.check("iphone-home-key", home)
+        run.check("iphone-pinch", pinch)
 
 
 def windows(run):

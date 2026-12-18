@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Drives limview as a person at a terminal does. See ../SKILL.md."""
-import contextlib, os, shutil, subprocess, sys, time
+import contextlib, json, os, shutil, subprocess, sys, time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -86,9 +86,17 @@ def doctor():
     lim = shutil.which("lim")
     signed_in = lim and subprocess.run(["lim", "ios", "list", "--json"], capture_output=True).returncode == 0
     print(f"{'ok   ' if signed_in else 'info '} lim is {'signed in' if signed_in else 'missing or signed out: no paid journeys'}")
-    if signed_in and BINARY.exists():
-        left = subprocess.run([BINARY, "ls"], capture_output=True, text=True).stdout.strip()
-        say(left == "[]", "no machine is running" if left == "[]" else f"machines are running, and billed: {left}")
+    if signed_in:
+        # limview starts no machine; the paid journeys start them with lim, so ask lim.
+        left = {kind: subprocess.run(["lim", kind, "list", "--json"], capture_output=True, text=True)
+                for kind in ("ios", "windows")}
+        unread = [kind for kind, done in left.items() if done.returncode != 0]
+        running = {kind: json.loads(done.stdout) for kind, done in left.items()
+                   if done.returncode == 0 and json.loads(done.stdout or "[]")}
+        say(not unread and not running,
+            "no machine is running" if not unread and not running
+            else f"could not ask lim about {', '.join(unread)}" if unread
+            else "machines are running, and billed: " + json.dumps(running))
     return int(bad)
 
 

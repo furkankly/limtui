@@ -8,6 +8,9 @@ A real Limrun machine in the view, used by hand.
 - `iphone-tap` tapping Settings opens it.
 - `iphone-scroll` dragging scrolls it to the end.
 - `iphone-home-key` the Home key goes back to the home screen.
+- `iphone-pinch` dragging with Alt pinches: a page served from this computer
+  through `lim ios reverse` says Safari felt two fingers spread over twice
+  as far apart.
 - `windows-typing` a click and typed text, capitals, signs, Enter and
   Backspace, reach Notepad.
 - `windows-shortcuts` Ctrl+A and Delete empty it.
@@ -30,4 +33,5 @@ Preconditions: `lim` is signed in. It costs minutes.
 
 - Windows' element tree is empty while no window is open.
 - `lim windows run` takes `--id` before its `--`.
+- `lim ios reverse` serves at the address it prints, not at localhost.
 - A machine seems to take one viewer at a time. Not tested.

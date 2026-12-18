@@ -31,6 +31,10 @@ test('the command is read into the child\'s words', () => {
 test('a pointer is a part of the picture', () => {
   expect(pointerLine({ type: 'down', x: 0, y: 0, button: 'right' }, 10, 10)).toBe('pointer down 0.0500 0.0500 right')
   expect(pointerLine({ type: 'move', x: 3, y: 4 }, 10, 10)).toBe('pointer move 0.3500 0.4500')
+  expect(pointerLine({ type: 'down', x: 2, y: 7, button: 'left', alt: true }, 10, 10)).toBe(
+    'pointer down 0.2500 0.7500 left alt',
+  )
+  expect(pointerLine({ type: 'move', x: 3, y: 4, button: 'left', alt: true }, 10, 10)).toBe('pointer move 0.3500 0.4500 alt')
   expect(pointerLine({ type: 'enter', x: 0, y: 0 }, 10, 10)).toBeUndefined()
   expect(pointerLine({ type: 'down', x: 0, y: 0 }, 0, 10)).toBeUndefined()
 })
