@@ -11,9 +11,7 @@ export type Kind = 'windows' | 'macos' | 'iphone' | 'android'
 
 export type Said =
   | { says: 'frame'; frame: Frame }
-  | { says: 'starting'; kind: string }
   | { says: 'machine'; id: string; kind: string }
-  | { says: 'deleting' }
   | { says: 'error'; text: string }
 
 const whole = (n: unknown, most: number): n is number =>
@@ -38,12 +36,8 @@ export function readLine(line: string): Said | undefined {
       if (!whole(width, 4096) || !whole(height, 4096) || !whole(columns, 255) || !whole(rows, 255)) return undefined
       return { says: 'frame', frame: { shm, width, height, columns, rows } }
     }
-    case 'starting':
-      return { says: 'starting', kind: text('kind') }
     case 'machine':
       return text('id') ? { says: 'machine', id: text('id'), kind: text('kind') } : undefined
-    case 'deleting':
-      return { says: 'deleting' }
     case 'error':
       return { says: 'error', text: text('text') || 'it failed without saying why' }
     default:

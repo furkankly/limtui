@@ -1,6 +1,6 @@
 ---
 name: verify-limview
-description: Run limview as a person at a terminal does and prove what they get — the device's picture drawn right and fast, clicks, drags and keys reaching the device, and every machine it started deleted however the view ends. Mostly free, in a simulated terminal with a pretend phone; real iPhone and Windows journeys by name. Use to verify a change to limview end to end, or whenever unit tests are not enough.
+description: Run limview as a person at a terminal does and prove what they get — the device's picture drawn right and fast, clicks, drags and keys reaching the device, and the machine only looked at: never started or deleted by limview, however the view ends. Mostly free, in a simulated terminal with a pretend phone; real iPhone and Windows journeys by name. Use to verify a change to limview end to end, or whenever unit tests are not enough.
 ---
 
 # Verify limview
@@ -65,17 +65,16 @@ proves nothing.
 
 ## Cost
 
-`iphone` and `windows` start a real Limrun machine, billed by the minute from a
-grant that does not renew. Each takes about 15 seconds. Run one only to prove
-something the free journeys cannot, never two at once, and check the last
-line is `<kind>-deleted` with `PASS`. Then:
+`iphone` and `windows` start a real Limrun machine with `lim`, as an agent
+does, billed by the minute from a grant that does not renew. Each takes about
+15 seconds. Run one only to prove something the free journeys cannot, never two
+at once. The journey deletes it with `lim` however it ends; check after:
 
 ```sh
-target/release/limview ls      # []
+lim ios list --json; lim windows list --json      # no machine
 ```
 
-Anything else: `target/release/limview stop` deletes all it started, also
-those another run or person is using through limview.
+Anything left: `lim <kind> delete <id>`.
 
 ## Evidence
 
@@ -87,6 +86,6 @@ ignores it, and nothing deletes it. No token is written there.
 ## Cleanup
 
 Every check ends the program it started, by its process ID, and first by
-asking, so the machine is deleted. `rex` closes the tab it made, by its window
+asking. A machine a paid journey started is deleted with `lim` after. `rex` closes the tab it made, by its window
 ID. Never close a pane by "the first block ID" in Rex's answer: in a split
 that is the pane that was already there.

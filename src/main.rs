@@ -1,8 +1,7 @@
-//! See and use a cloud machine from the terminal, beside an agent.
+//! See and use a Limrun machine from the terminal, beside an agent.
 //!
-//! The view owns the machine: it deletes the one it started when it closes,
-//! however it closes. Should it be killed outright, the machine's own limits
-//! end it.
+//! It only looks: machines are started and deleted through Limrun, by the
+//! agent or the person, and closing the view leaves the machine running.
 
 mod control;
 mod demo;
@@ -21,19 +20,19 @@ use screen::Out;
 use serde_json::json;
 
 const USAGE: &str = "\
-See and use a cloud machine from your terminal.
+See and use a Limrun machine from your terminal.
 
 Usage:
-  limview                                         Show the machine lim last started in
-                                                     this workspace: the one an agent here uses
-  limview windows|macos|iphone|android [--keep]   Start a machine and show it
-  limview open <id>                               Show a machine that already runs
-  limview ls                                      The machines limview started, as JSON
-  limview stop [<id>]                             Delete one machine, or all of those
-  limview demo                                    A pretend phone, without Limrun
+  limview              Show the machine lim last started in this workspace:
+                       the one an agent here uses
+  limview open <id>    Show a machine by its id
+  limview demo         A pretend phone, without Limrun
+
+Machines are started and deleted with Limrun's lim (lim ios create, lim ios
+delete, and so on for android, windows and macos), or by an agent through
+Limrun's skills.
 
 Options:
-  --keep      Leave the machine running when the view is closed
   --pipe      Draw nothing: name each frame on stdout for a host that draws it,
               and read the pointer and keys from stdin (an agent's pane does)
 
@@ -41,8 +40,7 @@ It draws in the terminal it runs in, which must show pictures the way kitty
 does: Ghostty, kitty and Rex do.
 
 In the view, Ctrl+Q closes it, and on a phone the Home key goes to the home
-screen. Closing the view deletes the machine it started, not one it opened
-or found in the workspace.";
+screen. Closing the view leaves the machine running.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -67,11 +65,10 @@ fn run(args: &[String]) -> Result<(), String> {
         println!("{USAGE}");
         return Ok(());
     }
-    let known = ["--keep", "--pipe"];
+    let known = ["--pipe"];
     if let Some(unknown) = flags.iter().find(|f| !known.contains(f)) {
         return Err(format!("unknown option {unknown}\n\n{USAGE}"));
     }
-    let keep = flags.contains(&"--keep");
     let out = if flags.contains(&"--pipe") {
         Out::Pipe
     } else {
@@ -94,15 +91,6 @@ fn run(args: &[String]) -> Result<(), String> {
             check()?;
             player::demo(out)
         }
-        ["ls"] => {
-            println!("{}", serde_json::Value::from(lim::started()?));
-            Ok(())
-        }
-        ["stop"] => lim::started()?
-            .iter()
-            .filter_map(|m| m["id"].as_str())
-            .try_for_each(|id| lim::delete(kind_of(id)?, id)),
-        ["stop", id] => lim::delete(kind_of(id)?, id),
         [] | ["here"] => {
             check()?;
             let machine = lim::here()?;
@@ -121,22 +109,11 @@ fn run(args: &[String]) -> Result<(), String> {
             );
             player::play(&machine, out)
         }
-        [name] => {
-            let kind =
-                Kind::parse(name).ok_or_else(|| format!("unknown command {name}\n\n{USAGE}"))?;
-            // Before the machine, which costs money from its first second.
-            check()?;
-            told("starting", json!({ "kind": kind.name() }));
-            let machine = lim::create(kind)?;
-            told("machine", json!({ "id": machine.id, "kind": kind.name() }));
-            let played = player::play(&machine, out);
-            if keep {
-                return played;
-            }
-            told("deleting", json!({ "id": machine.id }));
-            eprintln!("Deleting {}…", kind.name());
-            played.and(lim::delete(kind, &machine.id))
-        }
+        [name] => Err(format!(
+            "unknown command {name}
+
+{USAGE}"
+        )),
         _ => Err(format!("too many arguments\n\n{USAGE}")),
     }
 }

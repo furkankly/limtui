@@ -133,8 +133,8 @@ def input(run):
 
 
 def machines(run):
-    """When is a machine started, and is it always deleted? `lim` is a
-    stand-in, so this costs nothing."""
+    """How a machine is found, and that limview only looks: it never starts or
+    deletes one, however it ends. `lim` is a stand-in, so this costs nothing."""
 
     def asked():
         with contextlib.suppress(FileNotFoundError):
@@ -145,8 +145,14 @@ def machines(run):
         (run.stand_in / "asked").unlink(missing_ok=True)
         (run.stand_in / "url").write_text(url)
 
-    did = lambda what: [a for a in asked() if a.startswith(what)]
+    def only_got():
+        verbs = {a.split()[1] for a in asked()}
+        assert verbs <= {"get"}, f"it did more than ask: {asked()}"
+        for a in asked():
+            assert "--no-create" in a, f"lim may make a machine in its place: {a}"
+
     env = {"STAND_IN": str(run.stand_in), "PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}"}
+    ID = "ios_standin_01"
 
     # Takes the connection and says nothing, as a machine that hangs.
     silent = socket.create_server(("127.0.0.1", 0))
@@ -154,63 +160,46 @@ def machines(run):
 
     def plain():
         fresh(hangs)
-        with run.view("iphone", env=env, pictures=False) as t:
+        with run.view("open", ID, env=env, pictures=False) as t:
             status = t.finish(5)
             assert status == 1 and "cannot show the picture" in t.said(), f"{status}: {t.said()}"
         assert not asked(), f"it asked lim for {asked()}"
 
     def no_terminal():
         fresh(hangs)
-        out = subprocess.run([run.binary, "iphone"], env={**os.environ, **env},
+        out = subprocess.run([run.binary, "open", ID], env={**os.environ, **env},
                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
         assert out.returncode == 1 and "run this in a terminal" in out.stderr, out.stderr
         assert not asked(), f"it asked lim for {asked()}"
 
-    def limits():
-        fresh("ws://127.0.0.1:9/")
-        with run.view("iphone", env=env) as t:
-            assert t.finish(10) == 1, "a machine that cannot be reached is no error"
-        line = did("ios create")[0]
-        assert "--inactivity-timeout 5m" in line and "--hard-timeout 1h" in line, line
-        assert did("ios delete ios_standin_01"), f"not deleted: {asked()}"
+    def starts_none():
+        fresh(hangs)
+        for words in (["iphone"], ["windows"], ["ls"], ["stop", ID], ["open", ID, "--keep"]):
+            out = subprocess.run([run.binary, *words], env={**os.environ, **env},
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+            assert out.returncode == 1 and "Usage:" in out.stderr, f"{words}: {out.stderr}"
+        assert not asked(), f"it asked lim for {asked()}"
 
-    def stopped(number):
+    def unreachable():
+        fresh("ws://127.0.0.1:9/")
+        with run.view("open", ID, env=env) as t:
+            assert t.finish(10) == 1, "a machine that cannot be reached is no error"
+        assert asked() == [f"ios get {ID} --json --no-create --no-daemon"], asked()
+
+    def leaves(end):
         def check():
             fresh(hangs)
-            with run.view("iphone", env=env) as t:
+            with run.view("open", ID, env=env) as t:
                 t.wait(lambda: b"\x1b[?1049h" in t.output, 10, "view")
                 time.sleep(0.3)
-                t.signal(number)
+                end(t)
                 t.finish(10)
-            assert did("ios delete ios_standin_01"), f"not deleted: {asked()}"
+            only_got()
         return check
-
-    def quits():
-        fresh(hangs)
-        with run.view("iphone", env=env) as t:
-            t.wait(lambda: b"\x1b[?1049h" in t.output, 10, "view")
-            t.quit(10)
-        assert did("ios delete ios_standin_01"), f"not deleted: {asked()}"
-
-    def keeps(*words):
-        def check():
-            fresh(hangs)
-            with run.view(*words, env=env) as t:
-                t.wait(lambda: b"\x1b[?1049h" in t.output, 10, "view")
-                t.quit(10)
-            assert not did("ios delete"), f"deleted: {asked()}"
-        return check
-
-    def lists():
-        fresh(hangs)
-        out = subprocess.run([run.binary, "ls"], env={**os.environ, **env},
-                             capture_output=True, text=True, timeout=10)
-        found = json.loads(out.stdout)
-        assert found == [{"id": "ios_standin_01", "kind": "iphone"}], out.stdout
 
     def secret():
         fresh(hangs)
-        with run.view("iphone", env=env) as t:
+        with run.view("open", ID, env=env) as t:
             t.wait(lambda: b"\x1b[?1049h" in t.output, 10, "view")
             seen = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True).stdout
             line = [c for c in seen.splitlines() if c.startswith(str(run.binary))]
@@ -219,13 +208,11 @@ def machines(run):
 
     run.check("refuses-plain-terminal", plain)
     run.check("refuses-no-terminal", no_terminal)
-    run.check("limits-and-unreachable", limits)
-    run.check("deletes-on-quit", quits)
-    run.check("deletes-on-closed-pane", stopped(signal.SIGHUP))
-    run.check("deletes-on-terminate", stopped(signal.SIGTERM))
-    run.check("keeps-with-keep", keeps("iphone", "--keep"))
-    run.check("keeps-what-it-opened", keeps("open", "ios_standin_01"))
-    run.check("lists-ours", lists)
+    run.check("starts-no-machine", starts_none)
+    run.check("unreachable", unreachable)
+    run.check("leaves-it-on-quit", leaves(lambda t: t.quit(10)))
+    run.check("leaves-it-on-closed-pane", leaves(lambda t: t.signal(signal.SIGHUP)))
+    run.check("leaves-it-on-terminate", leaves(lambda t: t.signal(signal.SIGTERM)))
     run.check("token-not-in-arguments", secret)
     silent.close()
 
@@ -368,16 +355,14 @@ def pipe(run):
         silent = socket.create_server(("127.0.0.1", 0))
         (run.stand_in / "url").write_text(f"ws://127.0.0.1:{silent.getsockname()[1]}/")
         env = {"STAND_IN": str(run.stand_in), "PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}"}
-        real = Host([str(run.binary), "iphone", "--pipe"], env)
+        real = Host([str(run.binary), "open", "ios_standin_01", "--pipe"], env)
         try:
             found = real.wait(lambda: real.said("machine"), 10, "machine line")[0]
             assert (found["id"], found["kind"]) == ("ios_standin_01", "iphone"), found
-            assert real.said("starting"), "it did not say it was starting"
             real.send("quit")
             assert real.finish(10) == 0
-            assert real.said("deleting"), "it did not say it was deleting"
             asked = (run.stand_in / "asked").read_text()
-            assert "ios delete ios_standin_01" in asked, f"not deleted: {asked}"
+            assert {a.split()[1] for a in asked.splitlines()} == {"get"}, f"it did more than ask: {asked}"
             everything = b"".join(real.lines) + real.child.stderr.read()
             assert b"stream" not in everything and b"control" not in everything, "a token was written out"
         finally:
@@ -387,7 +372,7 @@ def pipe(run):
     def failed():
         env = {"STAND_IN": str(run.stand_in), "PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}"}
         (run.stand_in / "url").write_text("ws://127.0.0.1:9/")
-        broken = Host([str(run.binary), "iphone", "--pipe"], env)
+        broken = Host([str(run.binary), "open", "ios_standin_01", "--pipe"], env)
         try:
             assert broken.finish(10) == 1, "a machine that cannot be reached is no error"
             assert broken.said("error") and broken.said("error")[0]["text"], "it did not say why"
@@ -470,25 +455,32 @@ def rex(run):
 
 @contextlib.contextmanager
 def machine(run, kind, lim_kind):
-    with run.view(kind, name=kind) as t:
-        t.wait(lambda: "Starting" in t.said() or t.frame, 10, "start")
-        begun = time.time()
-        t.picture(120)
-        found = json.loads(run.command(str(run.binary), "ls"))
-        ours = [m["id"] for m in found if m["kind"] == kind]
-        assert len(ours) == 1, f"which of these is this run's? {ours}"
-        lim = lambda *words: run.command("lim", lim_kind, *words, "--id", ours[0])
-        lim.id = ours[0]
-        try:
+    """A machine started with lim, as an agent starts one, shown by its id,
+    and deleted with lim after: limview leaves it running when it closes."""
+    made = json.loads(run.command(
+        "lim", lim_kind, "create", "--json", "--quiet", "--no-open",
+        "--inactivity-timeout", "5m", "--hard-timeout", "1h",
+        *(["--no-connect"] if lim_kind == "android" else []), timeout=600))
+    made = made.get("instance", made)
+    id = made["metadata"]["id"]
+    lim = lambda *words: run.command("lim", lim_kind, *words, "--id", id)
+    lim.id = id
+    try:
+        with run.view("open", id, name=kind) as t:
+            begun = time.time()
+            t.picture(120)
             run.check(f"{kind}-picture", lambda: f"{time.time() - begun:.0f} s after it was asked for")
             yield t, lim
             t.save(run.evidence(f"{kind}.png"))
-        finally:
-            def gone():
+
+            def left_running():
                 t.quit(30)
-                left = run.command(str(run.binary), "ls")
-                assert ours[0] not in left, left
-            run.check(f"{kind}-deleted", gone)
+                state = json.loads(run.command("lim", lim_kind, "get", id, "--json", "--no-create", "--no-daemon"))
+                state = state.get("instance", state)["status"]["state"]
+                assert state == "ready", f"closing the view left it {state}"
+            run.check(f"{kind}-left-running", left_running)
+    finally:
+        run.command("lim", lim_kind, "delete", id, "--quiet")
 
 
 def labels(tree):

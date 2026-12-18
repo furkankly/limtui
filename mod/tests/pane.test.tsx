@@ -10,10 +10,10 @@ test('/limview demo runs the child for a host, and tells it the room', async ($,
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   // 32 rows less the two under the picture, in cells of 10 by 20.
   expect(w.sent).toContain('room 40 30 10 20')
-  expect((await ui.find({ type: 'Text' }))?.text).toMatch(/starting/)
-  w.say(`${JSON.stringify({ says: 'starting', kind: 'iphone' })}\n`)
+  expect((await ui.find({ type: 'Text' }))?.text).toMatch(/finding the machine/)
+  w.say(`${JSON.stringify({ says: 'machine', id: 'ios_euca_01abcdefgh', kind: 'iphone' })}\n`)
   await settle()
-  expect((await ui.find({ type: 'Text' }))?.text).toMatch(/starting iphone/)
+  expect((await ui.find({ type: 'Text' }))?.text).toMatch(/connecting to ios_euca_01abcdefgh/)
   w.exit()
   await settle()
   await ui.unmount()

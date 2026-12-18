@@ -11,16 +11,17 @@ A real Limrun machine in the view, used by hand.
 - `windows-typing` a click and typed text, capitals, signs, Enter and
   Backspace, reach Notepad.
 - `windows-shortcuts` Ctrl+A and Delete empty it.
-- `iphone-deleted`, `windows-deleted` the machine is gone after Ctrl+Q.
+- `iphone-left-running`, `windows-left-running` the machine still runs after
+  Ctrl+Q: limview only looked. The journey then deletes it with `lim`.
 
 ## How to get to it (user POV)
 
-- Run `limview iphone` or `limview windows`.
+- Start one with `lim ios create` or `lim windows create`, then run
+  `limview open <id>`.
 
 ## Driving it with verify
 
-Preconditions: `lim` is signed in, and no machine of that kind that limview
-started is running. It costs minutes.
+Preconditions: `lim` is signed in. It costs minutes.
 
 - Run `$V run iphone` or `$V run windows`. The device's own element tree says
   what happened. Proof: the `.png` files and `*-tree.json`, `windows-typed.json`.

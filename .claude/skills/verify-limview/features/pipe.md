@@ -22,17 +22,19 @@ pretend phone in a pane.
   workspace, the newest of any kind, asking only `get --no-create`; a list from
   `get` (nothing remembered) is no machine; it deletes nothing.
 - `pipe-closed` the host going away ends it.
-- `pipe-machine` with the `lim` stand-in: it says it starts, which machine, and that it deletes it; it deletes it, and writes no token.
+- `pipe-machine` with the `lim` stand-in: `open <id>` says which machine, asks `lim` only `get`, and writes no token.
 - `pipe-error` a machine that cannot be reached ends it with status 1 and an `error` line.
 
 ## How to get to it (user POV)
 
-- In Claude Code with the mod loaded: `/limview demo`, `/limview iphone`, and so on;
-  `/limview close` or the pane's close button deletes the machine.
-- The model has a tool for the same, `mcp__limview__screen`, whose `open` goes through permission.
-- Following the agent: when it runs `lim <kind> create`, or Limrun's MCP server
-  starts or streams a machine, the pane opens on it unasked; `lim <kind> delete`
-  of that machine closes it. Off with the plugin's `follow` option. An unasked
+- In Claude Code with the mod loaded: `/limview` (the workspace's machine),
+  `/limview open <id>`, `/limview demo`; `/limview close` or the pane's close
+  button closes the pane, and the machine runs on. Nothing starts a machine.
+- The agent gets no tool of ours. Following it: when it runs `lim <kind>
+  create`, or calls Limrun's MCP `stream-device`, the pane opens on that
+  machine unasked; `lim <kind> delete` or MCP `delete-instance` of that machine
+  closes it. A machine Limrun's MCP server creates is not shown: Limrun shows
+  none until asked. Off with the plugin's `follow` option. An unasked
   pane is placed only in a terminal of 144 columns or more; narrower, it waits.
 
 ## Driving it with verify

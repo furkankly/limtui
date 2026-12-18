@@ -163,12 +163,10 @@ async function pump($: EngineInterface, s: Showing) {
         if (said === undefined) continue
         if (said.says === 'frame') await shown($, s, said.frame)
         else {
-          if (said.says === 'starting') s.status = `starting ${said.kind}… this takes up to a minute`
-          else if (said.says === 'machine') {
+          if (said.says === 'machine') {
             s.machine = { id: said.id, kind: said.kind }
             s.status = `connecting to ${said.id}…`
-          } else if (said.says === 'deleting') s.status = 'deleting the machine…'
-          else s.error = said.text
+          } else s.error = said.text
           $.ui.invalidate('ui.render')
         }
       }
@@ -190,7 +188,7 @@ async function start($: EngineInterface, asked: Extract<Asked, { does: 'show' }>
     token,
     title: asked.title,
     isDesktop: asked.isDesktop,
-    status: 'starting…',
+    status: 'finding the machine…',
     isOwed: false,
     room: '',
     seen: 0,

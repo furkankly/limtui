@@ -3,10 +3,8 @@
 //! host's own, so an agent's pane and a test use it alike.
 //!
 //! Out, one JSON object a line, by its `says`:
-//!   starting   kind
 //!   machine    id, kind
 //!   frame      shm, width, height, columns, rows   (RGBA; the reader unlinks it)
-//!   deleting
 //!   error      text
 //!
 //! In, one line each:

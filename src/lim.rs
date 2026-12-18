@@ -1,9 +1,10 @@
 //! Machines, through the `lim` command: it holds the sign-in, and it is what
-//! the agent drives the same machine with.
+//! the agent drives the same machine with. limview only asks where a machine
+//! streams: starting and deleting machines are Limrun's, never this.
 
 use std::process::{Command, Stdio};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -14,16 +15,6 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "windows" => Self::Windows,
-            "macos" | "mac" => Self::Macos,
-            "iphone" | "ios" => Self::Iphone,
-            "android" => Self::Android,
-            _ => return None,
-        })
-    }
-
     /// An id starts with its kind: `windows_euca_01ma…`.
     pub fn of_id(id: &str) -> Option<Self> {
         let (kind, rest) = id.split_once('_')?;
@@ -54,9 +45,6 @@ impl Kind {
     }
 }
 
-/// The display name that marks a machine as one limview started.
-const NAME: &str = "limview";
-
 pub struct Machine {
     pub id: String,
     pub kind: Kind,
@@ -85,42 +73,17 @@ impl Machine {
     }
 }
 
-pub fn create(kind: Kind) -> Result<Machine, String> {
-    eprintln!("Starting {}…", kind.name());
-    let mut args = vec![
-        kind.lim(),
-        "create",
-        "--json",
-        "--quiet",
-        "--no-open",
-        "--display-name",
-        NAME,
-        // Minutes are paid for: should limview die without deleting it.
-        "--inactivity-timeout",
-        "5m",
-        "--hard-timeout",
-        "1h",
-    ];
-    if kind == Kind::Android {
-        args.push("--no-connect");
-    }
-    let record = lim(&args)?;
-    Machine::from_record(kind, &record).inspect_err(|_| {
-        let id = record
-            .pointer("/metadata/id")
-            .or(record.pointer("/instance/metadata/id"));
-        if let Some(id) = id.and_then(Value::as_str) {
-            let _ = delete(kind, id);
-        }
-    })
-}
-
+/// A machine by its id. Never one made in its place, should it be gone.
 pub fn get(kind: Kind, id: &str) -> Result<Machine, String> {
-    Machine::from_record(kind, &lim(&[kind.lim(), "get", id, "--json"])?)
-}
-
-pub fn delete(kind: Kind, id: &str) -> Result<(), String> {
-    run(&[kind.lim(), "delete", id, "--quiet"]).map(drop)
+    let record = lim(&[
+        kind.lim(),
+        "get",
+        id,
+        "--json",
+        "--no-create",
+        "--no-daemon",
+    ])?;
+    Machine::from_record(kind, &record)
 }
 
 /// The machine `lim` remembers for this folder's workspace (its git
@@ -181,35 +144,6 @@ fn remembered(kind: Kind, record: &Value) -> Option<(String, Machine)> {
     Some((made.unwrap_or("").to_owned(), machine))
 }
 
-/// The running machines limview started, asking for all the kinds at once.
-pub fn started() -> Result<Vec<Value>, String> {
-    let kinds = [Kind::Windows, Kind::Macos, Kind::Iphone, Kind::Android];
-    let lists = std::thread::scope(|scope| {
-        kinds
-            .map(|kind| scope.spawn(move || lim(&[kind.lim(), "list", "--json"])))
-            .map(|thread| {
-                thread
-                    .join()
-                    .unwrap_or_else(|_| Err("lim broke off".into()))
-            })
-    });
-    let mut found = vec![];
-    for (kind, list) in kinds.into_iter().zip(lists) {
-        found.extend(ours(kind, &list?));
-    }
-    Ok(found)
-}
-
-fn ours(kind: Kind, list: &Value) -> Vec<Value> {
-    let items = list.get("items").unwrap_or(list).as_array();
-    items
-        .into_iter()
-        .flatten()
-        .filter(|m| m.pointer("/metadata/displayName").and_then(Value::as_str) == Some(NAME))
-        .map(|m| json!({ "id": m.pointer("/metadata/id"), "kind": kind.name() }))
-        .collect()
-}
-
 fn lim(args: &[&str]) -> Result<Value, String> {
     serde_json::from_str(&run(args)?).map_err(|e| format!("could not read what lim said: {e}"))
 }
@@ -240,6 +174,7 @@ fn run(args: &[&str]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn an_id_names_its_kind() {
@@ -280,16 +215,5 @@ mod tests {
         // Remembered, and stopped since.
         let stopped = json!({ "metadata": { "id": "ios_3" }, "status": { "state": "terminated" } });
         assert!(remembered(Kind::Iphone, &stopped).is_none());
-    }
-
-    #[test]
-    fn only_machines_by_our_name_are_ours() {
-        let list = json!([
-            { "metadata": { "id": "ios_1", "displayName": "limview" } },
-            { "metadata": { "id": "ios_2", "displayName": "theirs" } },
-            { "metadata": { "id": "ios_3" } },
-        ]);
-        let found = ours(Kind::Iphone, &list);
-        assert_eq!(found, [json!({ "id": "ios_1", "kind": "iphone" })]);
     }
 }

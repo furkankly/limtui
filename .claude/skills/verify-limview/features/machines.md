@@ -1,34 +1,31 @@
 # Machines
 
-A machine costs money from its first second. It is started only when it can be
-shown, and deleted however its view ends.
+limview only looks. It finds a machine with `lim … get --no-create`, never
+starts one and never deletes one: machines are Limrun's, started and deleted
+by the agent or the person with `lim` or Limrun's MCP server.
 
 ## Sub-features
 
-- `refuses-plain-terminal`, `refuses-no-terminal` nothing is started where the
-  picture could not be shown.
-- `limits-and-unreachable` it is created with its own time limits, and deleted
-  when it cannot be reached.
-- `deletes-on-quit`, `deletes-on-closed-pane`, `deletes-on-terminate` also
-  while it is still connecting.
-- `keeps-with-keep`, `keeps-what-it-opened` the two cases that leave it.
-- `lists-ours` `limview ls` names them as JSON.
+- `refuses-plain-terminal`, `refuses-no-terminal` nothing is asked of `lim`
+  where the picture could not be shown.
+- `starts-no-machine` the old `limview iphone`, `ls`, `stop` and `--keep` are
+  refused, asking `lim` nothing.
+- `unreachable` a machine that cannot be reached ends the view with status 1,
+  after one `get` with `--no-create`.
+- `leaves-it-on-quit`, `leaves-it-on-closed-pane`, `leaves-it-on-terminate`
+  however the view ends, `lim` was only asked `get`.
 - `token-not-in-arguments` other programs cannot read the token.
 
 ## How to get to it (user POV)
 
-- Run `limview iphone`, `limview iphone --keep`, `limview open <id>`
-  or `limview ls`; close the view with Ctrl+Q, or close its pane.
+- Start a machine with `lim ios create` (or android, windows, macos), then run
+  `limview` in the same folder, or `limview open <id>`; close the view with
+  Ctrl+Q, or close its pane. Delete the machine with `lim ios delete`.
 
 ## Driving it with verify
 
-Preconditions: none. `lim` is the stand-in, so nothing is billed.
+Preconditions: none. `lim` is the stand-in, so nothing is billed. It answers
+`get` and refuses everything else.
 
 - Run `$V run machines`. Proof: `stand-in/asked` holds every `lim` command of
   the last check.
-
-## Gotchas
-
-- `kill -9` deletes nothing. The machine's limits then end it: 5 minutes idle,
-  an hour at most. Not tested.
-- `limview stop` has no check.
