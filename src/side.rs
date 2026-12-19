@@ -6,6 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -32,7 +33,22 @@ struct Kept {
     /// What the last stream said when it ended, when it ended badly.
     logs_ended: Option<String>,
     perf_ended: Option<String>,
+    /// When each stream ended: it starts again a while after.
+    logs_ended_at: Option<Instant>,
+    perf_ended_at: Option<Instant>,
     running: Vec<Child>,
+}
+
+/// How long an ended stream waits to start again.
+const AGAIN: Duration = Duration::from_secs(10);
+
+/// Whether a stream starts now: not while it runs, nor just after it ended.
+fn starts(running: &mut bool, ended_at: Option<Instant>) -> bool {
+    if *running || ended_at.is_some_and(|t| t.elapsed() < AGAIN) {
+        return false;
+    }
+    *running = true;
+    true
 }
 
 pub struct Side {
@@ -48,6 +64,18 @@ fn streams(kind: Kind) -> (Option<&'static str>, bool) {
         Kind::Android => (Some("logcat"), true),
         Kind::Macos => (None, true),
         Kind::Windows => (None, false),
+    }
+}
+
+/// An iPhone's clipboard, through `lim ios clipboard`.
+impl crate::clipboard::Pasteboard for Side {
+    fn get(&self) -> Result<String, String> {
+        let text = self.run(&["clipboard", "get"])?;
+        Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned())
+    }
+
+    fn set(&self, text: &str) -> Result<(), String> {
+        self.run(&["clipboard", "set", "--", text]).map(drop)
     }
 }
 
@@ -77,8 +105,13 @@ impl Side {
         let Some(command) = streams(self.kind).0 else {
             return;
         };
-        if std::mem::replace(&mut self.kept().logging, true) {
-            return;
+        {
+            let mut kept = self.kept();
+            let ended_at = kept.logs_ended_at;
+            if !starts(&mut kept.logging, ended_at) {
+                return;
+            }
+            kept.logs_ended = None;
         }
         let args = [self.kind.lim(), command, "--id", self.id.as_str()];
         self.stream(
@@ -89,14 +122,25 @@ impl Side {
                 }
                 kept.logs.push_back(short(&plain(line)));
             },
-            |kept, said| kept.logs_ended = Some(said),
+            |kept, said| {
+                kept.logs_ended = Some(said);
+                (kept.logging, kept.logs_ended_at) = (false, Some(Instant::now()));
+            },
         );
     }
 
     /// Starts the apps' numbers, a sample of each a second, once.
     pub fn perf(&self) {
-        if !self.has_perf() || std::mem::replace(&mut self.kept().measuring, true) {
+        if !self.has_perf() {
             return;
+        }
+        {
+            let mut kept = self.kept();
+            let ended_at = kept.perf_ended_at;
+            if !starts(&mut kept.measuring, ended_at) {
+                return;
+            }
+            kept.perf_ended = None;
         }
         let args = [
             self.kind.lim(),
@@ -113,7 +157,10 @@ impl Side {
                     kept.apps.insert(app.name.clone(), app);
                 }
             },
-            |kept, said| kept.perf_ended = Some(said),
+            |kept, said| {
+                kept.perf_ended = Some(said);
+                (kept.measuring, kept.perf_ended_at) = (false, Some(Instant::now()));
+            },
         );
     }
 
@@ -137,21 +184,26 @@ impl Side {
         let (out, err) = (child.stdout.take(), child.stderr.take());
         self.kept().running.push(child);
         let kept = self.kept.clone();
+        // Its errors read as they come: a pipe left full would stop it.
+        let errors = std::thread::spawn(move || {
+            err.map(|err| {
+                BufReader::new(err)
+                    .lines()
+                    .map_while(Result::ok)
+                    .map(|l| plain(&l))
+                    .filter(|l| !l.trim().is_empty())
+                    .last()
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+        });
         std::thread::spawn(move || {
             if let Some(out) = out {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
                     each(&mut kept.lock().unwrap_or_else(|e| e.into_inner()), &line);
                 }
             }
-            let mut said = String::new();
-            if let Some(err) = err {
-                let lines = BufReader::new(err).lines().map_while(Result::ok);
-                said = lines
-                    .map(|l| plain(&l))
-                    .filter(|l| !l.trim().is_empty())
-                    .last()
-                    .unwrap_or_default();
-            }
+            let said = errors.join().unwrap_or_default();
             let said = if said.is_empty() {
                 "it ended".to_owned()
             } else {
@@ -227,7 +279,7 @@ impl Side {
     /// Opens a web address on a desktop, which has no command of its own for it.
     pub fn open_on_desktop(&self, url: &str) -> Result<(), String> {
         let command = match self.kind {
-            Kind::Windows => format!("Start-Process '{}'", url.replace('\'', "''")),
+            Kind::Windows => format!("Start-Process {}", powershell_quoted(url)),
             Kind::Macos => format!("open '{}'", url.replace('\'', "'\\''")),
             Kind::Iphone | Kind::Android => return Err("a phone opens it itself".into()),
         };
@@ -327,6 +379,20 @@ fn short(line: &str) -> String {
     }
 }
 
+/// Text as one PowerShell word, in single quotes. PowerShell ends such a
+/// string at a typographic single quote too, so each is doubled as `'` is.
+fn powershell_quoted(text: &str) -> String {
+    let mut quoted = String::from("'");
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}') {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
+}
+
 /// A line without its colours.
 pub fn plain(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
@@ -373,6 +439,32 @@ mod tests {
         let app = sample(&json!({"package": "com.android.chrome", "cpu": 3.0, "rssKb": 204_800}));
         assert_eq!(app.unwrap().memory, Some(200.0));
         assert_eq!(sample(&json!({"note": "warming up"})), None);
+    }
+
+    #[test]
+    fn a_web_address_stays_one_word_in_powershell() {
+        assert_eq!(
+            powershell_quoted("https://a.b/?q=it's"),
+            "'https://a.b/?q=it''s'"
+        );
+        // A typographic quote would end the string: doubled, it is a quote.
+        assert_eq!(
+            powershell_quoted("https://a.b/\u{2019};calc"),
+            "'https://a.b/\u{2019}\u{2019};calc'"
+        );
+    }
+
+    #[test]
+    fn an_ended_stream_waits_before_it_starts_again() {
+        let mut running = false;
+        assert!(starts(&mut running, None));
+        assert!(!starts(&mut running, None), "not twice");
+        running = false;
+        assert!(
+            !starts(&mut running, Some(Instant::now())),
+            "not just after it ended"
+        );
+        assert!(starts(&mut running, Some(Instant::now() - AGAIN)));
     }
 
     #[test]

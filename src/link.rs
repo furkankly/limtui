@@ -97,7 +97,12 @@ async fn connected(
     let factory = PeerConnectionFactory::with_zero_playout_delay();
     let (tx, mut events) = unbounded_channel();
     let mut viewer: Option<Viewer> = None;
-    let (mut answered, mut signalling, mut speakers) = (false, true, false);
+    let (mut answered, mut signalling) = (false, true);
+    // Unplugged however this ends.
+    let mut speakers = Speakers(&factory, false);
+    // A still screen sends nothing new until it is asked: asked till this
+    // connection shows a picture.
+    let shown_before = screen.stats.shown.load(Relaxed);
     let mut early: Vec<IceCandidate> = vec![];
     let mut nudge = tokio::time::interval(Duration::from_millis(250));
     let mut alive = tokio::time::interval(Duration::from_secs(10));
@@ -199,16 +204,15 @@ async fn connected(
                 // The machine's sound plays through this computer's speakers
                 // from the first time it is asked for; it is muted, not
                 // unplugged, after.
-                if ask["type"] == "speakerAudio" && ask["enabled"] == true && !speakers {
+                if ask["type"] == "speakerAudio" && ask["enabled"] == true && !speakers.1 {
                     factory.set_adm_recording_enabled(false);
                     factory.set_adm_playout_enabled(true);
-                    speakers = factory.acquire_platform_adm();
-                    log(format!("speakers {}", if speakers { "on" } else { "unavailable" }));
+                    speakers.1 = factory.acquire_platform_adm();
+                    log(format!("speakers {}", if speakers.1 { "on" } else { "unavailable" }));
                 }
                 send(ask).await?;
             }
-            // A still screen sends nothing new until it is asked.
-            _ = nudge.tick(), if *open && screen.stats.shown.load(Relaxed) == 0 => {
+            _ = nudge.tick(), if *open && screen.stats.shown.load(Relaxed) == shown_before => {
                 send(json!({ "type": "requestFrame" })).await?;
             }
             _ = alive.tick() => { let _ = send(json!({ "type": "keepAlive" })).await; }
@@ -218,10 +222,18 @@ async fn connected(
     if let Some(v) = viewer {
         v.pc.close();
     }
-    if speakers {
-        factory.release_platform_adm();
-    }
     Ok(())
+}
+
+/// This computer's speakers, while the machine's sound plays through them.
+struct Speakers<'a>(&'a PeerConnectionFactory, bool);
+
+impl Drop for Speakers<'_> {
+    fn drop(&mut self) {
+        if self.1 {
+            self.0.release_platform_adm();
+        }
+    }
 }
 
 fn configuration(said: &Value) -> RtcConfiguration {

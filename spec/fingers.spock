@@ -1,0 +1,210 @@
+// Fingers on a phone, as limview puts them down and lifts them.
+//
+// The terminal tells limview when a mouse button goes down or up and when
+// the mouse moves. limview turns that into touches: the primary button is a
+// finger, and with Alt held it is two, a pinch. A terminal does not always
+// tell: a button let go in another window, or after the window lost the
+// front, comes up unseen. The phone takes a finger down only when it is up,
+// and moves or lifts only one that is down.
+//
+// Checked against limview's runs by `src/player.rs`'s tests, from the
+// `spock::fingers` tracing events `pointed` emits.
+
+type Button = | Primary | Secondary | Middle
+type Finger = | One | Two
+type Touch = | Down(Finger) | Move(Finger) | Up(Finger)
+
+// Whether limview lifts what it holds down when a button it thinks is
+// already down goes down again, and when the window loses the front.
+const RECOVERS: Bool;
+
+struct State {
+    // What the person holds: limview does not see it.
+    holding: Set<Button>,
+    // What limview was told is down.
+    held: Set<Button>,
+    pinch: Bool,
+    // The phone's fingers down.
+    down: Set<Finger>,
+    // What limview sent for the last thing the terminal told it.
+    said: Seq<Touch>,
+    // The phone got a touch it cannot take.
+    broken: Bool,
+}
+
+// The fingers down after the touches.
+fn after(down: Set<Finger>, said: Seq<Touch>) -> Set<Finger> {
+    if said.len() == 0 {
+        down
+    } else {
+        match said.head() {
+            Down(f) => after(down | {f}, said.tail()),
+            Move(f) => after(down, said.tail()),
+            Up(f) => after(down - {f}, said.tail()),
+        }
+    }
+}
+
+// Whether a phone with these fingers down takes the touches.
+fn takes(down: Set<Finger>, said: Seq<Touch>) -> Bool {
+    if said.len() == 0 {
+        true
+    } else {
+        match said.head() {
+            Down(f) => !(f in down) && takes(down | {f}, said.tail()),
+            Move(f) => f in down && takes(down, said.tail()),
+            Up(f) => f in down && takes(down - {f}, said.tail()),
+        }
+    }
+}
+
+impl State {
+    action init() -> State {
+        State {
+            holding: {},
+            held: {},
+            pinch: false,
+            down: {},
+            said: [],
+            broken: false,
+        }
+    }
+
+    // limview sends touches, and now holds `held`.
+    fn sent(self, held: Set<Button>, pinch: Bool, touches: Seq<Touch>) -> State {
+        Self {
+            ..self,
+            held,
+            pinch,
+            said: self.said ++ touches,
+            down: after(self.down, touches),
+            broken: self.broken || !takes(self.down, touches),
+        }
+    }
+
+    // limview hears a button come up.
+    fn lifted(self, b: Button) -> State {
+        let none: Seq<Touch> = [];
+        if self.pinch {
+            if b == Primary {
+                self.sent(self.held - {Primary}, false, [Up(Two), Up(One)])
+            } else {
+                self.sent(self.held, true, none)
+            }
+        } else if b in self.held {
+            self.sent(self.held - {b}, false, if b == Primary { [Up(One)] } else { none })
+        } else {
+            self.sent(self.held, false, none)
+        }
+    }
+
+    // limview hears a button go down; with Alt the primary one pinches.
+    fn pressed(self, b: Button, alt: Bool) -> State {
+        let none: Seq<Touch> = [];
+        if self.pinch {
+            // Other buttons do nothing to a finger.
+            self.sent(self.held, true, none)
+        } else if alt && b == Primary {
+            self.sent(self.held | {b}, true, [Down(One), Down(Two)])
+        } else {
+            self.sent(self.held | {b}, false, if b == Primary { [Down(One)] } else { none })
+        }
+    }
+
+    action press(self, b: Button, alt: Bool) -> State {
+        require !(b in self.holding);
+        let s = Self { ..self, holding: self.holding | {b}, said: [] };
+        // Down already, for limview: it came up unseen, so up it goes first.
+        let lost = RECOVERS && b in s.held;
+        let r = if lost { s.lifted(b) } else { s };
+        r.pressed(b, alt)
+    }
+
+    action release(self, b: Button) -> State {
+        require b in self.holding;
+        let s = Self { ..self, holding: self.holding - {b}, said: [] };
+        s.lifted(b)
+    }
+
+    // The mouse moves, with or without a button.
+    action drag(self) -> State {
+        let s = Self { ..self, said: [] };
+        if s.pinch {
+            s.sent(s.held, true, [Move(One), Move(Two)])
+        } else if Primary in s.held {
+            s.sent(s.held, false, [Move(One)])
+        } else {
+            s
+        }
+    }
+
+    // The window loses the front: what goes up then is not seen.
+    action leave(self) -> State {
+        let s = Self { ..self, said: [] };
+        if RECOVERS {
+            let r = if Primary in s.held { s.lifted(Primary) } else { s };
+            Self { ..r, held: {} }
+        } else {
+            s
+        }
+    }
+
+    // A button comes up and the terminal does not say.
+    action lose(self, b: Button) -> State {
+        require b in self.holding;
+        Self { ..self, holding: self.holding - {b} }
+    }
+
+    action next(self) -> State {
+        any b: Button {
+            self.press(b, false),
+            self.press(b, true),
+            self.release(b),
+            self.lose(b),
+            self.drag(),
+            self.leave()
+        }
+    }
+
+    // The phone never gets a touch it cannot take.
+    fn phone_takes_it(self) -> Bool {
+        !self.broken
+    }
+
+    // A finger is down only while limview holds the primary button.
+    fn no_finger_without_a_button(self) -> Bool {
+        self.down.len() > 0 ==> Primary in self.held
+    }
+
+    // The phone's fingers are those limview thinks are down.
+    fn down_as_limview_thinks(self) -> Bool {
+        if self.pinch {
+            self.down == {One, Two}
+        } else if Primary in self.held {
+            self.down == {One}
+        } else {
+            self.down.len() == 0
+        }
+    }
+}
+
+model limview {
+    const RECOVERS = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::phone_takes_it,
+        State::no_finger_without_a_button,
+        State::down_as_limview_thinks,
+    ];
+    hidden = [State::lose];
+    deadlock = false;
+}
+
+// As limview was before it recovered: a button let go unseen and pressed
+// again puts a finger down on one already down.
+model unseen_release {
+    ..limview;
+    const RECOVERS = false;
+    expect = invariant(State::phone_takes_it);
+}

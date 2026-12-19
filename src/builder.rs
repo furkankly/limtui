@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -68,6 +69,8 @@ struct Seen {
     /// Lines up from the newest, when scrolled back.
     back: usize,
     following: Option<Child>,
+    /// The view is closing: no log is followed after.
+    closing: bool,
 }
 
 fn lock(seen: &Mutex<Seen>) -> MutexGuard<'_, Seen> {
@@ -116,7 +119,15 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
                 .spawn();
             let Ok(mut child) = child else { return };
             let out = child.stdout.take();
-            lock(&followed).following = Some(child);
+            {
+                let mut s = lock(&followed);
+                if s.closing {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return;
+                }
+                s.following = Some(child);
+            }
             let mut fresh = true;
             if let Some(out) = out {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
@@ -132,7 +143,9 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
                     s.log.push_back(plain(&line));
                 }
             }
-            if let Some(mut child) = lock(&followed).following.take() {
+            // Waited for without the lock: the view draws meanwhile.
+            let child = lock(&followed).following.take();
+            if let Some(mut child) = child {
                 let _ = child.wait();
             }
             std::thread::sleep(ASK);
@@ -141,13 +154,30 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
 
     // The terminal's keys and mouse.
     let (keys, typed) = std::sync::mpsc::channel();
+    // `limview close`, or a closed terminal, closes it as Ctrl+Q does, so
+    // the log followed ends with it.
+    let told = keys.clone();
+    std::thread::spawn(move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+        else {
+            return;
+        };
+        runtime.block_on(crate::player::told_to_stop());
+        let _ = told.send(Input::Quit);
+    });
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
         let (mut bytes, mut chunk) = (vec![], [0; 4096]);
         loop {
             match stdin.read(&mut chunk) {
                 Ok(n) if n > 0 => bytes.extend(&chunk[..n]),
-                _ => return,
+                // Nothing more can be typed: the terminal is gone.
+                _ => {
+                    let _ = keys.send(Input::Quit);
+                    return;
+                }
             }
             for input in input::parse(&mut bytes) {
                 if keys.send(input).is_err() {
@@ -178,8 +208,10 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
             let s = lock(&seen);
             let _ = terminal.draw(|f| close = draw(f, builder, id, &s));
         }
-        let Ok(first) = typed.recv_timeout(Duration::from_millis(250)) else {
-            continue;
+        let first = match typed.recv_timeout(Duration::from_millis(250)) {
+            Ok(first) => first,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return finish(&seen),
         };
         for input in std::iter::once(first).chain(typed.try_iter()) {
             match input {
@@ -231,6 +263,7 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
 
 fn finish(seen: &Mutex<Seen>) -> Result<(), String> {
     let mut s = seen.lock().unwrap_or_else(|e| e.into_inner());
+    s.closing = true;
     if let Some(mut child) = s.following.take() {
         let _ = child.kill();
         let _ = child.wait();
@@ -309,15 +342,18 @@ fn details(record: &Value) -> Vec<(String, String)> {
     }
     let secret = |k: &str| {
         let k = k.to_ascii_lowercase();
-        k.contains("token")
-            || k.contains("url")
-            || k.contains("secret")
-            || k.contains("key")
+        [
+            "token", "url", "uri", "secret", "key", "pass", "auth", "cred", "endpoint",
+        ]
+        .iter()
+        .any(|w| k.contains(w))
             || k.ends_with(".name")
     };
+    // A value that carries a token, whatever its key.
+    let carries = |v: &str| v.contains("token=") || v.contains("://");
     found
         .into_iter()
-        .filter(|(k, _)| !secret(k))
+        .filter(|(k, v)| !secret(k) && !carries(v))
         .map(|(k, v)| {
             let short = k.rsplit('.').next().unwrap_or(&k);
             // "createdAt" as "Created at".
@@ -488,7 +524,8 @@ mod tests {
         let record = json!({
             "metadata": {"id": "xcode_1", "createdAt": "2026-12-19T01:00:00Z", "name": "users/u/xcode_1"},
             "spec": {"region": "eu-central1", "inactivityTimeout": "5m0s"},
-            "status": {"state": "ready", "token": "secret", "apiUrl": "https://x/?token=y", "xcodeVersion": "26.1"},
+            "status": {"state": "ready", "token": "secret", "apiUrl": "https://x/?token=y", "xcodeVersion": "26.1",
+                "password": "secret", "credentials": {"user": "secret"}, "relay": "wss://r/?token=secret"},
         });
         let shown = details(&record);
         let text = format!("{shown:?}");

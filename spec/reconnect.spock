@@ -1,0 +1,139 @@
+// Connecting again when a view's connection is lost.
+//
+// A view that has shown the machine connects again when the connection
+// drops: it waits, a second and then twice as long each time up to sixteen,
+// asks `lim` where the machine streams now, and connects there. It gives up
+// after TRIES connections in a row that showed nothing, and when the machine
+// is gone. It never makes or stops a machine: it only asks.
+//
+// Checked against limview's runs by `src/player.rs`'s tests, from the
+// `spock::reconnect` tracing events `keep_up` emits.
+
+const TRIES: Nat;
+
+// Whether a `lim` answer that is not "gone", such as no network, ends it, as
+// limview first did.
+const ASKING_ENDS: Bool;
+
+// How a connection ended: after showing the machine, or before.
+type Ended = | Played | Failed
+
+// What `lim` said of the machine.
+type Answer = | Streams | Gone | Unreachable
+
+type Why = | NeverShown | GaveUp | MachineGone | NoAnswer
+
+type Phase = | Linked | Waiting | Asking | Over(Why)
+
+struct State {
+    phase: Phase,
+    // Connections in a row that showed nothing, since one did.
+    tries: 0..=TRIES,
+    // The machine was deleted. limview does not see it but through `lim`.
+    gone: Bool,
+    // The view has shown the machine.
+    shown: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State { phase: Linked, tries: 0, gone: false, shown: false }
+    }
+
+    // The machine is deleted.
+    action delete(self) -> State {
+        require !self.gone;
+        Self { ..self, gone: true }
+    }
+
+    // A try that showed nothing more: wait and ask again, or give up.
+    fn failed(self) -> State {
+        if self.tries + 1 > TRIES {
+            Self { ..self, phase: Over(GaveUp) }
+        } else {
+            Self { ..self, phase: Waiting, tries: self.tries + 1 }
+        }
+    }
+
+    action dropped(self, e: Ended) -> State {
+        require self.phase == Linked;
+        // A deleted machine shows nothing.
+        require e == Played ==> !self.gone;
+        if e == Played {
+            Self { ..self, shown: true, tries: 0 }.failed()
+        } else if !self.shown {
+            // It never showed: nothing to go back to.
+            Self { ..self, phase: Over(NeverShown) }
+        } else {
+            self.failed()
+        }
+    }
+
+    action waited(self) -> State {
+        require self.phase == Waiting;
+        Self { ..self, phase: Asking }
+    }
+
+    action answered(self, a: Answer) -> State {
+        require self.phase == Asking;
+        require a == Streams ==> !self.gone;
+        require a == Gone ==> self.gone;
+        match a {
+            Streams => Self { ..self, phase: Linked },
+            Gone => Self { ..self, phase: Over(MachineGone) },
+            Unreachable => if ASKING_ENDS { Self { ..self, phase: Over(NoAnswer) } } else { self.failed() },
+        }
+    }
+
+    fn over(self) -> Bool {
+        match self.phase {
+            Over(w) => true,
+            _ => false,
+        }
+    }
+
+    action next(self) -> State {
+        any {
+            self.delete(),
+            self.dropped(Played),
+            self.dropped(Failed),
+            self.waited(),
+            self.answered(Streams),
+            self.answered(Gone),
+            self.answered(Unreachable)
+        }
+    }
+
+    // A view ends only for a reason a person would take: the machine never
+    // showed, it is gone, or it showed nothing for TRIES tries in a row. A
+    // `lim` that cannot be reached for a moment is not one.
+    fn ends_for_a_reason(self) -> Bool {
+        self.phase != Over(NoAnswer)
+    }
+
+    // A deleted machine's view ends.
+    fn a_deleted_machine_ends() -> Temporal {
+        leads_to(fn(s: State) { s.gone }, fn(s: State) { s.over() })
+    }
+}
+
+model limview {
+    const TRIES = 6;
+    const ASKING_ENDS = false;
+    init = State::init;
+    next = State::next;
+    invariants = [State::ends_for_a_reason];
+    properties = [State::a_deleted_machine_ends];
+    fairness = [weakly_fair(fn(s: State) { s.next() })];
+    hidden = [State::delete];
+    deadlock = false;
+}
+
+// As limview first was: a moment without network, as it asks `lim`, ends
+// the view.
+model one_blip_ends_it {
+    ..limview;
+    const ASKING_ENDS = true;
+    properties = [];
+    expect = invariant(State::ends_for_a_reason);
+}

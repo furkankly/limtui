@@ -17,6 +17,10 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+
+[dev-dependencies]
+spock_trace = { version = "0.18", features = ["tracing"] }
 
 [profile.release]
 strip = true

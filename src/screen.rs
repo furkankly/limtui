@@ -503,7 +503,13 @@ impl Screen {
     /// The cell under the mouse.
     pub fn cell(&self, x: i32, y: i32) -> (i32, i32) {
         let state = self.state();
-        let (cw, ch) = state.window.cell();
+        // Before the first picture, the terminal's own: the console's
+        // buttons work while it connects.
+        let (cw, ch) = if state.window.columns == 0 {
+            cell_pixels()
+        } else {
+            state.window.cell()
+        };
         if state.mouse_in_pixels {
             (x / cw as i32, y / ch as i32)
         } else {

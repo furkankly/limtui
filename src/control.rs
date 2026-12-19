@@ -121,7 +121,10 @@ pub const CONTROL: u16 = 0x3b;
 
 /// The key that types `c` on a US keyboard, and whether Shift is held.
 pub fn us_key(c: char) -> Option<(u16, bool)> {
-    const KEYS: [(char, char, u16); 48] = [
+    const KEYS: [(char, char, u16); 50] = [
+        // A pasted line's end, and a tab.
+        ('\n', '\n', 0x24),
+        ('\t', '\t', 0x30),
         ('a', 'A', 0x00),
         ('s', 'S', 0x01),
         ('d', 'D', 0x02),
@@ -194,6 +197,12 @@ mod tests {
         assert_eq!(scroll(P, 1.0).len(), 21);
         assert_eq!(key(3)[0].len(), 14);
         assert_eq!(typed("ş@"), [1, 0, 0, 0, 3, 0xc5, 0x9f, b'@']);
+    }
+
+    #[test]
+    fn a_pasted_line_ends_with_enter_on_a_desktop() {
+        assert_eq!(us_key('\n'), Some((0x24, false)));
+        assert_eq!(us_key('\t'), Some((0x30, false)));
     }
 
     #[test]

@@ -1,0 +1,21 @@
+# Specs
+
+[spock](https://github.com/leostera/spock) specs of limview's stateful
+parts. Each has the model limview follows, and a model of how limview was
+before, which spock shows breaking:
+
+| Spec | What holds | Before |
+|---|---|---|
+| `fingers.spock` | A phone never gets a finger put down twice, or one moved or lifted that is up, even when a button comes up unseen in another window or the window loses the front. | `unseen_release` |
+| `clipboard.spock` | Only what was copied on the iPhone, or pasted there, comes to this computer: never what it held before the view opened. | `threads` |
+| `reconnect.spock` | A view ends only when the machine never showed, is gone, or shows nothing for six tries in a row; a deleted machine's view always ends. | `one_blip_ends_it` |
+
+limview tells what it does as `tracing` events, target `spock::<spec>`, and
+`cargo test` checks its runs against the specs with `spock_trace`. Nothing
+is made of the events unless a test listens.
+
+```console
+$ cargo install --locked spock-cli   # 0.18
+$ spock check spec/                  # every model, against its `expect`
+$ cargo test                         # the specs, and limview's runs against them
+```

@@ -4,6 +4,7 @@
 //! agent or the person, and closing the view leaves the machine running.
 
 mod builder;
+mod clipboard;
 mod console;
 mod control;
 mod demo;

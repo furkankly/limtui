@@ -92,6 +92,56 @@ pub fn get(kind: Kind, id: &str) -> Result<Machine, String> {
     Machine::from_record(kind, &record)
 }
 
+/// What `lim` says of a machine asked about again, to connect to it again.
+pub enum Again {
+    /// It runs, and streams there.
+    Streams { url: String, token: String },
+    /// It was deleted, or stopped.
+    Gone(String),
+    /// No answer that says: no network, say. Worth asking again.
+    Unreachable(String),
+}
+
+/// Asks of a machine again. Never one made in its place.
+pub fn again(kind: Kind, id: &str) -> Again {
+    match lim(&[
+        kind.lim(),
+        "get",
+        id,
+        "--json",
+        "--no-create",
+        "--no-daemon",
+    ]) {
+        Ok(record) => match Machine::from_record(kind, &record) {
+            Ok(machine) => Again::Streams {
+                url: machine.url,
+                token: machine.token,
+            },
+            Err(why) if ended(&record) => Again::Gone(why),
+            Err(why) => Again::Unreachable(why),
+        },
+        Err(why) if gone(&why) => Again::Gone(why),
+        Err(why) => Again::Unreachable(why),
+    }
+}
+
+/// A record of a machine that ended.
+fn ended(record: &Value) -> bool {
+    let record = record.get("instance").unwrap_or(record);
+    matches!(
+        record.pointer("/status/state").and_then(Value::as_str),
+        Some("terminated" | "terminating" | "stopped")
+    )
+}
+
+/// What `lim` says of a machine it does not know.
+fn gone(said: &str) -> bool {
+    let said = said.to_lowercase();
+    ["not found", "404", "no such", "does not exist"]
+        .iter()
+        .any(|s| said.contains(s))
+}
+
 /// The machine `lim` remembers for this folder's workspace (its git
 /// repository, or a folder named with `lim set-workspace-dir`): the last one
 /// created there, of any kind, that still runs. It is what an agent working

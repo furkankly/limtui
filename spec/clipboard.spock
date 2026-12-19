@@ -1,0 +1,191 @@
+// An iPhone's clipboard, kept in step with this computer's.
+//
+// An iPhone says nothing when its clipboard changes, so limview asks it
+// through `lim ios clipboard get` when the terminal's window loses the
+// front, and copies what is new to this computer. A paste puts the text on
+// the iPhone with `lim ios clipboard set`. When the view opens, limview reads
+// what the iPhone holds already, so as never to copy it: that is not new.
+//
+// Each of these is a `lim` call that takes a second or so. limview asks them
+// in order, of one worker, and each is done when the worker is done with it.
+// Done on their own threads, as limview first did, a read can overtake a set
+// before it: the `threads` model shows what that does.
+//
+// Checked against limview's runs by `src/clipboard.rs`'s tests, from the
+// `spock::clipboard` tracing events it emits.
+
+// Texts, named by each model.
+type Text;
+
+// What the iPhone holds when the view opens, and this computer's clipboard.
+const FIRST: Text;
+const MAC: Text;
+
+// Whether limview's `lim` calls are done in the order they were asked.
+const ORDERED: Bool;
+
+type Ask = | Read | Put(Text) | Look
+
+struct State {
+    iphone: Text,
+    mac: Text,
+    // What limview last saw on the iPhone, or put there.
+    known: Option<Text>,
+    // The `lim` calls asked and not yet done, oldest first.
+    asked: Seq<Ask>,
+    // Copied on the iPhone by the person since the view opened.
+    copied_there: Set<Text>,
+    // Put on the iPhone by limview.
+    put: Set<Text>,
+    // What the last look at the iPhone copied to this computer.
+    brought: Option<Text>,
+    // Everything limview has copied to this computer.
+    all_brought: Set<Text>,
+    // A `lim` call failed.
+    missed: Bool,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            iphone: FIRST,
+            mac: MAC,
+            known: None,
+            asked: [Read],
+            copied_there: {},
+            put: {},
+            brought: None,
+            all_brought: {},
+            missed: false,
+        }
+    }
+
+    // The person copies on the iPhone. limview does not see it.
+    action copy_there(self, t: Text) -> State {
+        Self { ..self, iphone: t, copied_there: self.copied_there | {t} }
+    }
+
+    // The person copies on this computer. limview does not see it.
+    action copy_here(self, t: Text) -> State {
+        Self { ..self, mac: t }
+    }
+
+    // The person pastes this computer's clipboard into the view.
+    action paste(self, t: Text) -> State {
+        require t == self.mac;
+        require self.asked.len() < 3;
+        // At first limview took the text as known before it was put there.
+        let known = if ORDERED { self.known } else { Some(t) };
+        Self { ..self, known, asked: self.asked.push(Put(t)) }
+    }
+
+    // The terminal's window loses the front.
+    action leave(self) -> State {
+        require self.asked.len() < 3;
+        Self { ..self, asked: self.asked.push(Look) }
+    }
+
+    // `lim` calls asked of their own threads finish in any order.
+    action overtake(self) -> State {
+        require !ORDERED;
+        require self.asked.len() >= 2;
+        let rest = self.asked.tail().tail();
+        Self { ..self, asked: [self.asked[1], self.asked[0]] ++ rest }
+    }
+
+    // The first read is done: what the iPhone held is known, unless a paste
+    // was known first.
+    action read(self) -> State {
+        require self.asked.len() > 0;
+        require self.asked.head() == Read;
+        let known = match self.known {
+            None => Some(self.iphone),
+            Some(k) => Some(k),
+        };
+        Self { ..self, known, asked: self.asked.tail() }
+    }
+
+    // A paste is on the iPhone.
+    action put_there(self, t: Text) -> State {
+        require self.asked.len() > 0;
+        require self.asked.head() == Put(t);
+        Self {
+            ..self,
+            iphone: t,
+            known: Some(t),
+            put: self.put | {t},
+            asked: self.asked.tail(),
+        }
+    }
+
+    // A look at the iPhone is done: what changed since it was last known
+    // comes to this computer.
+    action look(self) -> State {
+        require self.asked.len() > 0;
+        require self.asked.head() == Look;
+        let t = self.iphone;
+        let fresh = match self.known {
+            None => false,
+            Some(k) => k != t,
+        };
+        let s = Self { ..self, known: Some(t), asked: self.asked.tail() };
+        if fresh {
+            Self { ..s, mac: t, brought: Some(t), all_brought: s.all_brought | {t} }
+        } else {
+            Self { ..s, brought: None }
+        }
+    }
+
+    // A `lim` call fails, as without network: it changes nothing.
+    action fails(self) -> State {
+        require self.asked.len() > 0;
+        Self { ..self, asked: self.asked.tail(), missed: true }
+    }
+
+    action next(self) -> State {
+        any t: Text {
+            self.fails(),
+            self.copy_there(t),
+            self.copy_here(t),
+            self.paste(t),
+            self.leave(),
+            self.overtake(),
+            self.read(),
+            self.put_there(t),
+            self.look()
+        }
+    }
+
+    // limview brings to this computer only what was copied on the iPhone, or
+    // what it put there itself: never what the iPhone held before.
+    fn brings_only_what_is_new(self) -> Bool {
+        all t in self.all_brought { t in self.copied_there || t in self.put }
+    }
+
+    // Once the asked calls are done, limview knows what the iPhone holds,
+    // unless the person copied there since or a call failed.
+    fn knows_the_iphone(self) -> Bool {
+        (self.asked.len() == 0 && self.copied_there.len() == 0 && !self.missed)
+            ==> self.known == Some(self.iphone)
+    }
+}
+
+model ordered {
+    type Text = {first, mine, other};
+    const FIRST = first;
+    const MAC = mine;
+    const ORDERED = true;
+    init = State::init;
+    next = State::next;
+    invariants = [State::brings_only_what_is_new, State::knows_the_iphone];
+    hidden = [State::copy_there, State::copy_here, State::fails];
+    deadlock = false;
+}
+
+// As limview first was: a read that overtakes the paste before it brings
+// what the iPhone held before the view opened, over this computer's own.
+model threads {
+    ..ordered;
+    const ORDERED = false;
+    expect = invariant(State::brings_only_what_is_new);
+}

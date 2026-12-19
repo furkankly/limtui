@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use ratatui::backend::CrosstermBackend;
@@ -25,6 +25,7 @@ use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::clipboard::Clipboard;
 use crate::control;
 use crate::input::{Input, Key};
 use crate::inspect::{self, Tree};
@@ -398,8 +399,8 @@ pub struct Console {
     /// What `lim` does for it. None for the test screen.
     side: Option<Arc<Side>>,
     journal: Arc<Journal>,
-    /// An iPhone's clipboard as last seen.
-    clipboard: Mutex<Option<String>>,
+    /// An iPhone's clipboard, kept in step with this computer's.
+    clipboard: OnceLock<Clipboard>,
 }
 
 /// What ratatui writes, held and written to the terminal in one go when it
@@ -439,23 +440,25 @@ impl Console {
         let side = about.kind.map(|kind| Arc::new(Side::new(kind, &about.id)));
         let console = Arc::new(Self::new(about, size, asks, wire, side, journal.clone()));
         if let Some(side) = console.side.clone() {
-            let told = console.clone();
+            let (told, asked) = (console.clone(), side.clone());
             std::thread::spawn(move || {
-                if let Some(model) = side.model() {
+                if let Some(model) = asked.model() {
                     told.ui().model = Some(model);
                     let _ = told.asks.send(Ask::Redraw);
                 }
-                // What an iPhone's clipboard holds already is not copied.
-                if told.about.kind == Some(Kind::Iphone)
-                    && let Ok(text) = side.run(&["clipboard", "get"])
-                {
-                    let text = text.strip_suffix('\n').unwrap_or(&text).to_owned();
-                    told.clipboard
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get_or_insert(text);
-                }
             });
+            // An iPhone says nothing of its clipboard by itself.
+            if console.about.kind == Some(Kind::Iphone) {
+                let me = Arc::downgrade(&console);
+                let clipboard = Clipboard::start(side, move |text| {
+                    if let Some(me) = me.upgrade()
+                        && screen::copy(text)
+                    {
+                        me.flash("Copied from the device's clipboard");
+                    }
+                });
+                let _ = console.clipboard.set(clipboard);
+            }
         }
         let area = Rect::new(0, 0, size.0, size.1);
         let terminal = Terminal::with_options(
@@ -486,7 +489,7 @@ impl Console {
             wire,
             side,
             journal,
-            clipboard: Mutex::new(None),
+            clipboard: OnceLock::new(),
             ui: Mutex::new(Ui {
                 size,
                 sidebar: None,
@@ -646,13 +649,8 @@ impl Console {
                 None
             }
             _ => {
-                if let (Some(Kind::Iphone), Some(side)) = (self.about.kind, self.side.clone()) {
-                    *self.clipboard.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(text.to_owned());
-                    let text = text.to_owned();
-                    std::thread::spawn(move || {
-                        side.run(&["clipboard", "set", "--", text.as_str()])
-                    });
+                if let Some(clipboard) = self.clipboard.get() {
+                    clipboard.paste(text);
                 }
                 Some(text.to_owned())
             }
@@ -663,25 +661,9 @@ impl Console {
     /// since is copied here too, to be pasted elsewhere. An iPhone says
     /// nothing of its clipboard by itself.
     pub fn left(self: &Arc<Self>) {
-        let (Some(Kind::Iphone), Some(side)) = (self.about.kind, self.side.clone()) else {
-            return;
-        };
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let Ok(text) = side.run(&["clipboard", "get"]) else {
-                return;
-            };
-            let text = text.strip_suffix('\n').unwrap_or(&text).to_owned();
-            let mut known = me.clipboard.lock().unwrap_or_else(|e| e.into_inner());
-            // Only what changed since it was last seen: never what was there
-            // before the view opened.
-            let fresh = known.as_ref().is_some_and(|k| *k != text) && !text.is_empty();
-            *known = Some(text.clone());
-            drop(known);
-            if fresh && screen::copy(&text) {
-                me.flash("Copied from the device's clipboard");
-            }
-        });
+        if let Some(clipboard) = self.clipboard.get() {
+            clipboard.left();
+        }
     }
 
     /// What the prompt was given: a file to install, or a web address.
@@ -884,7 +866,9 @@ impl Console {
                 ui.sizing = false;
             } else {
                 let right = i32::from(ui.size.0);
-                let wide = (right - column).clamp(i32::from(NARROWEST), right / 2);
+                // A terminal made narrow mid-drag leaves no room to widen.
+                let narrowest = i32::from(NARROWEST);
+                let wide = (right - column).clamp(narrowest, (right / 2).max(narrowest));
                 ui.inspector_width = wide as u16;
             }
             drop(ui);
@@ -1049,9 +1033,15 @@ impl Console {
                 let shown = stats.shown.load(Relaxed);
                 match ui.shown_when_lost {
                     None => ui.shown_when_lost = Some(shown),
-                    Some(then) if shown > then + 2 => {
+                    // A picture of the new connection's: a still screen
+                    // sends one, when asked.
+                    Some(then) if shown > then => {
                         (ui.link, ui.shown_when_lost, redraw) = (Link::Running, None, true);
                         journal.note("connected again");
+                        // A new connection starts muted.
+                        if ui.sound {
+                            self.ask(json!({ "type": "speakerAudio", "enabled": true }));
+                        }
                     }
                     Some(_) => {}
                 }
@@ -2159,6 +2149,13 @@ mod tests {
         assert_eq!(width, 50);
         let area = Rect::new(0, 0, 200, 60);
         assert_eq!(arrange(area, None, None, width, None).inspector.width, 50);
+        // The terminal made narrow mid-drag: the inspector keeps its least.
+        // Its own statement: the guard is let go before `mouse` locks.
+        let edge = i32::from(console.ui().parts.inspector.x);
+        console.mouse(0, (edge, row), false, false, None);
+        console.ui().size = (50, 60);
+        console.mouse(32, (10, row), false, false, None);
+        assert_eq!(console.ui().inspector_width, NARROWEST);
     }
 
     #[test]
