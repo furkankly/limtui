@@ -115,8 +115,8 @@ Preconditions: none.
     newest 1000 lines, not the whole buffer of 250,000. A crash counts only
     from the device's time when the log began. An app's output needs
     `startAppLogCapture`, one app at a time ("already active for <app>"),
-    then `/session/applogs/events`; start and stop each hold a lock
-    throughout, or a switch stops the new app's capture.
+    then `/session/applogs/events`. The view knows which watch started
+    the capture it has: an older reader ending never stops a newer one's.
   - Mac and Windows: a web address opens with `POST /exec` (`{"command":
     "run", "commandLine": …}`), then `/exec/<id>/events` to its exit code.
   - iPhone and Mac app output: `/app-logs/stream?bundleId=`. Perf:
@@ -133,5 +133,8 @@ Preconditions: none.
   rotate messages: limview types pastes, and turns it by its own setting.
 - An iPhone's syslog starts when it is asked for; Android's log gives old
   lines first, so its crashes count from the device's time.
-- The build view holds its state in its loop alone: threads ask Limrun or
-  the machine and send what they got, so no lock is shared.
+- No lock anywhere: each view holds its state in one loop. The device
+  view's loop owns the console, what is held down and the streams' lines;
+  the picture's thread owns the terminal and writes everything to it, in
+  order. Threads ask Limrun or the machine and send what they got. The
+  build view works the same way.

@@ -519,7 +519,10 @@ mod tests {
             assert_ne!(device[..4], [10, 120, 200, 255], "{kind:?}");
             let corner = ((look.screen.y * look.device.0 + look.screen.x) * 4) as usize;
             if kind.is_some_and(|k| matches!(k, Kind::Iphone | Kind::Android)) {
-                assert!(device[corner..corner + 3] != [235; 3], "{kind:?} shows a square corner");
+                assert!(
+                    device[corner..corner + 3] != [235; 3],
+                    "{kind:?} shows a square corner"
+                );
             }
             // LIMVIEW_FRAME_PREVIEW=<folder> writes each as a PNG to look at.
             if let Some(folder) = std::env::var_os("LIMVIEW_FRAME_PREVIEW") {

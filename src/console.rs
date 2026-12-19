@@ -10,9 +10,7 @@
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ratatui::backend::CrosstermBackend;
@@ -25,7 +23,7 @@ use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::api::{Api, Request, Tunnel};
+use crate::api::{self, Api, Request, Tunnel};
 use crate::clipboard::Clipboard;
 use crate::control;
 use crate::input::{Input, Key};
@@ -33,8 +31,8 @@ use crate::inspect::{self, Tree};
 use crate::journal::{self, Event, Journal};
 use crate::lim::Kind;
 use crate::notice;
-use crate::screen::{self, Mark, Screen, Stage};
-use crate::side::Side;
+use crate::screen::{self, Counts, Mark, Screen, Stage};
+use crate::side::{self, Device, Side};
 use crate::split;
 
 // The console's look: a warm light page, white panels, Limrun's orange.
@@ -419,32 +417,61 @@ struct Seen {
     device: (u32, u32),
 }
 
-enum Ask {
-    Redraw,
-    Screenshot,
-    /// The inspector's boxes changed.
-    Marks,
+/// What the console's threads tell it, through the view.
+pub enum Said {
+    Side(side::Said),
+    Api(api::Said),
+    Event(Event),
+    /// What a job on a thread of its own came to: said in the footer.
+    Done(String),
+    Model(String),
+    /// A recording started, by its id, or why not.
+    Started(Result<String, String>),
+    /// A recording stopped: what to say, and where it was saved.
+    Saved(String, Option<PathBuf>),
+    /// An Android turned on its side or upright, or why not.
+    Turned(bool, Result<(), String>),
+    /// Copied on an iPhone, to copy here too.
+    Copied(String),
 }
 
+/// The console, owned by the view: what it shows, and what it reads.
 pub struct Console {
     about: About,
-    ui: Mutex<Ui>,
-    asks: Sender<Ask>,
-    /// Set once the view closes: nothing is drawn after.
-    stopped: Mutex<bool>,
+    ui: Ui,
     wire: Option<Wire>,
-    /// What `lim` does for it. None for the test screen.
-    side: Option<Arc<Side>>,
+    /// What the console reads of the machine. None for the test screen.
+    side: Option<Side>,
     /// What only the machine's API tells. None where Limrun shows none of it.
-    api: Option<Arc<Api>>,
-    journal: Arc<Journal>,
+    api: Option<Api>,
+    journal: Journal,
+    events: journal::Events,
     /// An iPhone's clipboard, kept in step with this computer's.
-    clipboard: OnceLock<Clipboard>,
+    clipboard: Option<Clipboard>,
+    screen: Screen,
+    tell: crate::Tell<Said>,
+    /// None once the view closes: nothing is drawn after.
+    terminal: Option<Drawn>,
+    /// What the picture's thread last said it did, and a cell's pixels.
+    counts: Counts,
+    cell: (u32, u32),
+    /// The counts at the last second, and when that was.
+    last: [u64; 2],
+    then: Instant,
+    /// Where the picture was last staged.
+    placed: Option<Rect>,
+    /// When a tab that streams was last drawn.
+    streamed: Instant,
+    /// Drawn at the next turn; and the picture after, as a full clear takes
+    /// it away too.
+    redraw: bool,
+    again: bool,
 }
 
 /// What ratatui writes, held and written to the terminal in one go when it
-/// flushes, so no picture lands in the middle of it.
-pub(crate) struct Held(pub(crate) Vec<u8>);
+/// flushes, so no picture lands in the middle of it: through the picture's
+/// thread, where a view has one.
+pub(crate) struct Held(pub(crate) Vec<u8>, pub(crate) Option<Screen>);
 
 impl Write for Held {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -459,7 +486,13 @@ impl Write for Held {
         let mut out = b"\x1b[?2026h".to_vec();
         out.append(&mut self.0);
         out.extend_from_slice(b"\x1b[?2026l");
-        screen::write(&out)
+        match &self.1 {
+            Some(screen) => {
+                screen.write(out);
+                Ok(())
+            }
+            None => screen::write(&out),
+        }
     }
 }
 
@@ -467,83 +500,89 @@ type Drawn = Terminal<CrosstermBackend<Held>>;
 
 /// How long a close waits for a recording starting or being saved: `lim`
 /// downloads it to save it.
-const RECORDING_WAIT: Duration = Duration::from_secs(60);
+pub const RECORDING_WAIT: Duration = Duration::from_secs(60);
+
+/// Stops a recording, by its id, and saves it in the saves folder.
+fn save(device: &Device, machine: &str, id: &str) -> (String, Option<PathBuf>) {
+    let name = format!("limview-{machine}-{}.mp4", journal::stamp());
+    let path = place(&name);
+    let file = path.to_string_lossy();
+    // Its own, by id: never a recording an agent started on the machine.
+    match device.run(&["record", "stop", id, "-o", file.as_ref()]) {
+        Ok(_) => (format!("Recording saved: {}", homely(&path)), Some(path)),
+        Err(e) => (format!("error: could not save the recording: {e}"), None),
+    }
+}
 
 impl Console {
-    /// Draws the console and gives the screen its stage, so the first
-    /// picture is drawn there; then keeps it drawn.
+    /// The console, drawn at its first turn, which gives the screen its
+    /// stage: the first picture is drawn there. `tell` takes what its
+    /// threads find back to the view, for `take`.
     pub fn start(
-        screen: Arc<Screen>,
-        journal: Arc<Journal>,
+        screen: Screen,
+        journal: Journal,
         about: About,
         wire: Option<Wire>,
-    ) -> Arc<Self> {
+        tell: crate::Tell<Said>,
+    ) -> Self {
         let size = screen::size().unwrap_or((80, 24));
-        let (asks, asked) = channel();
-        let side = about.kind.map(|kind| Arc::new(Side::new(kind, &about.id)));
-        let api = about
-            .kind
-            .filter(|kind| Api::serves(*kind))
-            .map(|_| Api::new(&about.id));
-        if let (Some(api), Some(reach)) = (&api, &about.reach) {
-            api.seed(reach.clone());
-        }
-        if let (Some(side), Some(reach)) = (&side, &about.reach) {
-            side.reach_with(reach.clone());
-        }
-        if let (Some(side), Some(api)) = (&side, &api) {
-            side.with_api(api.clone());
-        }
-        let mut console = Self::new(about, size, asks, wire, side, journal.clone());
+        let side = about.kind.map(|kind| {
+            let tell = tell.clone();
+            Side::new(
+                kind,
+                &about.id,
+                about.reach.clone(),
+                Arc::new(move |said| tell(Said::Side(said))),
+            )
+        });
+        let mut api = about.kind.filter(|kind| Api::serves(*kind)).map(|_| {
+            let tell = tell.clone();
+            Api::new(
+                &about.id,
+                about.reach.clone(),
+                Arc::new(move |said| tell(Said::Api(said))),
+            )
+        });
         // What is done on the device shows from the start, as on Limrun's.
-        if let Some(api) = &api {
+        if let Some(api) = &mut api {
             api.events(journal.clone());
         }
+        let mut console = Self::new(about, size, wire, side, journal, screen, tell);
         console.api = api;
-        let console = Arc::new(console);
-        if let Some(side) = console.side.clone() {
-            let (told, asked) = (console.clone(), side.clone());
+        if let Some(device) = console.side.as_ref().map(Side::device) {
+            let tell = console.tell.clone();
+            let asked = device.clone();
             std::thread::spawn(move || {
                 if let Some(model) = asked.model() {
-                    told.ui().model = Some(model);
-                    let _ = told.asks.send(Ask::Redraw);
+                    tell(Said::Model(model));
                 }
             });
             // An iPhone says nothing of its clipboard by itself.
             if console.about.kind == Some(Kind::Iphone) {
-                let me = Arc::downgrade(&console);
-                let clipboard = Clipboard::start(side, move |text| {
-                    if let Some(me) = me.upgrade()
-                        && screen::copy(text)
-                    {
-                        me.flash("Copied from the device's clipboard");
-                    }
-                });
-                let _ = console.clipboard.set(clipboard);
+                let tell = console.tell.clone();
+                let bring = move |text: &str| tell(Said::Copied(text.to_owned()));
+                console.clipboard = Some(Clipboard::start(device, bring));
             }
         }
         let area = Rect::new(0, 0, size.0, size.1);
-        let terminal = Terminal::with_options(
-            CrosstermBackend::new(Held(vec![])),
+        console.terminal = Terminal::with_options(
+            CrosstermBackend::new(Held(vec![], Some(console.screen.clone()))),
             TerminalOptions {
                 viewport: Viewport::Fixed(area),
             },
-        );
-        let Ok(terminal) = terminal else {
-            return console;
-        };
-        let kept = console.clone();
-        std::thread::spawn(move || kept.keep(terminal, asked, &screen, &journal));
+        )
+        .ok();
         console
     }
 
     fn new(
         about: About,
         size: (u16, u16),
-        asks: Sender<Ask>,
         wire: Option<Wire>,
-        side: Option<Arc<Side>>,
-        journal: Arc<Journal>,
+        side: Option<Side>,
+        journal: Journal,
+        screen: Screen,
+        tell: crate::Tell<Said>,
     ) -> Self {
         let area = Rect::new(0, 0, size.0, size.1);
         Self {
@@ -552,8 +591,20 @@ impl Console {
             side,
             api: None,
             journal,
-            clipboard: OnceLock::new(),
-            ui: Mutex::new(Ui {
+            events: journal::Events::default(),
+            clipboard: None,
+            screen,
+            tell,
+            terminal: None,
+            counts: Counts::default(),
+            cell: (1, 1),
+            last: [0; 2],
+            then: Instant::now(),
+            placed: None,
+            streamed: Instant::now(),
+            redraw: true,
+            again: false,
+            ui: Ui {
                 size,
                 inspector: None,
                 fit: None,
@@ -588,84 +639,161 @@ impl Console {
                 scroll: 0,
                 measured: None,
                 connect: false,
-            }),
-            asks,
-            stopped: Mutex::new(false),
+            },
         }
     }
 
-    fn ui(&self) -> MutexGuard<'_, Ui> {
-        self.ui.lock().unwrap_or_else(|e| e.into_inner())
+    /// Whether a recording is starting or being saved: a close waits for it,
+    /// so it is never stopped twice, nor left to start after the view is
+    /// gone.
+    pub fn recorder_busy(&self) -> bool {
+        self.ui.recorder_busy
     }
 
     /// Draws nothing more: the view is closing. A recording it started is
     /// saved first, as Record would: a recording left running could not be
     /// stopped by a later view. What became of it, to say.
-    pub fn stop(&self) -> Option<String> {
-        let saved = self.side.as_ref().and_then(|side| {
-            // One starting or saving is waited for, a while: it is never
-            // stopped twice, nor left to start after the view is gone.
-            let waited = Instant::now();
-            while self.ui().recorder_busy {
-                if waited.elapsed() > RECORDING_WAIT {
-                    return Some(
-                        "error: the recording was still starting or saving; it may run on, on the machine"
-                            .to_owned(),
-                    );
-                }
-                std::thread::sleep(Duration::from_millis(100));
+    pub fn stop(&mut self) -> Option<String> {
+        let device = self.side.as_ref().map(Side::device);
+        let saved = device.and_then(|device| {
+            if self.ui.recorder_busy {
+                return Some(
+                    "error: the recording was still starting or saving; it may run on, on the machine"
+                        .to_owned(),
+                );
             }
-            let (id, _) = self.ui().recording.clone()?;
-            self.ui().busy = Some("Saving the recording…".into());
-            self.redraw();
-            Some(self.save(side, &id).0)
+            let (id, _) = self.ui.recording.clone()?;
+            self.ui.busy = Some("Saving the recording…".into());
+            self.redraw = true;
+            self.tick();
+            Some(save(&device, &self.about.id, &id).0)
         });
-        *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        if let Some(side) = &self.side {
+        self.terminal = None;
+        if let Some(side) = &mut self.side {
             side.stop();
         }
-        if let Some(api) = &self.api {
+        if let Some(api) = &mut self.api {
             api.stop();
         }
         saved
     }
 
-    /// Stops this view's recording, and saves it in the saves folder.
-    fn save(&self, side: &Side, id: &str) -> (String, Option<PathBuf>) {
-        let name = format!("limview-{}-{}.mp4", self.about.id, journal::stamp());
-        let path = place(&name);
-        let file = path.to_string_lossy();
-        // Its own, by id: never a recording an agent started on the machine.
-        match side.run(&["record", "stop", id, "-o", file.as_ref()]) {
-            Ok(_) => {
-                self.ui().recording = None;
-                (format!("Recording saved: {}", homely(&path)), Some(path))
+    /// Takes in what one of its threads found.
+    pub fn take(&mut self, said: Said) {
+        match said {
+            Said::Side(said) => {
+                if let Some(side) = &mut self.side {
+                    side.take(said);
+                }
             }
-            Err(e) => (format!("error: could not save the recording: {e}"), None),
+            Said::Api(said) => {
+                if let Some(api) = &mut self.api {
+                    api.take(said);
+                }
+            }
+            Said::Event(event) => self.events.push(event),
+            Said::Done(said) => self.done(&said),
+            Said::Model(model) => {
+                self.ui.model = Some(model);
+                self.redraw = true;
+            }
+            Said::Started(started) => {
+                self.ui.recorder_busy = false;
+                match started {
+                    Ok(id) => {
+                        self.ui.recording = Some((id, Instant::now()));
+                        self.done("Recording");
+                    }
+                    Err(e) => self.done(&format!("error: could not start a recording: {e}")),
+                }
+            }
+            Said::Saved(said, saved) => {
+                self.ui.recorder_busy = false;
+                self.ui.busy = None;
+                match saved {
+                    Some(path) => {
+                        self.ui.recording = None;
+                        // Opened at once, as a screenshot is: it was asked for.
+                        let said = match show(&path) {
+                            Ok(()) => said,
+                            Err(e) => format!("error: {said}, but could not open it: {e}"),
+                        };
+                        self.flash_to(&said, Opens::File(path));
+                    }
+                    None => self.flash(&said),
+                }
+            }
+            Said::Turned(sideways, turned) => {
+                self.ui.turning = false;
+                match turned {
+                    Ok(()) => {
+                        self.ui.turned = sideways;
+                        self.journal.note("turned the device");
+                    }
+                    Err(e) => self.flash(&format!("error: could not turn it: {e}")),
+                }
+            }
+            Said::Copied(text) => {
+                if self.copy(&text) {
+                    self.flash("Copied from the device's clipboard");
+                }
+            }
         }
     }
 
-    fn redraw(&self) {
-        let _ = self.asks.send(Ask::Redraw);
+    /// Puts text on this computer's clipboard: whether it was put there.
+    fn copy(&self, text: &str) -> bool {
+        screen::copy(text, &|sequence| self.screen.write_through(sequence))
+    }
+
+    /// What the picture's thread did: drawn, and how the picture lies.
+    pub fn painted(&mut self, counts: Counts, cell: (u32, u32)) {
+        (self.counts, self.cell) = (counts, cell);
+    }
+
+    /// A screenshot saved, or why not: said, and opened at once, as the
+    /// person asked for it.
+    pub fn shot(&mut self, path: &Path, saved: Result<bool, String>) {
+        let said = match &saved {
+            Ok(true) => {
+                self.journal
+                    .note(&format!("screenshot saved: {}", homely(path)));
+                match show(path) {
+                    Ok(()) => format!("Screenshot saved: {}", homely(path)),
+                    Err(e) => format!("error: saved {}, but could not open it: {e}", homely(path)),
+                }
+            }
+            Ok(false) => {
+                self.journal.note("error: no picture to save yet");
+                "No picture to save yet".to_owned()
+            }
+            Err(e) => {
+                let said = format!("error: could not save the screenshot: {e}");
+                self.journal.note(&said);
+                said
+            }
+        };
+        self.ui.flash = Some((said, Instant::now()));
+        // Its path opens it again, with a click.
+        self.ui.flash_opens = matches!(saved, Ok(true)).then(|| Opens::File(path.to_owned()));
+        self.redraw = true;
     }
 
     /// Says something in the footer for a while, and in the events.
-    fn flash(&self, said: &str) {
+    fn flash(&mut self, said: &str) {
         let mut chars = said.chars();
         let first = chars.next().map(|c| c.to_lowercase().to_string());
         self.journal
             .note(&(first.unwrap_or_default() + chars.as_str()));
-        let mut ui = self.ui();
-        ui.flash = Some((said.to_owned(), Instant::now()));
-        ui.flash_opens = None;
-        drop(ui);
-        self.redraw();
+        self.ui.flash = Some((said.to_owned(), Instant::now()));
+        self.ui.flash_opens = None;
+        self.redraw = true;
     }
 
     /// Says something that a click on it opens.
-    fn flash_to(&self, said: &str, opens: Opens) {
+    fn flash_to(&mut self, said: &str, opens: Opens) {
         self.flash(said);
-        self.ui().flash_opens = Some(opens);
+        self.ui.flash_opens = Some(opens);
     }
 
     fn control(&self, message: Vec<u8>) {
@@ -681,8 +809,8 @@ impl Console {
     }
 
     /// Where the connection is.
-    pub fn link(&self, link: Link) {
-        let mut ui = self.ui();
+    pub fn link(&mut self, link: Link) {
+        let ui = &mut self.ui;
         if link == Link::Reconnecting {
             // Nothing is measured till it is back.
             (ui.asking, ui.how) = (false, None);
@@ -690,32 +818,29 @@ impl Console {
         if ui.link != link {
             ui.link = link;
             ui.shown_when_lost = None;
-            drop(ui);
-            self.redraw();
+            self.redraw = true;
         }
     }
 
     /// What the machine says besides the connection's own.
-    pub fn heard(self: &Arc<Self>, message: &Value) {
+    pub fn heard(&mut self, message: &Value) {
+        let ui = &mut self.ui;
         if message["type"] == crate::link::ASKING {
-            self.ui().asking = message["open"] == true;
+            ui.asking = message["open"] == true;
             return;
         }
         if message["type"] == crate::peer::HOW {
-            let mut ui = self.ui();
             ui.dropped_there += message["dropped"].as_u64().unwrap_or(0);
             ui.how = Some(message.clone());
             return;
         }
         if message["type"] == crate::link::SOUND {
-            let mut ui = self.ui();
             ui.sound_comes = message["comes"].as_bool();
             // No Sound to click where none comes.
             if ui.sound_comes == Some(false) {
                 ui.sound = false;
             }
-            drop(ui);
-            self.redraw();
+            self.redraw = true;
             return;
         }
         if message["type"] == crate::link::SAID {
@@ -723,7 +848,6 @@ impl Console {
             return;
         }
         if let Some(answer) = inspect::answer(message) {
-            let mut ui = self.ui();
             let inspect = &mut ui.inspect;
             if !inspect.on {
                 return;
@@ -745,21 +869,26 @@ impl Console {
                 }
                 Err(why) => inspect.error = Some(why),
             }
-            drop(ui);
-            let _ = self.asks.send(Ask::Marks);
+            self.marked();
             return;
         }
         if message["type"] == "clipboardChanged"
             && let Some(text) = message["text"].as_str()
-            && screen::copy(text)
+            && self.copy(text)
         {
             self.flash("Copied from the device's clipboard");
         }
     }
 
+    /// The inspector's boxes changed: drawn over the picture.
+    fn marked(&mut self) {
+        self.screen.marks(self.ui.inspect.marks());
+        self.redraw = true;
+    }
+
     /// Keys, while the footer's prompt is open: whether it took them.
-    pub fn key(self: &Arc<Self>, input: &Input) -> bool {
-        let mut ui = self.ui();
+    pub fn key(&mut self, input: &Input) -> bool {
+        let ui = &mut self.ui;
         let Some(prompt) = ui.prompt.as_mut() else {
             return false;
         };
@@ -773,23 +902,19 @@ impl Console {
             Input::Key(Key::Escape) => ui.prompt = None,
             Input::Key(Key::Enter) => {
                 let said = ui.prompt.take().unwrap_or_default();
-                drop(ui);
                 self.open(&said);
-                self.redraw();
-                return true;
             }
             _ => {}
         }
-        drop(ui);
-        self.redraw();
+        self.redraw = true;
         true
     }
 
     /// Something pasted: taken when the prompt is open, or when it is a
     /// file this machine installs, dropped on the terminal. What is left is
     /// the machine's, to type; an iPhone's clipboard gets it too.
-    pub fn paste(self: &Arc<Self>, text: &str) -> Option<String> {
-        if self.ui().prompt.is_some() {
+    pub fn paste(&mut self, text: &str) -> Option<String> {
+        if self.ui.prompt.is_some() {
             self.key(&Input::Paste(text.to_owned()));
             return None;
         }
@@ -799,7 +924,7 @@ impl Console {
                 None
             }
             _ => {
-                if let Some(clipboard) = self.clipboard.get() {
+                if let Some(clipboard) = &self.clipboard {
                     clipboard.paste(text);
                 }
                 Some(text.to_owned())
@@ -810,14 +935,26 @@ impl Console {
     /// The terminal's window lost the front: what was copied on an iPhone
     /// since is copied here too, to be pasted elsewhere. An iPhone says
     /// nothing of its clipboard by itself.
-    pub fn left(self: &Arc<Self>) {
-        if let Some(clipboard) = self.clipboard.get() {
+    pub fn left(&self) {
+        if let Some(clipboard) = &self.clipboard {
             clipboard.left();
         }
     }
 
+    /// Runs a job on a thread of its own, said as busy in the footer till
+    /// it is done: what it says then.
+    fn job(&mut self, busy: String, job: impl FnOnce(Device) -> String + Send + 'static) {
+        let Some(device) = self.side.as_ref().map(Side::device) else {
+            return;
+        };
+        self.ui.busy = Some(busy);
+        self.redraw = true;
+        let tell = self.tell.clone();
+        std::thread::spawn(move || tell(Said::Done(job(device))));
+    }
+
     /// What the prompt was given: a file to install, or a web address.
-    fn open(self: &Arc<Self>, said: &str) {
+    fn open(&mut self, said: &str) {
         let said = said.trim();
         if said.is_empty() {
             return;
@@ -840,7 +977,7 @@ impl Console {
             format!("https://{said}")
         };
         if self.about.phone() {
-            if !self.ui().asking {
+            if !self.ui.asking {
                 self.flash(&format!(
                     "error: could not open {url}: the machine cannot be asked now"
                 ));
@@ -850,54 +987,42 @@ impl Console {
             self.flash(&format!("Opened {url}"));
             return;
         }
-        let Some(side) = self.side.clone() else {
-            return;
-        };
-        self.ui().busy = Some(format!("Opening {url}…"));
-        self.redraw();
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let said = match side.open_on_desktop(&url) {
+        self.job(format!("Opening {url}…"), move |device| {
+            match device.open_on_desktop(&url) {
                 Ok(()) => format!("Opened {url}"),
                 Err(e) => format!("error: could not open {url}: {e}"),
-            };
-            me.done(&said);
+            }
         });
     }
 
-    fn install(self: &Arc<Self>, path: PathBuf) {
-        let Some(side) = self.side.clone() else {
+    fn install(&mut self, path: PathBuf) {
+        if self.side.is_none() {
             return;
-        };
+        }
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
-        self.ui().busy = Some(format!("Installing {name}…"));
         self.journal.note(&format!("installing {}", path.display()));
-        self.redraw();
-        let me = self.clone();
-        std::thread::spawn(move || {
+        self.job(format!("Installing {name}…"), move |device| {
             let file = path.to_string_lossy();
-            let said = match side.run(&["install", file.as_ref()]) {
+            match device.run(&["install", file.as_ref()]) {
                 Ok(_) => format!("Installed {name}"),
                 Err(e) => format!("error: could not install {name}: {e}"),
-            };
-            me.done(&said);
+            }
         });
     }
 
-    fn record(self: &Arc<Self>) {
-        let Some(side) = self.side.clone() else {
+    fn record(&mut self) {
+        let Some(device) = self.side.as_ref().map(Side::device) else {
             return;
         };
-        let mut ui = self.ui();
-        if ui.recorder_busy {
+        if self.ui.recorder_busy {
             return;
         }
-        ui.recorder_busy = true;
-        let started = ui.recording.clone();
-        ui.busy = Some(
+        self.ui.recorder_busy = true;
+        let started = self.ui.recording.clone();
+        self.ui.busy = Some(
             if started.is_some() {
                 "Saving the recording…"
             } else {
@@ -905,96 +1030,61 @@ impl Console {
             }
             .to_owned(),
         );
-        drop(ui);
-        self.redraw();
-        let me = self.clone();
-        std::thread::spawn(move || {
-            let said = match started {
-                Some((id, _)) => {
-                    let (said, saved) = me.save(&side, &id);
-                    me.ui().recorder_busy = false;
-                    me.ui().busy = None;
-                    // Opened at once, as a screenshot is: it was asked for.
-                    match saved {
-                        Some(path) => {
-                            let said = match show(&path) {
-                                Ok(()) => said,
-                                Err(e) => format!("error: {said}, but could not open it: {e}"),
-                            };
-                            me.flash_to(&said, Opens::File(path));
-                        }
-                        None => me.flash(&said),
-                    }
-                    return;
-                }
-                None => {
-                    // Named, so it is this view's to stop.
-                    let id = format!("limview-{}-{}", std::process::id(), journal::stamp());
-                    match side.run(&["record", "start", id.as_str()]) {
-                        Ok(_) => {
-                            me.ui().recording = Some((id, Instant::now()));
-                            "Recording".to_owned()
-                        }
-                        Err(e) => format!("error: could not start a recording: {e}"),
-                    }
-                }
-            };
-            me.ui().recorder_busy = false;
-            me.done(&said);
+        self.redraw = true;
+        let (tell, machine) = (self.tell.clone(), self.about.id.clone());
+        std::thread::spawn(move || match started {
+            Some((id, _)) => {
+                let (said, saved) = save(&device, &machine, &id);
+                tell(Said::Saved(said, saved));
+            }
+            None => {
+                // Named, so it is this view's to stop.
+                let id = format!("limview-{}-{}", std::process::id(), journal::stamp());
+                let started = device.run(&["record", "start", id.as_str()]);
+                tell(Said::Started(started.map(|_| id)));
+            }
         });
     }
 
     /// The end of what a thread did: said in the footer.
-    fn done(&self, said: &str) {
-        self.ui().busy = None;
+    fn done(&mut self, said: &str) {
+        self.ui.busy = None;
         self.flash(said);
     }
 
     /// An iPhone turns a quarter at a time, by Limrun's message; Android,
     /// which closes its picture's control channel at that message, by its
     /// own setting, upright or on its side.
-    fn rotate(self: &Arc<Self>, sideways: bool) {
+    fn rotate(&mut self, sideways: bool) {
         if self.about.kind != Some(Kind::Android) {
             self.control(control::rotate());
             self.journal.note("turned the device");
             return;
         }
-        let Some(side) = self.side.clone() else {
+        let Some(device) = self.side.as_ref().map(Side::device) else {
             return;
         };
         // One turn at a time: clicks while one is asked are let go.
-        if std::mem::replace(&mut self.ui().turning, true) {
+        if std::mem::replace(&mut self.ui.turning, true) {
             return;
         }
-        let me = self.clone();
+        let tell = self.tell.clone();
         std::thread::spawn(move || {
             let turn = if sideways { "1" } else { "0" };
-            let done = side.shell(&format!(
+            let done = device.shell(&format!(
                 "settings put system accelerometer_rotation 0 && settings put system user_rotation {turn}"
             ));
-            let mut ui = me.ui();
-            ui.turning = false;
-            if done.is_ok() {
-                ui.turned = sideways;
-            }
-            drop(ui);
-            match done {
-                Ok(_) => me.journal.note("turned the device"),
-                Err(e) => me.flash(&format!("error: could not turn it: {e}")),
-            }
+            tell(Said::Turned(sideways, done.map(drop)));
         });
     }
 
-    fn sound(self: &Arc<Self>) {
-        let mut ui = self.ui();
-        if !ui.asking {
-            drop(ui);
+    fn sound(&mut self) {
+        if !self.ui.asking {
             self.flash("error: the machine's sound cannot be asked for now");
             return;
         }
-        ui.sound = !ui.sound;
-        let on = ui.sound;
-        drop(ui);
+        self.ui.sound = !self.ui.sound;
+        let on = self.ui.sound;
         self.ask(json!({ "type": "speakerAudio", "enabled": on }));
         self.flash(if on {
             "Sound on, through this computer's speakers"
@@ -1003,8 +1093,8 @@ impl Console {
         });
     }
 
-    fn inspect(self: &Arc<Self>) {
-        let mut ui = self.ui();
+    fn inspect(&mut self) {
+        let ui = &mut self.ui;
         let on = !ui.inspect.on;
         ui.inspect = Inspecting {
             on,
@@ -1015,16 +1105,14 @@ impl Console {
         if on && ui.parts.inspector.width == 0 {
             ui.inspector = Some(true);
         }
-        drop(ui);
-        let _ = self.asks.send(Ask::Marks);
-        self.redraw();
+        self.marked();
     }
 
     /// The mouse at a cell, and where it is on the device's screen, in parts
     /// of it. `dragging`: a button went down on the picture, and the machine
     /// has the mouse till it comes up.
     pub fn mouse(
-        self: &Arc<Self>,
+        &mut self,
         code: u16,
         (column, row): (i32, i32),
         released: bool,
@@ -1040,7 +1128,7 @@ impl Console {
         };
         // The left button going down; not a move, nor the wheel.
         let pressed = code & (32 | 64) == 0 && code & 3 == 0 && !released;
-        let mut ui = self.ui();
+        let ui = &mut self.ui;
         if ui.sizing {
             if released {
                 ui.sizing = false;
@@ -1051,8 +1139,7 @@ impl Console {
                 let wide = (right - column).clamp(narrowest, (right / 2).max(narrowest));
                 ui.inspector_width = wide as u16;
             }
-            drop(ui);
-            self.redraw();
+            self.redraw = true;
             return Chrome::Used;
         }
         let on_picture = inside(&ui.parts.picture);
@@ -1063,7 +1150,7 @@ impl Console {
         };
         if ui.hover != hit {
             ui.hover = hit;
-            let _ = self.asks.send(Ask::Redraw);
+            self.redraw = true;
         }
         if on_picture && ui.inspect.on {
             // Pointing at elements, not using the device.
@@ -1076,8 +1163,7 @@ impl Console {
                 ui.tab = Tab::Element;
             }
             if before != (ui.inspect.hovered, ui.inspect.chosen) {
-                let _ = self.asks.send(Ask::Marks);
-                let _ = self.asks.send(Ask::Redraw);
+                self.marked();
             }
             return Chrome::Used;
         }
@@ -1091,8 +1177,7 @@ impl Console {
             } else {
                 ui.scroll + 3
             };
-            drop(ui);
-            self.redraw();
+            self.redraw = true;
             return Chrome::Used;
         }
         if !pressed {
@@ -1102,8 +1187,8 @@ impl Console {
             Some(Hit::Home) => return Chrome::Home,
             Some(Hit::Close) => return Chrome::Quit,
             Some(Hit::Screenshot) => {
-                let _ = self.asks.send(Ask::Screenshot);
-                return Chrome::Used;
+                let name = format!("limview-{}-{}.png", self.about.id, journal::stamp());
+                self.screen.screenshot(place(&name));
             }
             Some(Hit::Inspector) => ui.inspector = Some(ui.parts.inspector.width == 0),
             Some(Hit::Tab(tab)) => {
@@ -1129,26 +1214,21 @@ impl Console {
                 (ui.choosing, ui.scroll) = (!ui.choosing, 0);
             }
             Some(Hit::Clear) => {
-                if let Some(side) = &self.side {
+                if let Some(side) = &mut self.side {
                     side.clear_output();
                 }
             }
             Some(Hit::AllApps) => ui.measured = None,
             Some(Hit::Link(n)) => {
-                let Some(opens) = ui.links.get(n).cloned() else {
-                    return Chrome::Used;
-                };
-                drop(ui);
-                if let Err(e) = open_here(&opens) {
+                if let Some(opens) = ui.links.get(n).cloned()
+                    && let Err(e) = open_here(&opens)
+                {
                     self.flash(&format!("error: could not open it: {e}"));
                 }
-                return Chrome::Used;
             }
             Some(Hit::Save) => {
                 let tab = ui.tab;
-                drop(ui);
                 self.save_tab(tab);
-                return Chrome::Used;
             }
             Some(Hit::Row(n)) => {
                 let Some(row) = ui.rows.get(n).cloned() else {
@@ -1156,20 +1236,18 @@ impl Console {
                 };
                 match ui.tab {
                     Tab::Console => {
-                        if let Some(side) = &self.side {
+                        (ui.choosing, ui.scroll) = (false, 0);
+                        if let Some(side) = &mut self.side {
                             side.watch(&row);
                         }
-                        (ui.choosing, ui.scroll) = (false, 0);
                     }
                     Tab::Perf => (ui.measured, ui.scroll) = (Some(row), 0),
                     _ => {
-                        drop(ui);
-                        if screen::copy(&row) {
+                        if self.copy(&row) {
                             self.flash("Copied the command");
                         } else {
                             self.flash("error: could not copy the command");
                         }
-                        return Chrome::Used;
                     }
                 }
             }
@@ -1182,73 +1260,59 @@ impl Console {
                 };
             }
             Some(Hit::Back) => {
-                drop(ui);
                 for m in control::key(4) {
                     self.control(m);
                 }
-                return Chrome::Used;
             }
             Some(Hit::Recents) => {
-                drop(ui);
                 for m in control::key(187) {
                     self.control(m);
                 }
-                return Chrome::Used;
             }
             Some(Hit::Rotate) => {
                 let sideways = !ui.turned;
-                drop(ui);
                 self.rotate(sideways);
-                return Chrome::Used;
             }
-            Some(Hit::Inspect) => {
-                drop(ui);
-                self.inspect();
-                return Chrome::Used;
-            }
-            Some(Hit::Sound) => {
-                drop(ui);
-                self.sound();
-                return Chrome::Used;
-            }
-            Some(Hit::Record) => {
-                drop(ui);
-                self.record();
-                return Chrome::Used;
-            }
-            None => return Chrome::Used,
+            Some(Hit::Inspect) => self.inspect(),
+            Some(Hit::Sound) => self.sound(),
+            Some(Hit::Record) => self.record(),
+            None => {}
         }
-        let _ = self.asks.send(Ask::Redraw);
+        self.redraw = true;
         Chrome::Used
     }
 
     /// Tells of an app that crashed, by a notification: the device's log is
     /// read for it from the start.
-    /// Called with the view's state held: it takes no lock of its own.
-    fn crashes(&self, on: &str, journal: &Journal) {
-        let Some(side) = self.side.as_ref().filter(|s| s.watches_crashes()) else {
+    fn crashes(&mut self) {
+        let Some(side) = self.side.as_mut().filter(|s| s.watches_crashes()) else {
             return;
         };
         // Started, and started again a while after it ends.
         side.logs();
+        let on = self.ui.model.clone().unwrap_or(self.about.name.to_owned());
         for app in side.crashes() {
-            notice::notify("App crashed", &format!("{app} crashed on the {on}"));
-            journal.note(&format!("error: {app} crashed"));
+            notice::notify(
+                "App crashed",
+                &format!("{app} crashed on the {on}"),
+                &|sequence| self.screen.write_through(sequence),
+            );
+            self.journal.note(&format!("error: {app} crashed"));
         }
     }
 
     /// Saves the tab shown to the saves folder: an app's output or the
     /// device's log, written on as it comes and followed in a split where
     /// the terminal makes one; the requests as a HAR file.
-    fn save_tab(self: &Arc<Self>, tab: Tab) {
+    fn save_tab(&mut self, tab: Tab) {
         let here = saves();
         let stamp = journal::stamp();
-        let (Some(side), id) = (&self.side, &self.about.id) else {
+        let (Some(side), id) = (&mut self.side, &self.about.id) else {
             return;
         };
         let (path, saved, what) = match tab {
             Tab::Console => {
-                let (Some(app), _, _) = side.output(0) else {
+                let Some(app) = side.output(0).0.map(str::to_owned) else {
                     self.flash("error: watch an app first");
                     return;
                 };
@@ -1307,194 +1371,156 @@ impl Console {
     }
 
     /// Starts what a tab shows, as it opens.
-    fn opened(self: &Arc<Self>, tab: Tab) {
-        if let Some(side) = &self.side {
+    fn opened(&mut self, tab: Tab) {
+        if let Some(side) = &mut self.side {
             match tab {
                 Tab::Logs => side.logs(),
                 Tab::Perf => side.perf(),
-                Tab::Console => drop(side.installed()),
+                Tab::Console => {
+                    side.installed();
+                }
                 _ => {}
             }
         }
-        if let (Tab::Network, Some(api)) = (tab, &self.api) {
+        if let (Tab::Network, Some(api)) = (tab, &mut self.api) {
             api.network();
         }
     }
 
-    /// Draws when asked, each second, and when the terminal's size changes.
-    fn keep(&self, mut terminal: Drawn, asked: Receiver<Ask>, screen: &Screen, journal: &Journal) {
-        let stats = &screen.stats;
-        let count = || {
-            [
-                stats.shown.load(Relaxed),
-                stats.refused.load(Relaxed) + stats.unanswered.load(Relaxed),
-            ]
+    /// A turn of the view's loop: draws what changed, each second's numbers,
+    /// and the terminal's new size.
+    pub fn tick(&mut self) {
+        let Some(mut terminal) = self.terminal.take() else {
+            return;
         };
-        let (mut last, mut then) = (count(), Instant::now());
-        let mut placed = None;
-        let mut first = true;
-        let mut streamed = Instant::now();
-        loop {
-            let ask = match asked.recv_timeout(Duration::from_millis(100)) {
-                Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) => None,
-                Ok(ask) => Some(ask),
-            };
-            let mut redraw = first || matches!(ask, Some(Ask::Redraw));
-            first = false;
-            // Drawn anew after: a full clear takes the picture away too.
-            let mut again = false;
-            let mut ui = self.ui();
-            if let Some(size) = screen::size().filter(|s| *s != ui.size) {
-                ui.size = size;
-                let _ = terminal.resize(Rect::new(0, 0, size.0, size.1));
-                (redraw, again) = (true, true);
+        self.turn(&mut terminal);
+        self.terminal = Some(terminal);
+    }
+
+    fn turn(&mut self, terminal: &mut Drawn) {
+        let mut redraw = std::mem::take(&mut self.redraw);
+        let mut again = std::mem::take(&mut self.again);
+        if let Some(size) = screen::size().filter(|s| *s != self.ui.size) {
+            self.ui.size = size;
+            let _ = terminal.resize(Rect::new(0, 0, size.0, size.1));
+            (redraw, again) = (true, true);
+        }
+        if self
+            .ui
+            .flash
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() > FLASH)
+        {
+            (self.ui.flash, redraw) = (None, true);
+        }
+        let counts = &self.counts;
+        let now = [counts.shown, counts.refused + counts.unanswered];
+        if self.then.elapsed() >= Duration::from_secs(1) {
+            self.crashes();
+            let by = |i: usize| now[i] - self.last[i];
+            let ui = &mut self.ui;
+            if ui.seconds.len() == SECONDS {
+                ui.seconds.pop_front();
             }
-            if ui
-                .flash
-                .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() > FLASH)
-            {
-                (ui.flash, redraw) = (None, true);
-            }
-            if then.elapsed() >= Duration::from_secs(1) {
-                let on = ui.model.clone().unwrap_or(self.about.name.to_owned());
-                self.crashes(&on, journal);
-                let now = count();
-                let by = |i: usize| now[i] - last[i];
-                if ui.seconds.len() == SECONDS {
-                    ui.seconds.pop_front();
-                }
-                let there = std::mem::take(&mut ui.dropped_there);
-                ui.seconds.push_back(Second {
-                    fps: by(0) as f64 / then.elapsed().as_secs_f64(),
-                    dropped: by(1) + there,
-                });
-                (last, then, redraw) = (now, Instant::now(), true);
-            }
-            if ui.link == Link::Reconnecting {
-                let shown = stats.shown.load(Relaxed);
-                match ui.shown_when_lost {
-                    None => ui.shown_when_lost = Some(shown),
-                    // A picture of the new connection's: a still screen
-                    // sends one, when asked.
-                    Some(then) if shown > then => {
-                        (ui.link, ui.shown_when_lost, redraw) = (Link::Running, None, true);
-                        journal.note("connected again");
-                        // A new connection starts muted.
-                        if ui.sound {
-                            self.ask(json!({ "type": "speakerAudio", "enabled": true }));
-                        }
-                    }
-                    Some(_) => {}
-                }
-            }
-            if !ui.picturing && stats.shown.load(Relaxed) > 0 {
-                // What the stage said goes, under the picture.
-                (ui.picturing, redraw, again) = (true, true, true);
-                journal.note("connected");
-            }
-            let (_, picture) = *stats.sizes.lock().unwrap_or_else(|e| e.into_inner());
-            let fit = (picture.0 > 0).then(|| Fit {
-                shape: picture,
-                cell: screen.cell_size(),
+            let there = std::mem::take(&mut ui.dropped_there);
+            ui.seconds.push_back(Second {
+                fps: by(0) as f64 / self.then.elapsed().as_secs_f64(),
+                dropped: by(1) + there,
             });
-            if fit != ui.fit {
-                (ui.fit, redraw) = (fit, true);
-            }
-            let area = Rect::new(0, 0, ui.size.0, ui.size.1);
-            ui.parts = arrange(area, ui.inspector, ui.inspector_width, ui.fit);
-            let reading = ui.inspect.on
-                && ui.asking
-                && ui
-                    .inspect
-                    .asked_at
-                    .is_none_or(|at| at.elapsed() > READ_TREE);
-            if reading {
-                ui.inspect.asked += 1;
-                ui.inspect.asked_at = Some(Instant::now());
-                let iphone = self.about.kind == Some(Kind::Iphone);
-                self.ask(inspect::ask(iphone, ui.inspect.asked));
-            }
-            // What streams in shows as it comes.
-            if matches!(
-                ui.tab,
-                Tab::Logs | Tab::Perf | Tab::Console | Tab::Network | Tab::Events | Tab::Connect
-            ) && streamed.elapsed() > Duration::from_millis(400)
-            {
-                (redraw, streamed) = (true, Instant::now());
-            }
-            if placed != Some(ui.parts.picture) {
-                placed = Some(ui.parts.picture);
-                let p = ui.parts.picture;
-                screen.stage(Some(Stage {
-                    column: p.x,
-                    row: p.y,
-                    columns: p.width,
-                    rows: p.height,
-                    background: STAGE,
-                }));
-                again = true;
-            }
-            if redraw || again {
-                let seen = Seen {
-                    events: journal.last(area.height.into()),
-                    device: stats.sizes.lock().unwrap_or_else(|e| e.into_inner()).0,
-                };
-                let stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
-                if *stopped {
-                    return;
+            (self.last, self.then, redraw) = (now, Instant::now(), true);
+        }
+        let shown = self.counts.shown;
+        let ui = &mut self.ui;
+        if ui.link == Link::Reconnecting {
+            match ui.shown_when_lost {
+                None => ui.shown_when_lost = Some(shown),
+                // A picture of the new connection's: a still screen sends
+                // one, when asked.
+                Some(then) if shown > then => {
+                    (ui.link, ui.shown_when_lost, redraw) = (Link::Running, None, true);
+                    self.journal.note("connected again");
+                    // A new connection starts muted.
+                    if ui.sound {
+                        self.ask(json!({ "type": "speakerAudio", "enabled": true }));
+                    }
                 }
-                let mut drawing = Drawing::default();
-                let side = self.side.as_deref();
-                let api = self.api.as_ref();
-                let _ = terminal.draw(|f| drawing = draw(f, &self.about, &ui, &seen, side, api));
-                (ui.hits, ui.rows, ui.links) = (drawing.hits, drawing.rows, drawing.links);
+                Some(_) => {}
             }
-            let marks = matches!(ask, Some(Ask::Marks)).then(|| ui.inspect.marks());
-            drop(ui);
-            if let Some(marks) = marks {
-                screen.marks(marks);
-                again = true;
-            }
-            if again {
-                screen.again();
-            }
-            if let Some(Ask::Screenshot) = ask {
-                let name = format!("limview-{}-{}.png", self.about.id, journal::stamp());
-                let path = place(&name);
-                let saved = screen.screenshot(path.clone());
-                // Saved, and opened at once, as the person asked for it.
-                let said = match &saved {
-                    Ok(true) => {
-                        journal.note(&format!("screenshot saved: {}", homely(&path)));
-                        match show(&path) {
-                            Ok(()) => format!("Screenshot saved: {}", homely(&path)),
-                            Err(e) => {
-                                format!(
-                                    "error: saved {}, but could not open it: {e}",
-                                    homely(&path)
-                                )
-                            }
-                        }
-                    }
-                    Ok(false) => {
-                        journal.note("error: no picture to save yet");
-                        "No picture to save yet".to_owned()
-                    }
-                    Err(e) => {
-                        let said = format!("error: could not save the screenshot: {e}");
-                        journal.note(&said);
-                        said
-                    }
+        }
+        let ui = &mut self.ui;
+        if !ui.picturing && shown > 0 {
+            // What the stage said goes, under the picture.
+            (ui.picturing, redraw, again) = (true, true, true);
+            self.journal.note("connected");
+        }
+        let ui = &mut self.ui;
+        let picture = self.counts.picture;
+        let fit = (picture.0 > 0).then_some(Fit {
+            shape: picture,
+            cell: self.cell,
+        });
+        if fit != ui.fit {
+            (ui.fit, redraw) = (fit, true);
+        }
+        let area = Rect::new(0, 0, ui.size.0, ui.size.1);
+        ui.parts = arrange(area, ui.inspector, ui.inspector_width, ui.fit);
+        let reading = ui.inspect.on
+            && ui.asking
+            && ui
+                .inspect
+                .asked_at
+                .is_none_or(|at| at.elapsed() > READ_TREE);
+        if reading {
+            ui.inspect.asked += 1;
+            ui.inspect.asked_at = Some(Instant::now());
+            let iphone = self.about.kind == Some(Kind::Iphone);
+            let asked = ui.inspect.asked;
+            self.ask(inspect::ask(iphone, asked));
+        }
+        let ui = &mut self.ui;
+        // What streams in shows as it comes.
+        let streams = matches!(
+            ui.tab,
+            Tab::Logs | Tab::Perf | Tab::Console | Tab::Network | Tab::Events | Tab::Connect
+        );
+        if streams && self.streamed.elapsed() > Duration::from_millis(400) {
+            (redraw, self.streamed) = (true, Instant::now());
+            // The apps, listed again now and then while they are shown.
+            if ui.tab == Tab::Console
+                && let Some(side) = &mut self.side
+            {
+                {
+                    side.installed();
                 };
-                let mut ui = self.ui();
-                ui.flash = Some((said, Instant::now()));
-                // Its path opens it again, with a click.
-                ui.flash_opens = matches!(saved, Ok(true)).then(|| Opens::File(path.clone()));
-                drop(ui);
-                let _ = self.asks.send(Ask::Redraw);
             }
+        }
+        let ui = &mut self.ui;
+        if self.placed != Some(ui.parts.picture) {
+            self.placed = Some(ui.parts.picture);
+            let p = ui.parts.picture;
+            self.screen.stage(Some(Stage {
+                column: p.x,
+                row: p.y,
+                columns: p.width,
+                rows: p.height,
+                background: STAGE,
+            }));
+            again = true;
+        }
+        if redraw || again {
+            let seen = Seen {
+                events: self.events.last(area.height.into()),
+                device: self.counts.device,
+            };
+            let mut drawing = Drawing::default();
+            let (about, ui, side, api) =
+                (&self.about, &self.ui, self.side.as_ref(), self.api.as_ref());
+            let _ = terminal.draw(|f| drawing = draw(f, about, ui, &seen, side, api));
+            let ui = &mut self.ui;
+            (ui.hits, ui.rows, ui.links) = (drawing.hits, drawing.rows, drawing.links);
+        }
+        if again {
+            self.screen.again();
         }
     }
 }
@@ -1582,7 +1608,7 @@ fn draw(
     ui: &Ui,
     seen: &Seen,
     side: Option<&Side>,
-    api: Option<&Arc<Api>>,
+    api: Option<&Api>,
 ) -> Drawing {
     let p = ui.parts;
     let mut drawn = Drawing::default();
@@ -1846,7 +1872,7 @@ fn inspector(
     about: &About,
     ui: &Ui,
     seen: &Seen,
-    (side, api): (Option<&Side>, Option<&Arc<Api>>),
+    (side, api): (Option<&Side>, Option<&Api>),
     drawn: &mut Drawing,
 ) {
     let area = ui.parts.inspector;
@@ -2149,11 +2175,12 @@ impl Piece {
 
 /// Lines cut to `width`, what runs on indented under them, each web address
 /// in them underlined.
-fn pieces(lines: &[String], width: usize) -> Vec<Piece> {
+fn pieces(lines: &[impl AsRef<str>], width: usize) -> Vec<Piece> {
     let fg = |c: Color| Style::new().fg(c);
     let room = width.saturating_sub(2).max(4);
     let mut all = vec![];
     for line in lines {
+        let line = line.as_ref();
         let chars: Vec<char> = line.chars().collect();
         let found = urls(line);
         for (n, chunk) in chars.chunks(room).enumerate() {
@@ -2214,7 +2241,7 @@ fn app_output(f: &mut Frame, ui: &Ui, side: Option<&Side>, area: Rect, drawn: &m
     if area.height < 3 {
         return;
     }
-    let installed = side.installed();
+    let installed = side.listed();
     let (watching, output, ended) = side.output(usize::from(area.height) * 4);
     let name_of = |id: &str| {
         installed
@@ -2225,9 +2252,7 @@ fn app_output(f: &mut Frame, ui: &Ui, side: Option<&Side>, area: Rect, drawn: &m
     };
     // What is watched, to choose another, on the right; Clear on the left.
     let width = usize::from(area.width);
-    let chosen = watching
-        .as_deref()
-        .map_or("Watch an app…".to_owned(), name_of);
+    let chosen = watching.map_or("Watch an app…".to_owned(), name_of);
     let room = width.saturating_sub(14).max(6);
     let chosen: String = chosen.chars().take(room).collect();
     let pick = format!(" {chosen} ▾ ");
@@ -2346,7 +2371,7 @@ fn app_output(f: &mut Frame, ui: &Ui, side: Option<&Side>, area: Rect, drawn: &m
 }
 
 /// The Network tab: what passes through the machine's tunnel, as Limrun's.
-fn network(f: &mut Frame, about: &About, api: Option<&Arc<Api>>, area: Rect, drawn: &mut Drawing) {
+fn network(f: &mut Frame, about: &About, api: Option<&Api>, area: Rect, drawn: &mut Drawing) {
     let fg = |c: Color| Style::new().fg(c);
     let Some(api) = api else {
         return;
@@ -2499,7 +2524,7 @@ fn bytes(n: f64) -> String {
 
 /// What the Connect tab offers to copy: shown with the token hidden, copied
 /// whole. Limrun's Connect dialog's commands.
-fn commands(about: &About, api: Option<&Arc<Api>>) -> Vec<(&'static str, String, String)> {
+fn commands(about: &About, api: Option<&Api>) -> Vec<(&'static str, String, String)> {
     let Some(reach) = api.and_then(|a| a.reached()) else {
         return vec![];
     };
@@ -2540,7 +2565,7 @@ fn commands(about: &About, api: Option<&Arc<Api>>) -> Vec<(&'static str, String,
 fn connect(
     f: &mut Frame,
     (about, ui): (&About, &Ui),
-    api: Option<&Arc<Api>>,
+    api: Option<&Api>,
     area: Rect,
     drawn: &mut Drawing,
 ) {
@@ -2951,7 +2976,9 @@ mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
 
-    fn console(size: (u16, u16)) -> (Arc<Console>, Receiver<Ask>) {
+    use std::sync::mpsc::Receiver;
+
+    fn console(size: (u16, u16)) -> (Console, Receiver<screen::Paint>) {
         of(Some(Kind::Iphone), size, None)
     }
 
@@ -2959,26 +2986,31 @@ mod tests {
         kind: Option<Kind>,
         size: (u16, u16),
         wire: Option<Wire>,
-    ) -> (Arc<Console>, Receiver<Ask>) {
-        let (asks, asked) = channel();
+    ) -> (Console, Receiver<screen::Paint>) {
         let about = About::of(kind, "ios_euca_01example");
-        let journal = Arc::new(Journal::new());
-        (
-            Arc::new(Console::new(about, size, asks, wire, None, journal)),
-            asked,
-        )
+        let (screen, painted) = Screen::for_tests();
+        let console = Console::new(
+            about,
+            size,
+            wire,
+            None,
+            Journal::new(None),
+            screen,
+            Arc::new(|_| {}),
+        );
+        (console, painted)
     }
 
     fn wired(
         kind: Kind,
     ) -> (
-        Arc<Console>,
+        Console,
         tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
         tokio::sync::mpsc::UnboundedReceiver<Value>,
     ) {
         let (control, controls) = tokio::sync::mpsc::unbounded_channel();
         let (asks, asked) = tokio::sync::mpsc::unbounded_channel();
-        let (console, _) = of(Some(kind), (200, 60), Some(Wire { control, asks }));
+        let (mut console, _) = of(Some(kind), (200, 60), Some(Wire { control, asks }));
         // Connected: asks reach the machine.
         console.heard(&json!({ "type": crate::link::ASKING, "open": true }));
         (console, controls, asked)
@@ -2986,7 +3018,7 @@ mod tests {
 
     #[test]
     fn nothing_is_asked_while_the_machine_cannot_be_asked() {
-        let (console, _controls, mut asked) = wired(Kind::Iphone);
+        let (mut console, _controls, mut asked) = wired(Kind::Iphone);
         console.open("example.com");
         assert_eq!(asked.try_recv().unwrap()["type"], "openUrl");
         // Signalling closed, the video playing on: Open says it cannot.
@@ -2994,7 +3026,7 @@ mod tests {
         console.open("example.com");
         console.sound();
         assert!(asked.try_recv().is_err(), "nothing queued for later");
-        let said = console.ui().flash.clone().unwrap().0;
+        let said = console.ui.flash.clone().unwrap().0;
         assert!(said.starts_with("error:"), "{said}");
         // Lost, and connected again: asks reach it again.
         console.heard(&json!({ "type": crate::link::ASKING, "open": true }));
@@ -3007,19 +3039,19 @@ mod tests {
     }
 
     /// Laid out again, as the console does at each turn of its loop.
-    fn laid(console: &Console) {
-        let mut ui = console.ui();
+    fn laid(console: &mut Console) {
+        let ui = &mut console.ui;
         let area = Rect::new(0, 0, ui.size.0, ui.size.1);
         ui.parts = arrange(area, ui.inspector, ui.inspector_width, ui.fit);
     }
 
-    fn drawn(console: &Console, seen: &Seen) -> ratatui::buffer::Buffer {
-        let mut ui = console.ui();
+    fn drawn(console: &mut Console, seen: &Seen) -> ratatui::buffer::Buffer {
+        let ui = &mut console.ui;
         let mut terminal = Terminal::new(TestBackend::new(ui.size.0, ui.size.1)).unwrap();
         let mut drawing = Drawing::default();
         // The frame's own: skipped cells never reach the backend.
         let buffer = terminal
-            .draw(|f| drawing = draw(f, &console.about, &ui, seen, None, None))
+            .draw(|f| drawing = draw(f, &console.about, ui, seen, None, None))
             .unwrap()
             .buffer
             .clone();
@@ -3094,8 +3126,8 @@ mod tests {
 
     #[test]
     fn it_reads_as_limruns_console() {
-        let (console, _asked) = console((200, 40));
-        let shown = text(&drawn(&console, &seen()));
+        let (mut console, _asked) = console((200, 40));
+        let shown = text(&drawn(&mut console, &seen()));
         for words in [
             "iPhone",
             "ios_euca_01example",
@@ -3115,10 +3147,10 @@ mod tests {
 
     #[test]
     fn the_pictures_cells_are_left_to_it() {
-        let (console, _asked) = console((140, 40));
-        console.ui().picturing = true;
-        let buffer = drawn(&console, &seen());
-        let p = console.ui().parts.picture;
+        let (mut console, _asked) = console((140, 40));
+        console.ui.picturing = true;
+        let buffer = drawn(&mut console, &seen());
+        let p = console.ui.parts.picture;
         assert!(skipped(&buffer, p.x, p.y) && skipped(&buffer, p.right() - 1, p.bottom() - 1));
         assert!(!skipped(&buffer, p.x - 1, p.y) && !skipped(&buffer, p.x, p.bottom()));
         assert!(text(&buffer).contains("Running"));
@@ -3126,53 +3158,53 @@ mod tests {
 
     #[test]
     fn clicks_on_the_console_are_its_own_and_on_the_picture_the_machines() {
-        let (console, asked) = console((140, 40));
-        drawn(&console, &seen());
-        let at = |hit: Hit| {
-            let r = console.ui().hits.iter().find(|(_, h)| *h == hit).unwrap().0;
-            (i32::from(r.x), i32::from(r.y))
-        };
-        let p = console.ui().parts.picture;
+        let (mut console, asked) = console((140, 40));
+        drawn(&mut console, &seen());
+        let p = console.ui.parts.picture;
         let middle = (i32::from(p.x + p.width / 2), i32::from(p.y + p.height / 2));
         assert_eq!(
             console.mouse(0, middle, false, false, None),
             Chrome::Picture
         );
         assert_eq!(
-            console.mouse(0, at(Hit::Close), false, false, None),
+            console.mouse(0, at(&console, Hit::Close), false, false, None),
             Chrome::Quit
         );
         assert_eq!(
-            console.mouse(0, at(Hit::Home), false, false, None),
+            console.mouse(0, at(&console, Hit::Home), false, false, None),
             Chrome::Home
         );
         // Released, or moved over, it does nothing but light up.
         assert_eq!(
-            console.mouse(0, at(Hit::Home), true, false, None),
+            console.mouse(0, at(&console, Hit::Home), true, false, None),
             Chrome::Used
         );
         assert_eq!(
-            console.mouse(32 + 3, at(Hit::Home), false, false, None),
+            console.mouse(32 + 3, at(&console, Hit::Home), false, false, None),
             Chrome::Used
         );
-        assert_eq!(console.ui().hover, Some(Hit::Home));
+        assert_eq!(console.ui.hover, Some(Hit::Home));
         // A drag that began on the picture stays the machine's.
         assert_eq!(
-            console.mouse(32, at(Hit::Close), false, true, None),
+            console.mouse(32, at(&console, Hit::Close), false, true, None),
             Chrome::Picture
         );
-        console.mouse(0, at(Hit::Inspector), false, false, None);
-        assert_eq!(console.ui().inspector, Some(false));
-        console.mouse(0, at(Hit::Tab(Tab::Events)), false, false, None);
-        assert_eq!(console.ui().tab, Tab::Events);
-        console.mouse(0, at(Hit::Screenshot), false, false, None);
-        assert!(asked.try_iter().any(|a| matches!(a, Ask::Screenshot)));
+        console.mouse(0, at(&console, Hit::Inspector), false, false, None);
+        assert_eq!(console.ui.inspector, Some(false));
+        console.mouse(0, at(&console, Hit::Tab(Tab::Events)), false, false, None);
+        assert_eq!(console.ui.tab, Tab::Events);
+        console.mouse(0, at(&console, Hit::Screenshot), false, false, None);
+        assert!(
+            asked
+                .try_iter()
+                .any(|a| matches!(a, screen::Paint::Screenshot(_)))
+        );
     }
 
     #[test]
     fn the_events_tab_shows_the_newest() {
-        let (console, _asked) = console((140, 24));
-        console.ui().tab = Tab::Events;
+        let (mut console, _asked) = console((140, 24));
+        console.ui.tab = Tab::Events;
         let mut seen = seen();
         seen.events = (0..50)
             .map(|n| Event {
@@ -3181,7 +3213,7 @@ mod tests {
                 error: n == 49,
             })
             .collect();
-        let shown = text(&drawn(&console, &seen));
+        let shown = text(&drawn(&mut console, &seen));
         assert!(
             shown.contains("Event 49") && !shown.contains("Event 10 "),
             "{shown}"
@@ -3192,7 +3224,7 @@ mod tests {
             text: format!("screenshot saved: ~/{}/end.png", "folder/".repeat(10)),
             error: false,
         });
-        let shown = text(&drawn(&console, &seen));
+        let shown = text(&drawn(&mut console, &seen));
         assert!(shown.contains("01:02:04 Screenshot saved: ~/"), "{shown}");
         assert!(
             !shown.contains("fold\n") && !shown.contains(" er/"),
@@ -3201,9 +3233,15 @@ mod tests {
         assert!(shown.contains("end.png"), "{shown}");
     }
 
+    /// Where a button was drawn.
+    fn at(console: &Console, hit: Hit) -> (i32, i32) {
+        let r = console.ui.hits.iter().find(|(_, h)| *h == hit).unwrap().0;
+        (i32::from(r.x), i32::from(r.y))
+    }
+
     fn names(console: &Console) -> Vec<Hit> {
-        let ui = console.ui();
-        buttons(&console.about, &ui)
+        let ui = &console.ui;
+        buttons(&console.about, ui)
             .into_iter()
             .map(|b| b.0)
             .collect()
@@ -3227,7 +3265,7 @@ mod tests {
             names(&mac),
             [Sound, Record, Open, Screenshot, Connect, Inspector, Close]
         );
-        let (desktop, _) = of(Some(Kind::Windows), (200, 60), None);
+        let (mut desktop, _) = of(Some(Kind::Windows), (200, 60), None);
         assert_eq!(
             names(&desktop),
             [Sound, Record, Open, Screenshot, Inspector, Close]
@@ -3247,9 +3285,9 @@ mod tests {
         use Tab::*;
         let tabs_of = |kind: Option<Kind>| {
             let (console, _) = of(kind, (200, 60), None);
-            let side = kind.map(|k| Side::new(k, "x"));
-            let ui = console.ui();
-            tabs(&console.about, &ui, side.as_ref())
+            let side = kind.map(|k| Side::new(k, "x", None, Arc::new(|_| {})));
+            let ui = &console.ui;
+            tabs(&console.about, ui, side.as_ref())
         };
         assert_eq!(
             tabs_of(Some(Kind::Iphone)),
@@ -3269,16 +3307,16 @@ mod tests {
 
     #[test]
     fn tabs_that_do_not_fit_go_on_a_second_row() {
-        let (console, _) = console((200, 60));
-        console.ui().inspector = Some(true);
-        laid(&console);
+        let (mut console, _) = console((200, 60));
+        console.ui.inspector = Some(true);
+        laid(&mut console);
         // Drawn with a machine's side, so its tabs are all there.
-        let mut ui = console.ui();
-        let side = Side::new(Kind::Iphone, "x");
+        let ui = &mut console.ui;
+        let side = Side::new(Kind::Iphone, "x", None, Arc::new(|_| {}));
         let mut terminal = Terminal::new(TestBackend::new(200, 60)).unwrap();
         let mut hits = vec![];
         terminal
-            .draw(|f| hits = draw(f, &console.about, &ui, &seen(), Some(&side), None).hits)
+            .draw(|f| hits = draw(f, &console.about, ui, &seen(), Some(&side), None).hits)
             .unwrap();
         let rows: Vec<u16> = [Tab::Console, Tab::Logs]
             .iter()
@@ -3359,8 +3397,8 @@ mod tests {
 
     #[test]
     fn a_narrow_header_keeps_home_and_close() {
-        let (console, _asked) = of(Some(Kind::Android), (60, 40), None);
-        let shown = text(&drawn(&console, &seen()));
+        let (mut console, _asked) = of(Some(Kind::Android), (60, 40), None);
+        let shown = text(&drawn(&mut console, &seen()));
         let header = shown.lines().nth(1).unwrap().to_owned();
         assert!(header.contains('⌂') && header.contains('✕'), "{header}");
         assert!(!header.contains('⇪'), "{header}");
@@ -3368,116 +3406,103 @@ mod tests {
 
     #[test]
     fn the_prompt_takes_the_keys_and_opens_a_web_address_on_a_phone() {
-        let (console, _controls, mut asked) = wired(Kind::Iphone);
-        drawn(&console, &seen());
+        let (mut console, _controls, mut asked) = wired(Kind::Iphone);
+        drawn(&mut console, &seen());
         assert!(
             !console.key(&Input::Text("x".into())),
             "no prompt, keys are the machine's"
         );
-        let at = |hit: Hit| {
-            let r = console.ui().hits.iter().find(|(_, h)| *h == hit).unwrap().0;
-            (i32::from(r.x), i32::from(r.y))
-        };
-        console.mouse(0, at(Hit::Open), false, false, None);
+        console.mouse(0, at(&console, Hit::Open), false, false, None);
         assert!(console.key(&Input::Text("example.com/a".into())));
         assert!(console.key(&Input::Key(Key::Backspace)));
-        assert!(text(&drawn(&console, &seen())).contains("Open › example.com/"));
+        assert!(text(&drawn(&mut console, &seen())).contains("Open › example.com/"));
         assert!(console.key(&Input::Key(Key::Enter)));
-        assert_eq!(console.ui().prompt, None);
+        assert_eq!(console.ui.prompt, None);
         assert_eq!(
             asked.try_recv().unwrap(),
             json!({"type": "openUrl", "url": "https://example.com/"})
         );
         // Escape closes it, and sends nothing.
-        console.mouse(0, at(Hit::Open), false, false, None);
+        console.mouse(0, at(&console, Hit::Open), false, false, None);
         console.key(&Input::Text("x".into()));
         console.key(&Input::Key(Key::Escape));
-        assert_eq!(console.ui().prompt, None);
+        assert_eq!(console.ui.prompt, None);
         assert!(asked.try_recv().is_err());
     }
 
     #[test]
     fn the_buttons_send_what_limruns_do() {
-        let (console, mut controls, mut asked) = wired(Kind::Android);
-        drawn(&console, &seen());
-        let at = |hit: Hit| {
-            let r = console.ui().hits.iter().find(|(_, h)| *h == hit).unwrap().0;
-            (i32::from(r.x), i32::from(r.y))
-        };
+        let (mut console, mut controls, mut asked) = wired(Kind::Android);
+        drawn(&mut console, &seen());
         // Android turns by its own setting, through adbShell: nothing on the channel.
-        console.mouse(0, at(Hit::Rotate), false, false, None);
+        console.mouse(0, at(&console, Hit::Rotate), false, false, None);
         assert!(controls.try_recv().is_err());
-        console.mouse(0, at(Hit::Back), false, false, None);
+        console.mouse(0, at(&console, Hit::Back), false, false, None);
         assert_eq!(controls.try_recv().unwrap(), control::key(4)[0]);
         assert_eq!(controls.try_recv().unwrap(), control::key(4)[1]);
-        console.mouse(0, at(Hit::Sound), false, false, None);
+        console.mouse(0, at(&console, Hit::Sound), false, false, None);
         assert_eq!(
             asked.try_recv().unwrap(),
             json!({"type": "speakerAudio", "enabled": true})
         );
-        assert!(console.ui().sound);
+        assert!(console.ui.sound);
     }
 
     #[test]
     fn inspecting_points_at_elements_and_keeps_the_mouse_from_the_machine() {
-        let (console, _controls, _asked) = wired(Kind::Iphone);
-        drawn(&console, &seen());
-        let at = |hit: Hit| {
-            let r = console.ui().hits.iter().find(|(_, h)| *h == hit).unwrap().0;
-            (i32::from(r.x), i32::from(r.y))
-        };
+        let (mut console, _controls, _asked) = wired(Kind::Iphone);
+        drawn(&mut console, &seen());
         // The inspector hidden first: inspecting shows it.
-        console.ui().inspector = Some(false);
-        laid(&console);
-        assert_eq!(console.ui().parts.inspector.width, 0);
-        console.mouse(0, at(Hit::Inspect), false, false, None);
-        assert_eq!(console.ui().tab, Tab::Element);
-        laid(&console);
-        assert!(console.ui().parts.inspector.width > 0);
+        console.ui.inspector = Some(false);
+        laid(&mut console);
+        assert_eq!(console.ui.parts.inspector.width, 0);
+        console.mouse(0, at(&console, Hit::Inspect), false, false, None);
+        assert_eq!(console.ui.tab, Tab::Element);
+        laid(&mut console);
+        assert!(console.ui.parts.inspector.width > 0);
         let tree = json!({"frame": {"x": 0, "y": 0, "width": 400, "height": 800},
             "children": [{"frame": {"x": 0, "y": 0, "width": 200, "height": 100}, "AXLabel": "Search", "type": "Button"}]});
         console.heard(
             &json!({"type": "elementTreeResult", "id": "limview-tree-1", "json": tree.to_string()}),
         );
-        let p = console.ui().parts.picture;
+        let p = console.ui.parts.picture;
         let middle = (i32::from(p.x + p.width / 2), i32::from(p.y + p.height / 2));
         // A tenth across and down the device's screen: on the button.
         let device = Some((0.1, 0.1));
         assert_eq!(console.mouse(0, middle, false, false, device), Chrome::Used);
-        assert_eq!(console.ui().inspect.chosen, Some(0));
-        let marks = console.ui().inspect.marks();
+        assert_eq!(console.ui.inspect.chosen, Some(0));
+        let marks = console.ui.inspect.marks();
         assert_eq!(marks.len(), 2);
         assert_eq!((marks[0].width, marks[0].height), (0.5, 0.125));
-        assert!(text(&drawn(&console, &seen())).contains("Search"));
+        assert!(text(&drawn(&mut console, &seen())).contains("Search"));
         // Off again: the picture is the machine's.
-        console.mouse(0, at(Hit::Inspect), false, false, None);
+        console.mouse(0, at(&console, Hit::Inspect), false, false, None);
         assert_eq!(
             console.mouse(0, middle, false, false, device),
             Chrome::Picture
         );
-        assert!(console.ui().inspect.marks().is_empty());
+        assert!(console.ui.inspect.marks().is_empty());
     }
 
     #[test]
     fn the_inspector_is_dragged_wider() {
-        let (console, _asked) = console((200, 60));
-        drawn(&console, &seen());
-        let edge = console.ui().parts.inspector.x;
+        let (mut console, _asked) = console((200, 60));
+        drawn(&mut console, &seen());
+        let edge = console.ui.parts.inspector.x;
         let row = 20;
         console.mouse(0, (i32::from(edge), row), false, false, None);
         console.mouse(32, (150, row), false, false, None);
         console.mouse(0, (150, row), true, false, None);
-        let width = console.ui().inspector_width;
+        let width = console.ui.inspector_width;
         assert_eq!(width, 50);
         let area = Rect::new(0, 0, 200, 60);
         assert_eq!(arrange(area, None, width, None).inspector.width, 50);
         // The terminal made narrow mid-drag: the inspector keeps its least.
-        // Its own statement: the guard is let go before `mouse` locks.
-        let edge = i32::from(console.ui().parts.inspector.x);
+        let edge = i32::from(console.ui.parts.inspector.x);
         console.mouse(0, (edge, row), false, false, None);
-        console.ui().size = (50, 60);
+        console.ui.size = (50, 60);
         console.mouse(32, (10, row), false, false, None);
-        assert_eq!(console.ui().inspector_width, NARROWEST);
+        assert_eq!(console.ui.inspector_width, NARROWEST);
     }
 
     #[test]

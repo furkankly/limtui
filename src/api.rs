@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -167,42 +167,54 @@ pub enum Tunnel {
     Failed(String),
 }
 
-#[derive(Default)]
-struct Kept {
-    tunnel: Tunnel,
-    requests: VecDeque<Request>,
-    /// The tunnel whose requests are read.
-    reading: Option<String>,
-    events: bool,
-    network: bool,
+/// What the API's threads found, for the view to give it.
+pub enum Said {
+    Tunnel(Tunnel),
+    /// A request through a tunnel, by the tunnel's id.
+    Request(String, Request),
     /// limview started the device's event capture, and stops it.
-    events_started: bool,
+    EventsStarted,
 }
 
+/// What the machine's API tells beside the picture, owned by the view: the
+/// tunnel and its requests, and what reads them.
 pub struct Api {
     id: String,
-    reach: OnceLock<Arc<Reach>>,
-    kept: Mutex<Kept>,
-    closing: AtomicBool,
+    reach: Option<Arc<Reach>>,
+    tell: crate::Tell<Said>,
+    tunnel: Tunnel,
+    requests: VecDeque<Request>,
+    /// The tunnel whose requests are read, and what ends its reader.
+    reading: Option<(String, Arc<AtomicBool>)>,
+    events: bool,
+    network: bool,
+    events_started: bool,
+    closing: Arc<AtomicBool>,
 }
 
 impl Api {
-    pub fn new(id: &str) -> Arc<Self> {
-        Arc::new(Self {
+    /// `reach`: the machine's API, as `lim` told it when the view started.
+    /// `tell` gives the view what its threads find, for `take`.
+    pub fn new(id: &str, reach: Option<Arc<Reach>>, tell: crate::Tell<Said>) -> Self {
+        Self {
             id: id.to_owned(),
-            reach: OnceLock::new(),
-            kept: Mutex::default(),
-            closing: AtomicBool::new(false),
-        })
+            reach,
+            tell,
+            tunnel: Tunnel::default(),
+            requests: VecDeque::new(),
+            reading: None,
+            events: false,
+            network: false,
+            events_started: false,
+            closing: Arc::default(),
+        }
     }
 
     /// One whose API is known already, for tests.
     #[cfg(test)]
-    pub fn reached_with(record: &Value) -> Arc<Self> {
-        let api = Self::new("test");
+    pub fn reached_with(record: &Value) -> Self {
         let reach = Reach::from_record(record).unwrap();
-        api.seed(Arc::new(reach));
-        api
+        Self::new("test", Some(Arc::new(reach)), Arc::new(|_| {}))
     }
 
     /// Whether Limrun's console shows these for the kind: not for Windows.
@@ -210,60 +222,86 @@ impl Api {
         kind != Kind::Windows
     }
 
-    fn kept(&self) -> MutexGuard<'_, Kept> {
-        self.kept.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Gives it the machine's API, as `lim` told it when the view started.
-    pub fn seed(&self, reach: Arc<Reach>) {
-        let _ = self.reach.set(reach);
-    }
-
     /// The machine's API, as `lim` told it when the view started.
-    pub fn reach(&self) -> Result<Arc<Reach>, String> {
+    fn reach(&self) -> Result<Arc<Reach>, String> {
         self.reached()
             .ok_or_else(|| format!("lim gave no token for {}", self.id))
     }
 
     /// The machine's API, if `lim` told it.
     pub fn reached(&self) -> Option<Arc<Reach>> {
-        self.reach.get().cloned()
+        self.reach.clone()
     }
 
-    /// The apps on the device, as it lists them itself.
-    pub fn apps(&self) -> Result<Vec<crate::side::Installed>, String> {
-        let reach = self.reach()?;
-        let answer = ask(&reach, "listApps", json!({}))?;
-        Ok(crate::side::installed(&apps_in(&answer)))
+    /// Takes in what a thread of the API's found.
+    pub fn take(&mut self, said: Said) {
+        match said {
+            Said::Tunnel(tunnel) => {
+                let read = match &tunnel {
+                    Tunnel::Active {
+                        id,
+                        inspecting: true,
+                        ..
+                    } => Some(id.clone()),
+                    _ => None,
+                };
+                self.tunnel = tunnel;
+                // A tunnel no longer inspected, or another: its reader ends.
+                if self.reading.as_ref().map(|(id, _)| id) != read.as_ref() {
+                    if let Some((_, stop)) = self.reading.take() {
+                        stop.store(true, Relaxed);
+                    }
+                    if let Some(id) = read {
+                        let stop = Arc::new(AtomicBool::new(false));
+                        self.requests_of(id.clone(), stop.clone());
+                        self.reading = Some((id, stop));
+                    }
+                }
+            }
+            Said::Request(tunnel, request) => {
+                // Another tunnel's now, or none: not this one's.
+                if self.reading.as_ref().map(|(id, _)| id) != Some(&tunnel) {
+                    return;
+                }
+                if self.requests.len() == REQUESTS {
+                    self.requests.pop_front();
+                }
+                self.requests.push_back(request);
+            }
+            Said::EventsStarted => self.events_started = true,
+        }
     }
 
     /// Ends what it reads, at its next line, and the event capture it
     /// started.
-    pub fn stop(&self) {
+    pub fn stop(&mut self) {
         self.closing.store(true, Relaxed);
-        let started = std::mem::take(&mut self.kept().events_started);
+        if let Some((_, stop)) = self.reading.take() {
+            stop.store(true, Relaxed);
+        }
+        let started = std::mem::take(&mut self.events_started);
         if started && let Ok(reach) = self.reach() {
             let _ = ask_within(&reach, "stopEventCapture", json!({}), STOPPING);
         }
     }
 
     /// What is done on the device, as events of the journal's, from now on.
-    pub fn events(self: &Arc<Self>, journal: Arc<Journal>) {
-        if std::mem::replace(&mut self.kept().events, true) {
+    pub fn events(&mut self, journal: Journal) {
+        if std::mem::replace(&mut self.events, true) {
             return;
         }
-        let me = self.clone();
+        let (reach, closing, tell) = (self.reach(), self.closing.clone(), self.tell.clone());
         std::thread::spawn(move || {
             // Each read again replays what came before: told once.
             let mut newest = 0;
             let mut said = None;
-            while !me.closing.load(Relaxed) {
-                let read = me.reach().and_then(|reach| {
+            while !closing.load(Relaxed) {
+                let read = reach.clone().and_then(|reach| {
                     if start_events(&reach)? {
-                        me.kept().events_started = true;
+                        tell(Said::EventsStarted);
                     }
                     let url = reach.at("/session/events/events");
-                    sse(&url, &reach, &me.closing, |event, _, data| {
+                    sse(&url, &reach, &closing, |event, _, data| {
                         if event == "replayed" {
                             return;
                         }
@@ -296,52 +334,30 @@ impl Api {
         });
     }
 
-    /// Asks about the tunnel now and then, and reads its requests while one
+    /// Asks about the tunnel now and then: its requests are read while one
     /// is inspected.
-    pub fn network(self: &Arc<Self>) {
-        if std::mem::replace(&mut self.kept().network, true) {
+    pub fn network(&mut self) {
+        if std::mem::replace(&mut self.network, true) {
             return;
         }
-        let me = self.clone();
+        let (reach, closing, tell) = (self.reach(), self.closing.clone(), self.tell.clone());
         std::thread::spawn(move || {
-            while !me.closing.load(Relaxed) {
-                let tunnel = me.reach().and_then(|reach| tunnel(&reach));
-                let tunnel = tunnel.unwrap_or_else(Tunnel::Failed);
-                let read = match &tunnel {
-                    Tunnel::Active {
-                        id,
-                        inspecting: true,
-                        ..
-                    } => Some(id.clone()),
-                    _ => None,
-                };
-                let start = {
-                    let mut kept = me.kept();
-                    kept.tunnel = tunnel;
-                    let start = read.is_some() && kept.reading != read;
-                    // A tunnel no longer inspected, or another: its reader
-                    // ends.
-                    if kept.reading != read {
-                        kept.reading = read.clone();
-                    }
-                    start
-                };
-                if let (true, Some(tunnel)) = (start, read) {
-                    me.requests_of(tunnel);
-                }
+            while !closing.load(Relaxed) {
+                let tunnel = reach.clone().and_then(|reach| tunnel(&reach));
+                tell(Said::Tunnel(tunnel.unwrap_or_else(Tunnel::Failed)));
                 std::thread::sleep(TUNNEL);
             }
         });
     }
 
-    fn requests_of(self: &Arc<Self>, tunnel: String) {
-        let me = self.clone();
+    fn requests_of(&self, tunnel: String, stop: Arc<AtomicBool>) {
+        let (reach, tell) = (self.reach(), self.tell.clone());
         std::thread::spawn(move || {
             let path = format!("/tunnel/{}/inspection/events", escape(&tunnel));
             let mut last = 0;
-            while !me.closing.load(Relaxed) && me.kept().reading.as_ref() == Some(&tunnel) {
-                let _ = me.reach().and_then(|reach| {
-                    sse(&reach.at(&path), &reach, &me.closing, |_, _, data| {
+            while !stop.load(Relaxed) {
+                let _ = reach.clone().and_then(|reach| {
+                    sse(&reach.at(&path), &reach, &stop, |_, _, data| {
                         let Ok(v) = serde_json::from_str::<Value>(data) else {
                             return;
                         };
@@ -353,39 +369,32 @@ impl Api {
                         if v["type"] == "complete"
                             && let Some(request) = request(&v["data"])
                         {
-                            let mut kept = me.kept();
-                            // Another tunnel's now, or none: not this one's.
-                            if kept.reading.as_ref() != Some(&tunnel) {
-                                return;
-                            }
-                            if kept.requests.len() == REQUESTS {
-                                kept.requests.pop_front();
-                            }
-                            kept.requests.push_back(request);
+                            tell(Said::Request(tunnel.clone(), request));
                         }
                     })
                 });
-                std::thread::sleep(AGAIN);
+                if !stop.load(Relaxed) {
+                    std::thread::sleep(AGAIN);
+                }
             }
         });
     }
 
     /// The requests kept, as a HAR file: what browsers' tools open.
     pub fn har(&self) -> String {
-        let entries: Vec<Value> = self
-            .kept()
-            .requests
-            .iter()
-            .map(|r| r.entry.clone())
-            .collect();
-        har(entries)
+        har(self.requests.iter().map(|r| r.entry.clone()).collect())
     }
 
     /// The tunnel, and the newest requests, oldest first.
-    pub fn requests(&self) -> (Tunnel, Vec<Request>) {
-        let kept = self.kept();
-        (kept.tunnel.clone(), kept.requests.iter().cloned().collect())
+    pub fn requests(&self) -> (&Tunnel, &VecDeque<Request>) {
+        (&self.tunnel, &self.requests)
     }
+}
+
+/// The apps on the device, as it lists them itself.
+pub fn apps(reach: &Reach) -> Result<Vec<crate::side::Installed>, String> {
+    let answer = ask(reach, "listApps", json!({}))?;
+    Ok(crate::side::installed(&apps_in(&answer)))
 }
 
 /// An event of the device's in a line, as Limrun's console says it.
@@ -1172,15 +1181,12 @@ pub fn logcat(
     reach: &Reach,
     tail: usize,
     stop: &AtomicBool,
-    kept: &Logcat,
+    cursor: &mut Cursor,
+    told_run: &mut dyn FnMut(Option<&str>),
     each: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
     // Where the last run got to, should this be a run again after one ended.
-    let (mut since, mut at_since) = kept
-        .cursor
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let (mut since, mut at_since) = std::mem::take(cursor);
     while !stop.load(Relaxed) {
         let from = since.clone().unwrap_or_else(|| tail.to_string());
         let run = post(reach, "/logcat", &json!({ "args": ["-T", from] }))?;
@@ -1189,7 +1195,7 @@ pub fn logcat(
             .filter(|id| !id.is_empty())
             .ok_or("the machine started no logcat")?
             .to_owned();
-        *kept.run.lock().unwrap_or_else(|e| e.into_inner()) = Some(run.clone());
+        told_run(Some(&run));
         let failed = get(
             &reach.at(&format!("/logcat/{}/events", escape(&run))),
             reach,
@@ -1224,17 +1230,10 @@ pub fn logcat(
             });
             failed.map_or(Ok(()), Err)
         });
-        *kept.cursor.lock().unwrap_or_else(|e| e.into_inner()) = (since.clone(), at_since.clone());
+        *cursor = (since.clone(), at_since.clone());
         // Its run ends with it, as `lim` ends it.
-        if kept
-            .run
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-            .is_some()
-        {
-            delete(reach, &format!("/logcat/{}", escape(&run)));
-        }
+        told_run(None);
+        delete(reach, &format!("/logcat/{}", escape(&run)));
         failed.map_err(|why| reach.scrub(&why))?;
         if !stop.load(Relaxed) {
             std::thread::sleep(Duration::from_secs(1));
@@ -1243,21 +1242,14 @@ pub fn logcat(
     Ok(())
 }
 
-/// An Android's log as read so far: where to go on from, and the run on the
-/// machine now, ended when the view closes.
-#[derive(Default)]
-pub struct Logcat {
-    cursor: Mutex<(Option<String>, Vec<String>)>,
-    run: Mutex<Option<String>>,
-}
+/// Where an Android's log got to: the newest line's time, and the lines
+/// at that time, told already.
+pub type Cursor = (Option<String>, Vec<String>);
 
-/// Ends the logcat run on the machine, at once: its reader may wait on a
+/// Ends a logcat run on the machine, at once: its reader may wait on a
 /// quiet log, and the view does not.
-pub fn end_logcat(reach: &Reach, kept: &Logcat) {
-    let run = kept.run.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(run) = run {
-        delete(reach, &format!("/logcat/{}", escape(&run)));
-    }
+pub fn end_logcat(reach: &Reach, run: &str) {
+    delete(reach, &format!("/logcat/{}", escape(run)));
 }
 
 /// The app a capture already runs for, in the machine's refusal.
@@ -1267,38 +1259,35 @@ fn already_for(why: &str) -> Option<String> {
     Some(app.trim_end_matches(['.', ',', ';', ':']).to_owned())
 }
 
-/// The capture limview started, by the reader it is for, and its app.
-pub type Capture = Mutex<Option<(u64, String)>>;
-
 /// Starts an Android app's log capture, as `lim android app-log --follow`
-/// does: one runs at a time. One limview started, for another app, is
-/// stopped first; one for this app is joined, and is the new reader's from
-/// then on. `ours` is held throughout, so a start and a stop are never told
-/// apart from what they did. Which reader it is: only it stops the capture.
-fn capture(reach: &Reach, app: &str, ours: &Capture) -> Result<u64, String> {
-    static READERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let me = READERS.fetch_add(1, Relaxed);
-    let mut ours = ours.lock().unwrap_or_else(|e| e.into_inner());
+/// does: one runs at a time. `ours`: the app of the one limview started, if
+/// one runs. One for another app is stopped first; one for this app is
+/// joined. `captured` is told the app of the capture limview has from then
+/// on, or none where it joined one not its own.
+fn capture(
+    reach: &Reach,
+    app: &str,
+    mut ours: Option<&str>,
+    captured: &mut dyn FnMut(Option<&str>),
+) -> Result<(), String> {
     for _ in 0..2 {
         let why = match ask(reach, "startAppLogCapture", json!({ "bundleId": app })) {
             Ok(_) => {
-                *ours = Some((me, app.to_owned()));
-                return Ok(me);
+                captured(Some(app));
+                return Ok(());
             }
             Err(why) => why,
         };
-        let started = ours.as_ref().map(|(_, a)| a.as_str());
         match already_for(&why) {
             // Ours: this reader's now. Another's: read, never stopped.
             Some(active) if active == app => {
-                if started == Some(app) {
-                    *ours = Some((me, app.to_owned()));
-                }
-                return Ok(me);
+                captured((ours == Some(app)).then_some(app));
+                return Ok(());
             }
-            Some(active) if started == Some(active.as_str()) => {
+            Some(active) if ours == Some(active.as_str()) => {
                 let _ = ask(reach, "stopAppLogCapture", json!({}));
-                *ours = None;
+                ours = None;
+                captured(None);
             }
             Some(active) => {
                 return Err(format!(
@@ -1311,17 +1300,10 @@ fn capture(reach: &Reach, app: &str, ours: &Capture) -> Result<u64, String> {
     Err("the app's log capture would not start".into())
 }
 
-/// Stops the app log capture limview started, if one runs: only `reader`'s
-/// where one is named, as one started since is another reader's.
-pub fn stop_capture(reach: &Reach, ours: &Capture, reader: Option<u64>) {
-    let mut ours = ours.lock().unwrap_or_else(|e| e.into_inner());
-    if ours
-        .as_ref()
-        .is_some_and(|(started, _)| reader.is_none_or(|r| *started == r))
-    {
-        let _ = ask_within(reach, "stopAppLogCapture", json!({}), STOPPING);
-        *ours = None;
-    }
+/// Stops the app log capture that runs: limview's, as only the view that
+/// started one asks.
+pub fn stop_capture(reach: &Reach) {
+    let _ = ask_within(reach, "stopAppLogCapture", json!({}), STOPPING);
 }
 
 /// An app's output, a line at a time, till `stop`: an iPhone's or a Mac's
@@ -1330,7 +1312,8 @@ pub fn stop_capture(reach: &Reach, ours: &Capture, reader: Option<u64>) {
 pub fn app_log(
     reach: &Reach,
     app: &str,
-    ours: &Capture,
+    ours: Option<&str>,
+    captured: &mut dyn FnMut(Option<&str>),
     stop: &AtomicBool,
     each: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
@@ -1342,7 +1325,7 @@ pub fn app_log(
             }
         });
     }
-    let me = capture(reach, app, ours)?;
+    capture(reach, app, ours, captured)?;
     let (mut newest, mut at_newest) = (0, Vec::<String>::new());
     let read = follow(reach, "/session/applogs/events", stop, |event, data| {
         if event == OPENED || event == "replayed" {
@@ -1367,7 +1350,7 @@ pub fn app_log(
         at_newest.push(line.to_owned());
         each(line);
     });
-    stop_capture(reach, ours, Some(me));
+    // The view stops the capture, if it is still its.
     read
 }
 

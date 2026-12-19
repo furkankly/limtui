@@ -6,8 +6,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -52,8 +52,68 @@ pub struct Installed {
     pub yours: bool,
 }
 
-#[derive(Default)]
-struct Kept {
+/// Which stream a line came from: the device's log, the apps' numbers, or
+/// an app's output, by the watch it was read for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Logs,
+    Perf,
+    Output(u64),
+}
+
+/// What the side's threads found, for the view to give it.
+pub enum Said {
+    Line(Stream, String),
+    /// A stream ended by itself, and why.
+    Ended(Stream, String),
+    /// A stream ended because it was asked to.
+    Stopped(Stream),
+    Installed(Result<Vec<Installed>, String>),
+    /// The device's time as its log began.
+    CrashSince(String),
+    /// Where an Android's log got to, to go on from.
+    LogcatAt(api::Cursor),
+    /// The logcat run on the machine now, or none.
+    LogcatRun(Option<String>),
+    /// The watch whose reader has the app log capture limview started, and
+    /// the app; None for one it joined that is not limview's.
+    Captured(u64, Option<String>),
+}
+
+/// The same app's crash told once in this long: a crash is logged by more
+/// than one part of the system.
+const CRASH_ONCE: Duration = Duration::from_secs(10);
+
+/// How long an ended stream waits to start again.
+const AGAIN: Duration = Duration::from_secs(10);
+
+/// Whether a stream starts now: not while it runs, nor just after it ended.
+fn starts(running: &mut bool, ended_at: Option<Instant>) -> bool {
+    if *running || ended_at.is_some_and(|t| t.elapsed() < AGAIN) {
+        return false;
+    }
+    *running = true;
+    true
+}
+
+/// The machine, for what is asked of it on threads of their own: `lim`'s
+/// commands and the machine's API.
+#[derive(Clone)]
+pub struct Device {
+    kind: Kind,
+    id: String,
+    /// Where the machine's API is, and its token, as `lim` gave them when
+    /// the view started: a Windows machine has it too.
+    reach: Option<Arc<Reach>>,
+}
+
+/// What the console reads beside the picture, owned by the view: what the
+/// streams said, and what reads them.
+pub struct Side {
+    device: Device,
+    tell: crate::Tell<Said>,
+    /// The machine's own API serves its apps: not a Windows machine's.
+    lists_apps: bool,
     logs: VecDeque<String>,
     logging: bool,
     apps: HashMap<String, App>,
@@ -91,40 +151,13 @@ struct Kept {
     logs_ended_at: Option<Instant>,
     perf_ended_at: Option<Instant>,
     /// What ends each stream read.
-    running: Vec<Arc<AtomicBool>>,
-}
-
-/// The same app's crash told once in this long: a crash is logged by more
-/// than one part of the system.
-const CRASH_ONCE: Duration = Duration::from_secs(10);
-
-/// How long an ended stream waits to start again.
-const AGAIN: Duration = Duration::from_secs(10);
-
-/// Whether a stream starts now: not while it runs, nor just after it ended.
-fn starts(running: &mut bool, ended_at: Option<Instant>) -> bool {
-    if *running || ended_at.is_some_and(|t| t.elapsed() < AGAIN) {
-        return false;
-    }
-    *running = true;
-    true
-}
-
-pub struct Side {
-    kind: Kind,
-    id: String,
-    kept: Arc<Mutex<Kept>>,
-    /// The machine's own API, where the device is asked as Limrun's console
-    /// asks it.
-    api: std::sync::OnceLock<Arc<crate::api::Api>>,
-    /// Where the machine's API is, and its token, as `lim` gave them when
-    /// the view started: a Windows machine has it too.
-    reach: std::sync::OnceLock<Arc<Reach>>,
-    /// The app whose log capture limview started, on an Android: one runs
-    /// at a time.
-    capture: Arc<api::Capture>,
-    /// An Android's log as read so far, and its run on the machine.
-    logcat: Arc<api::Logcat>,
+    running: Vec<(Stream, Arc<AtomicBool>)>,
+    /// Where an Android's log got to, and its logcat run on the machine.
+    logcat_at: api::Cursor,
+    logcat_run: Option<String>,
+    /// The app log capture limview started, on an Android, by the watch
+    /// whose reader has it: one runs at a time.
+    capture: Option<(u64, String)>,
 }
 
 /// What each kind of machine streams: its log, and its apps' numbers.
@@ -139,7 +172,7 @@ fn streams(kind: Kind) -> (Option<&'static str>, bool) {
 
 /// An iPhone's clipboard, through `simctl` on its machine, as `lim ios
 /// clipboard` does.
-impl crate::clipboard::Pasteboard for Side {
+impl crate::clipboard::Pasteboard for Device {
     fn get(&self) -> Result<String, String> {
         let text = api::simctl(&*self.reach()?, &["pbpaste", "booted"], None)?;
         Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned())
@@ -150,319 +183,18 @@ impl crate::clipboard::Pasteboard for Side {
     }
 }
 
-impl Side {
-    pub fn new(kind: Kind, id: &str) -> Self {
-        Self {
-            kind,
-            id: id.to_owned(),
-            kept: Arc::default(),
-            api: std::sync::OnceLock::new(),
-            reach: std::sync::OnceLock::new(),
-            capture: Arc::default(),
-            logcat: Arc::default(),
-        }
-    }
-
+impl Device {
     /// The machine's API, as `lim` told it when the view started.
     fn reach(&self) -> Result<Arc<Reach>, String> {
         self.reach
-            .get()
-            .cloned()
+            .clone()
             .ok_or_else(|| format!("lim gave no token for {}", self.id))
-    }
-
-    /// Gives it the machine's API and token.
-    pub fn reach_with(&self, reach: Arc<Reach>) {
-        let _ = self.reach.set(reach);
     }
 
     /// Runs a command on an Android, as `lim android adb-shell` does: what
     /// it printed.
     pub fn shell(&self, command: &str) -> Result<String, String> {
         api::shell(&*self.reach()?, command)
-    }
-
-    /// Asks the device through its own API where it can.
-    pub fn with_api(&self, api: Arc<crate::api::Api>) {
-        let _ = self.api.set(api);
-    }
-
-    fn kept(&self) -> MutexGuard<'_, Kept> {
-        self.kept.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    pub fn has_logs(&self) -> bool {
-        streams(self.kind).0.is_some()
-    }
-
-    pub fn has_perf(&self) -> bool {
-        streams(self.kind).1
-    }
-
-    /// Starts the machine's log, once.
-    pub fn logs(&self) {
-        let Some(_) = streams(self.kind).0 else {
-            return;
-        };
-        {
-            let mut kept = self.kept();
-            let ended_at = kept.logs_ended_at;
-            if !starts(&mut kept.logging, ended_at) {
-                return;
-            }
-            kept.logs_ended = None;
-        }
-        // Read again after it ended, the log goes on from where it got to:
-        // crashes count from the device's time when it was first read.
-        let first = self.kept().crash_since.is_none();
-        if self.kind == Kind::Android && first {
-            // Asked apart: the log's start does not wait for it.
-            let (kept, reach) = (self.kept.clone(), self.reach());
-            std::thread::spawn(move || {
-                let Ok(said) = reach.and_then(|r| api::shell(&r, "date '+%m-%d %H:%M:%S'")) else {
-                    return;
-                };
-                let now = said.lines().map(str::trim).rfind(|l| stamped(l).is_some());
-                if let Some(now) = now {
-                    kept.lock().unwrap_or_else(|e| e.into_inner()).crash_since =
-                        Some(now.to_owned());
-                }
-            });
-        }
-        let (kind, logcat) = (self.kind, self.logcat.clone());
-        self.follow(
-            move |reach, stop, each| match kind {
-                Kind::Iphone => api::syslog(reach, stop, each),
-                _ => api::logcat(reach, LINES, stop, &logcat, each),
-            },
-            move |kept, line| {
-                let line = plain(line);
-                let crash = crashed(kind, &line, &mut kept.fatal);
-                if let Some(app) = crash.filter(|_| new(kind, &line, kept.crash_since.as_deref())) {
-                    let again = kept
-                        .crashed_at
-                        .get(&app)
-                        .is_some_and(|at| at.elapsed() < CRASH_ONCE);
-                    if !again {
-                        kept.crashed_at.insert(app.clone(), Instant::now());
-                        kept.crashes.push(app);
-                    }
-                }
-                let line = short(&line);
-                if let Some(file) = kept.logs_file.as_mut() {
-                    let _ = writeln!(file, "{line}");
-                }
-                if kept.logs.len() == LINES {
-                    kept.logs.pop_front();
-                }
-                kept.logs.push_back(line);
-            },
-            |kept, said| {
-                kept.logs_ended = Some(said);
-                (kept.logging, kept.logs_ended_at) = (false, Some(Instant::now()));
-            },
-        );
-    }
-
-    /// Starts the apps' numbers, a sample of each a second, once.
-    pub fn perf(&self) {
-        if !self.has_perf() {
-            return;
-        }
-        {
-            let mut kept = self.kept();
-            let ended_at = kept.perf_ended_at;
-            if !starts(&mut kept.measuring, ended_at) {
-                return;
-            }
-            kept.perf_ended = None;
-        }
-        self.follow(
-            api::performance,
-            |kept, line| {
-                if let Some(app) = serde_json::from_str(line).ok().as_ref().and_then(sample) {
-                    let history = kept.history.entry(app.name.clone()).or_default();
-                    if history.len() == HISTORY {
-                        history.pop_front();
-                    }
-                    history.push_back((app.cpu, app.memory));
-                    kept.apps.insert(app.name.clone(), app);
-                }
-            },
-            |kept, said| {
-                kept.perf_ended = Some(said);
-                (kept.measuring, kept.perf_ended_at) = (false, Some(Instant::now()));
-            },
-        );
-    }
-
-    /// The apps on the device, as it lists them, asked in the background:
-    /// again after a while, sooner after a failure.
-    pub fn installed(&self) -> Option<Result<Vec<Installed>, String>> {
-        let mut kept = self.kept();
-        let fresh = match (&kept.installed, kept.listed_at) {
-            (Some(Ok(_)), Some(at)) => at.elapsed() < RELIST,
-            (Some(Err(_)), Some(at)) => at.elapsed() < AGAIN,
-            _ => false,
-        };
-        if !fresh && !kept.listing {
-            kept.listing = true;
-            let (api, kept, kind) = (self.api.get().cloned(), self.kept.clone(), self.kind);
-            std::thread::spawn(move || {
-                let apps = match api {
-                    Some(api) => api.apps(),
-                    None => Err(format!("the {} machine lists no apps", kind.name())),
-                };
-                let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
-                (kept.installed, kept.listing) = (Some(apps), false);
-                kept.listed_at = Some(Instant::now());
-            });
-        }
-        kept.installed.clone()
-    }
-
-    /// Follows one app's output, in place of the one followed before.
-    pub fn watch(&self, app: &str) {
-        let watch = {
-            let mut kept = self.kept();
-            if kept.watching.as_deref() == Some(app) && kept.output_ended.is_none() {
-                return;
-            }
-            kept.watch += 1;
-            kept.watching = Some(app.to_owned());
-            kept.output.clear();
-            kept.output_ended = None;
-            if let Some(before) = kept.watcher.take() {
-                before.store(true, Relaxed);
-            }
-            kept.watch
-        };
-        let (app, capture) = (app.to_owned(), self.capture.clone());
-        let stop = self.follow(
-            move |reach, stop, each| api::app_log(reach, &app, &capture, stop, each),
-            move |kept, line| {
-                if kept.watch != watch {
-                    return;
-                }
-                let line = output_line(line);
-                if let Some((_, file)) = kept.output_file.as_mut().filter(|(w, _)| *w == watch) {
-                    let _ = writeln!(file, "{line}");
-                }
-                if kept.output.len() == LINES {
-                    kept.output.pop_front();
-                }
-                kept.output.push_back(line);
-            },
-            move |kept, said| {
-                if kept.watch == watch {
-                    kept.output_ended = Some(said);
-                }
-            },
-        );
-        self.kept().watcher = Some(stop);
-    }
-
-    /// The app followed, its newest lines, and why it ended if it did.
-    pub fn output(&self, count: usize) -> (Option<String>, Vec<String>, Option<String>) {
-        let kept = self.kept();
-        let from = kept.output.len().saturating_sub(count);
-        (
-            kept.watching.clone(),
-            kept.output.iter().skip(from).cloned().collect(),
-            kept.output_ended.clone(),
-        )
-    }
-
-    /// Writes the followed app's output to `path`, and what it says after as
-    /// it comes.
-    pub fn save_output(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let mut kept = self.kept();
-        let mut file = std::fs::File::create(path)?;
-        for line in &kept.output {
-            writeln!(file, "{line}")?;
-        }
-        kept.output_file = Some((kept.watch, file));
-        Ok(())
-    }
-
-    /// Writes the device's log to `path`, and what it says after as it comes.
-    pub fn save_logs(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let mut kept = self.kept();
-        let mut file = std::fs::File::create(path)?;
-        for line in &kept.logs {
-            writeln!(file, "{line}")?;
-        }
-        kept.logs_file = Some(file);
-        Ok(())
-    }
-
-    /// The apps seen to crash since last asked.
-    pub fn crashes(&self) -> Vec<String> {
-        std::mem::take(&mut self.kept().crashes)
-    }
-
-    /// Whether the device's log is watched for crashes: a phone's.
-    pub fn watches_crashes(&self) -> bool {
-        self.has_logs()
-    }
-
-    /// Clears what the followed app said, as Limrun's Clear console does.
-    pub fn clear_output(&self) {
-        self.kept().output.clear();
-    }
-
-    /// An app's CPU and memory, a sample a second, oldest first.
-    pub fn history(&self, app: &str) -> Vec<(f64, Option<f64>)> {
-        self.kept()
-            .history
-            .get(app)
-            .map(|h| h.iter().copied().collect())
-            .unwrap_or_default()
-    }
-
-    /// Reads one of the machine's streams on a thread of its own, till what
-    /// it returns is set: `read` is given the machine's API, that flag, and
-    /// where each line goes. Why it ended is told unless it was ended.
-    fn follow(
-        &self,
-        read: impl FnOnce(&Reach, &AtomicBool, &mut dyn FnMut(&str)) -> Result<(), String>
-        + Send
-        + 'static,
-        each: impl Fn(&mut Kept, &str) + Send + 'static,
-        ended: impl Fn(&mut Kept, String) + Send + 'static,
-    ) -> Arc<AtomicBool> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (kept, flag, reach) = (self.kept.clone(), stop.clone(), self.reach());
-        self.kept().running.push(stop.clone());
-        std::thread::spawn(move || {
-            let lock = || kept.lock().unwrap_or_else(|e| e.into_inner());
-            let said =
-                reach.and_then(|reach| read(&reach, &flag, &mut |line| each(&mut lock(), line)));
-            let mut kept = lock();
-            kept.running.retain(|f| !Arc::ptr_eq(f, &flag));
-            if !flag.load(Relaxed) {
-                ended(&mut kept, said.err().unwrap_or_else(|| "it ended".into()));
-            }
-        });
-        stop
-    }
-
-    /// The newest log lines, oldest first, and why it ended if it did.
-    pub fn log_lines(&self, count: usize) -> (Vec<String>, Option<String>) {
-        let kept = self.kept();
-        let from = kept.logs.len().saturating_sub(count);
-        (
-            kept.logs.iter().skip(from).cloned().collect(),
-            kept.logs_ended.clone(),
-        )
-    }
-
-    /// The apps, busiest first, and why the numbers ended if they did.
-    pub fn apps(&self) -> (Vec<App>, Option<String>) {
-        let kept = self.kept();
-        let mut apps: Vec<App> = kept.apps.values().cloned().collect();
-        apps.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(a.name.cmp(&b.name)));
-        (apps, kept.perf_ended.clone())
     }
 
     /// Runs `lim <kind> <args> --id <id>` to its end: what it printed, or why
@@ -510,32 +242,385 @@ impl Side {
         };
         api::run(&*self.reach()?, &command)
     }
+}
 
-    /// Ends every stream, and the app log capture limview started.
-    pub fn stop(&self) {
-        for stop in self.kept().running.drain(..) {
+impl Side {
+    /// `tell` gives the view what the side's threads find, for `take`.
+    pub fn new(kind: Kind, id: &str, reach: Option<Arc<Reach>>, tell: crate::Tell<Said>) -> Self {
+        Self {
+            device: Device {
+                kind,
+                id: id.to_owned(),
+                reach,
+            },
+            tell,
+            lists_apps: api::Api::serves(kind),
+            logs: VecDeque::new(),
+            logging: false,
+            apps: HashMap::new(),
+            history: HashMap::new(),
+            measuring: false,
+            installed: None,
+            listed_at: None,
+            listing: false,
+            watching: None,
+            output: VecDeque::new(),
+            output_ended: None,
+            watch: 0,
+            watcher: None,
+            output_file: None,
+            logs_file: None,
+            crashes: vec![],
+            crashed_at: HashMap::new(),
+            fatal: false,
+            crash_since: None,
+            logs_ended: None,
+            perf_ended: None,
+            logs_ended_at: None,
+            perf_ended_at: None,
+            running: vec![],
+            logcat_at: api::Cursor::default(),
+            logcat_run: None,
+            capture: None,
+        }
+    }
+
+    /// The machine, for a thread of its own.
+    pub fn device(&self) -> Device {
+        self.device.clone()
+    }
+
+    fn kind(&self) -> Kind {
+        self.device.kind
+    }
+
+    pub fn has_logs(&self) -> bool {
+        streams(self.kind()).0.is_some()
+    }
+
+    pub fn has_perf(&self) -> bool {
+        streams(self.kind()).1
+    }
+
+    /// Takes in what a thread of the side's found.
+    pub fn take(&mut self, said: Said) {
+        match said {
+            Said::Line(Stream::Logs, line) => self.log_line(&line),
+            Said::Line(Stream::Perf, line) => {
+                if let Some(app) = serde_json::from_str(&line).ok().as_ref().and_then(sample) {
+                    let history = self.history.entry(app.name.clone()).or_default();
+                    if history.len() == HISTORY {
+                        history.pop_front();
+                    }
+                    history.push_back((app.cpu, app.memory));
+                    self.apps.insert(app.name.clone(), app);
+                }
+            }
+            Said::Line(Stream::Output(watch), line) => {
+                if self.watch != watch {
+                    return;
+                }
+                let line = output_line(&line);
+                if let Some((_, file)) = self.output_file.as_mut().filter(|(w, _)| *w == watch) {
+                    let _ = writeln!(file, "{line}");
+                }
+                if self.output.len() == LINES {
+                    self.output.pop_front();
+                }
+                self.output.push_back(line);
+            }
+            Said::Ended(stream, why) => {
+                self.running.retain(|(s, _)| *s != stream);
+                match stream {
+                    Stream::Logs => {
+                        self.logs_ended = Some(why);
+                        (self.logging, self.logs_ended_at) = (false, Some(Instant::now()));
+                    }
+                    Stream::Perf => {
+                        self.perf_ended = Some(why);
+                        (self.measuring, self.perf_ended_at) = (false, Some(Instant::now()));
+                    }
+                    Stream::Output(watch) => {
+                        if self.watch == watch {
+                            self.output_ended = Some(why);
+                        }
+                        self.let_go_capture(watch);
+                    }
+                }
+            }
+            Said::Stopped(stream) => {
+                self.running.retain(|(s, _)| *s != stream);
+                if let Stream::Output(watch) = stream {
+                    self.let_go_capture(watch);
+                }
+            }
+            Said::Installed(apps) => {
+                (self.installed, self.listing) = (Some(apps), false);
+                self.listed_at = Some(Instant::now());
+            }
+            Said::CrashSince(now) => self.crash_since = Some(now),
+            Said::LogcatAt(cursor) => self.logcat_at = cursor,
+            Said::LogcatRun(run) => self.logcat_run = run,
+            Said::Captured(watch, Some(app)) => self.capture = Some((watch, app)),
+            Said::Captured(watch, None) => {
+                if self.capture.as_ref().is_some_and(|(w, _)| *w == watch) {
+                    self.capture = None;
+                }
+            }
+        }
+    }
+
+    /// A line of the device's log: kept, written where it is saved, and
+    /// read for crashes.
+    fn log_line(&mut self, line: &str) {
+        let kind = self.kind();
+        let line = plain(line);
+        let crash = crashed(kind, &line, &mut self.fatal);
+        if let Some(app) = crash.filter(|_| new(kind, &line, self.crash_since.as_deref())) {
+            let again = self
+                .crashed_at
+                .get(&app)
+                .is_some_and(|at| at.elapsed() < CRASH_ONCE);
+            if !again {
+                self.crashed_at.insert(app.clone(), Instant::now());
+                self.crashes.push(app);
+            }
+        }
+        let line = short(&line);
+        if let Some(file) = self.logs_file.as_mut() {
+            let _ = writeln!(file, "{line}");
+        }
+        if self.logs.len() == LINES {
+            self.logs.pop_front();
+        }
+        self.logs.push_back(line);
+    }
+
+    /// The reader for `watch` ended: the capture it has is stopped, on a
+    /// thread of its own. One a newer watch has is that one's.
+    fn let_go_capture(&mut self, watch: u64) {
+        if self.capture.as_ref().is_none_or(|(w, _)| *w != watch) {
+            return;
+        }
+        self.capture = None;
+        if let Some(reach) = self.device.reach.clone() {
+            std::thread::spawn(move || api::stop_capture(&reach));
+        }
+    }
+
+    /// Starts the machine's log, once.
+    pub fn logs(&mut self) {
+        if !self.has_logs() {
+            return;
+        }
+        if !starts(&mut self.logging, self.logs_ended_at) {
+            return;
+        }
+        self.logs_ended = None;
+        // Read again after it ended, the log goes on from where it got to:
+        // crashes count from the device's time when it was first read.
+        let kind = self.kind();
+        if kind == Kind::Android && self.crash_since.is_none() {
+            // Asked apart: the log's start does not wait for it.
+            let (device, tell) = (self.device(), self.tell.clone());
+            std::thread::spawn(move || {
+                let Ok(said) = device.shell("date '+%m-%d %H:%M:%S'") else {
+                    return;
+                };
+                let now = said.lines().map(str::trim).rfind(|l| stamped(l).is_some());
+                if let Some(now) = now {
+                    tell(Said::CrashSince(now.to_owned()));
+                }
+            });
+        }
+        let (from, tell) = (self.logcat_at.clone(), self.tell.clone());
+        self.follow(Stream::Logs, move |reach, stop, each| match kind {
+            Kind::Iphone => api::syslog(reach, stop, each),
+            _ => {
+                let mut cursor = from;
+                let run = &mut |run: Option<&str>| tell(Said::LogcatRun(run.map(str::to_owned)));
+                let read = api::logcat(reach, LINES, stop, &mut cursor, run, each);
+                tell(Said::LogcatAt(cursor));
+                read
+            }
+        });
+    }
+
+    /// Starts the apps' numbers, a sample of each a second, once.
+    pub fn perf(&mut self) {
+        if !self.has_perf() || !starts(&mut self.measuring, self.perf_ended_at) {
+            return;
+        }
+        self.perf_ended = None;
+        self.follow(Stream::Perf, api::performance);
+    }
+
+    /// The apps on the device, as it lists them, asked in the background:
+    /// again after a while, sooner after a failure.
+    pub fn installed(&mut self) -> Option<&Result<Vec<Installed>, String>> {
+        let fresh = match (&self.installed, self.listed_at) {
+            (Some(Ok(_)), Some(at)) => at.elapsed() < RELIST,
+            (Some(Err(_)), Some(at)) => at.elapsed() < AGAIN,
+            _ => false,
+        };
+        if !fresh && !self.listing {
+            self.listing = true;
+            let (reach, tell) = (self.device.reach.clone(), self.tell.clone());
+            let (kind, lists) = (self.kind(), self.lists_apps);
+            std::thread::spawn(move || {
+                let apps = match reach.filter(|_| lists) {
+                    Some(reach) => api::apps(&reach),
+                    None => Err(format!("the {} machine lists no apps", kind.name())),
+                };
+                tell(Said::Installed(apps));
+            });
+        }
+        self.installed.as_ref()
+    }
+
+    /// The apps as last listed, without asking again.
+    pub fn listed(&self) -> Option<&Result<Vec<Installed>, String>> {
+        self.installed.as_ref()
+    }
+
+    /// Follows one app's output, in place of the one followed before.
+    pub fn watch(&mut self, app: &str) {
+        if self.watching.as_deref() == Some(app) && self.output_ended.is_none() {
+            return;
+        }
+        self.watch += 1;
+        self.watching = Some(app.to_owned());
+        self.output.clear();
+        self.output_ended = None;
+        if let Some(before) = self.watcher.take() {
+            before.store(true, Relaxed);
+        }
+        let watch = self.watch;
+        // The capture limview started goes to this reader: the one before
+        // no longer stops it when it ends.
+        let ours = self.capture.take().map(|(_, app)| app);
+        let (app, tell) = (app.to_owned(), self.tell.clone());
+        let stop = self.follow(Stream::Output(watch), move |reach, stop, each| {
+            let captured = &mut |app: Option<&str>| {
+                tell(Said::Captured(watch, app.map(str::to_owned)));
+            };
+            api::app_log(reach, &app, ours.as_deref(), captured, stop, each)
+        });
+        self.watcher = Some(stop);
+    }
+
+    /// The app followed, its newest lines, and why it ended if it did.
+    pub fn output(&self, count: usize) -> (Option<&str>, Vec<&str>, Option<&str>) {
+        let from = self.output.len().saturating_sub(count);
+        (
+            self.watching.as_deref(),
+            self.output.iter().skip(from).map(String::as_str).collect(),
+            self.output_ended.as_deref(),
+        )
+    }
+
+    /// Writes the followed app's output to `path`, and what it says after as
+    /// it comes.
+    pub fn save_output(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        let mut file = std::fs::File::create(path)?;
+        for line in &self.output {
+            writeln!(file, "{line}")?;
+        }
+        self.output_file = Some((self.watch, file));
+        Ok(())
+    }
+
+    /// Writes the device's log to `path`, and what it says after as it comes.
+    pub fn save_logs(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        let mut file = std::fs::File::create(path)?;
+        for line in &self.logs {
+            writeln!(file, "{line}")?;
+        }
+        self.logs_file = Some(file);
+        Ok(())
+    }
+
+    /// The apps seen to crash since last asked.
+    pub fn crashes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.crashes)
+    }
+
+    /// Whether the device's log is watched for crashes: a phone's.
+    pub fn watches_crashes(&self) -> bool {
+        self.has_logs()
+    }
+
+    /// Clears what the followed app said, as Limrun's Clear console does.
+    pub fn clear_output(&mut self) {
+        self.output.clear();
+    }
+
+    /// An app's CPU and memory, a sample a second, oldest first.
+    pub fn history(&self, app: &str) -> Vec<(f64, Option<f64>)> {
+        self.history
+            .get(app)
+            .map(|h| h.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Reads one of the machine's streams on a thread of its own, till what
+    /// it returns is set: `read` is given the machine's API, that flag, and
+    /// where each line goes. Each line, and how it ended, are told.
+    fn follow(
+        &mut self,
+        stream: Stream,
+        read: impl FnOnce(&Reach, &AtomicBool, &mut dyn FnMut(&str)) -> Result<(), String>
+        + Send
+        + 'static,
+    ) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.running.push((stream, stop.clone()));
+        let (flag, reach, tell) = (stop.clone(), self.device.reach(), self.tell.clone());
+        std::thread::spawn(move || {
+            let each = &mut |line: &str| tell(Said::Line(stream, line.to_owned()));
+            let said = reach.and_then(|reach| read(&reach, &flag, each));
+            tell(if flag.load(Relaxed) {
+                Said::Stopped(stream)
+            } else {
+                Said::Ended(stream, said.err().unwrap_or_else(|| "it ended".into()))
+            });
+        });
+        stop
+    }
+
+    /// The newest log lines, oldest first, and why it ended if it did.
+    pub fn log_lines(&self, count: usize) -> (Vec<&str>, Option<&str>) {
+        let from = self.logs.len().saturating_sub(count);
+        (
+            self.logs.iter().skip(from).map(String::as_str).collect(),
+            self.logs_ended.as_deref(),
+        )
+    }
+
+    /// The apps, busiest first, and why the numbers ended if they did.
+    pub fn apps(&self) -> (Vec<&App>, Option<&str>) {
+        let mut apps: Vec<&App> = self.apps.values().collect();
+        apps.sort_by(|a, b| b.cpu.total_cmp(&a.cpu).then(a.name.cmp(&b.name)));
+        (apps, self.perf_ended.as_deref())
+    }
+
+    /// Ends every stream, the logcat run on the machine and the app log
+    /// capture limview started. Waits a moment for the machine.
+    pub fn stop(&mut self) {
+        for (_, stop) in self.running.drain(..) {
             stop.store(true, Relaxed);
         }
-        let Ok(reach) = self.reach() else {
+        let Some(reach) = self.device.reach.clone() else {
             return;
         };
         // At once: a reader waiting on a quiet stream would end them only
         // at its next line, after the view is gone.
-        api::end_logcat(&reach, &self.logcat);
-        let ours = self
-            .capture
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some();
-        if ours {
-            api::stop_capture(&reach, &self.capture, None);
+        if let Some(run) = self.logcat_run.take() {
+            api::end_logcat(&reach, &run);
         }
-    }
-}
-
-impl Drop for Side {
-    fn drop(&mut self) {
-        self.stop();
+        if self.capture.take().is_some() {
+            api::stop_capture(&reach);
+        }
     }
 }
 

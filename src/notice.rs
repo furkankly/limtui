@@ -55,11 +55,12 @@ fn sequence(how: How, title: &str, body: &str) -> Option<String> {
     }
 }
 
-/// Shows `title` and `body` as a notification. Never waits.
-pub fn notify(title: &str, body: &str) {
+/// Shows `title` and `body` as a notification. Never waits. `through`
+/// sends an escape sequence to the terminal.
+pub fn notify(title: &str, body: &str, through: &dyn Fn(&str)) {
     let how = how(&|name: &str| std::env::var(name).ok());
     if let Some(sequence) = sequence(how, title, body) {
-        let _ = crate::screen::write_through(&sequence);
+        through(&sequence);
         return;
     }
     let (title, body) = (clean(title), clean(body));

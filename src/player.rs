@@ -1,10 +1,15 @@
 //! Plays a device in this terminal, and passes it the mouse and the keys.
 //!
+//! The view's state is one loop's: what is down on the device, how the
+//! picture lies, and the console. The terminal, the host, the picture's
+//! thread, the connection and the console's own threads each tell it what
+//! happened, and nothing is shared.
+//!
 //! LIMVIEW_LOG names a file for what happens and a line of numbers a second.
 
 use std::io::BufRead;
-use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use libwebrtc::peer_connection_factory::{PeerConnectionFactory, RtcConfiguration};
@@ -12,16 +17,33 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
-use crate::console::{About, Chrome, Console, Link, Wire};
+use crate::console::{self, About, Chrome, Console, Link, Wire};
 use crate::control::{self, Action};
 use crate::input::{self, Input};
 use crate::journal::Journal;
 use crate::lim::{self, Kind, Machine};
 use crate::pipe::{self, Said};
-use crate::screen::{self, Out, Screen};
+use crate::screen::{self, Counts, Looks, Out, Screen, Told};
 use crate::{demo, link, peer};
 
-type Log = Arc<Journal>;
+/// What reaches the view's loop.
+enum Msg {
+    Input(Input),
+    /// The terminal or the host said no more.
+    Ended,
+    Host(Said),
+    Screen(Told),
+    Heard(serde_json::Value),
+    Link(Link),
+    Console(console::Said),
+    /// The connection ended, or the view was told to stop.
+    Close,
+}
+
+type Tell = crate::Tell<Msg>;
+
+/// How often the view's loop turns when nothing is told it.
+const TICK: Duration = Duration::from_millis(100);
 
 /// `console`: Limrun's console around the picture, in a terminal.
 pub fn play(machine: &Machine, out: Out, console: bool) -> Result<(), String> {
@@ -34,39 +56,107 @@ pub fn demo(out: Out, console: bool) -> Result<(), String> {
 }
 
 fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String> {
-    let log: Log = Arc::new(Journal::new());
+    let (tell, told) = std::sync::mpsc::channel();
+    let tell: Tell = Arc::new(move |msg| {
+        let _ = tell.send(msg);
+    });
+    let console = console && out == Out::Terminal;
+    let journal = Journal::new(console.then(|| {
+        let tell = tell.clone();
+        Arc::new(move |event| tell(Msg::Console(console::Said::Event(event)))) as _
+    }));
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     // A host draws for itself, and its pipe is no terminal.
     let raw = match out {
         Out::Terminal => Some(screen::Raw::enter()?),
         Out::Pipe => None,
     };
-    // Closes when the person quits, so that works while still connecting.
-    let (quit_tx, quit_rx) = oneshot::channel::<()>();
     let view = (out == Out::Terminal).then(screen::View::open);
-    let shown = Arc::new(Mutex::new(None::<Arc<Console>>));
+    let clock = machine.is_none().then(demo::Clock::new);
+    let kind = machine.map(|m| m.kind);
+    let (shown, mut pictures) = unbounded_channel();
+    let screen = Screen::start(
+        clock.map(demo::Clock::probe),
+        out,
+        kind,
+        {
+            let tell = tell.clone();
+            Arc::new(move |told| tell(Msg::Screen(told)))
+        },
+        Some(shown),
+    )?;
+    let (control, mut controls) = unbounded_channel();
+    let (asks, mut asked) = unbounded_channel();
+    let console = console.then(|| {
+        let mut about = About::of(kind, machine.map_or("demo", |m| m.id.as_str()));
+        about.reach = machine.and_then(|m| m.reach.clone());
+        let wire = Wire {
+            control: control.clone(),
+            asks,
+        };
+        let tell = tell.clone();
+        let tell = Arc::new(move |said| tell(Msg::Console(said)));
+        Console::start(screen.clone(), journal.clone(), about, Some(wire), tell)
+    });
+    journal.note(
+        match machine {
+            Some(m) => format!("connecting to {}", m.id),
+            None => "starting the test screen".to_owned(),
+        }
+        .as_str(),
+    );
+    match out {
+        Out::Terminal => read_terminal(tell.clone()),
+        Out::Pipe => read_host(tell.clone()),
+    }
+    // Closes when the person quits, so that works while still connecting.
+    let (quit, quitted) = oneshot::channel::<()>();
+    let player = Player {
+        // The test screen takes what an iPhone does.
+        kind: kind.unwrap_or(Kind::Iphone),
+        held: Held::default(),
+        looks: Looks::default(),
+        pixels: false,
+        console,
+        out: control,
+        screen: screen.clone(),
+        journal: journal.clone(),
+        numbers: Numbers::default(),
+    };
+    let looped = std::thread::spawn(move || player.run(&told, quit));
     let result = runtime.block_on(async {
+        let heard = |message: &serde_json::Value| tell(Msg::Heard(message.clone()));
+        let connected = async {
+            match (machine, clock) {
+                (Some(machine), _) => {
+                    let lost = || tell(Msg::Link(Link::Reconnecting));
+                    let wire = (&mut pictures, &mut controls, &mut asked);
+                    keep_up(machine, &screen, wire, &heard, lost, &journal).await
+                }
+                (None, Some(clock)) => pretend(&screen, clock, controls, &heard, &journal).await,
+                (None, None) => Ok(()),
+            }
+        };
         tokio::select! {
-            result = watch(machine, out, console, &log, &shown, quit_tx) => result,
-            _ = quit_rx => Ok(()),
+            result = connected => result,
+            _ = quitted => Ok(()),
             // A closed pane or window ends here; the machine runs on.
             () = told_to_stop() => Ok(()),
         }
     });
-    let console = shown.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let saved = console.and_then(|c| c.stop());
+    tell(Msg::Close);
+    let saved = looped.join().unwrap_or(None);
     // Not waited for: a frame still on its way would hold it up.
     runtime.shutdown_background();
-    screen::forget_in_flight();
     drop(view);
     drop(raw);
     // Said once the terminal is its own again.
     if let Some(saved) = saved {
-        log.note(&saved);
+        journal.note(&saved);
         eprintln!("{saved}");
     }
     if let Err(e) = &result {
-        log.note(&format!("error: {e}"));
+        journal.note(&format!("error: {e}"));
     }
     result
 }
@@ -82,85 +172,321 @@ pub(crate) async fn told_to_stop() {
     futures_util::future::select_all(each).await;
 }
 
-async fn watch(
-    machine: Option<&Machine>,
-    out: Out,
-    console: bool,
-    log: &Log,
-    shown: &Mutex<Option<Arc<Console>>>,
-    quit: oneshot::Sender<()>,
-) -> Result<(), String> {
-    let clock = machine.is_none().then(demo::Clock::new);
-    let kind = machine.map(|m| m.kind);
-    let screen = Arc::new(Screen::new(clock.as_ref().map(|c| c.probe()), out, kind)?);
-    let (tx, mut rx) = unbounded_channel();
-    let (asks, mut asked) = unbounded_channel();
-    // The test screen takes what an iPhone does.
-    let takes = kind.unwrap_or(Kind::Iphone);
-    let console = (console && out == Out::Terminal).then(|| {
-        let mut about = About::of(kind, machine.map_or("demo", |m| m.id.as_str()));
-        about.reach = machine.and_then(|m| m.reach.clone());
-        let wire = Wire {
-            control: tx.clone(),
-            asks,
-        };
-        Console::start(screen.clone(), log.clone(), about, Some(wire))
+/// Reads the terminal, an input at a time, till it ends.
+fn read_terminal(tell: Tell) {
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let mut reader = input::Reader::new();
+        while let Some(read) = reader.next(&mut stdin) {
+            for input in read {
+                tell(Msg::Input(input));
+            }
+        }
+        tell(Msg::Ended);
     });
-    shown
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone_from(&console);
-    log.note(
-        match machine {
-            Some(m) => format!("connecting to {}", m.id),
-            None => "starting the test screen".to_owned(),
+}
+
+/// Reads the host's lines till they end.
+fn read_host(tell: Tell) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Some(said) = pipe::read(&line) {
+                tell(Msg::Host(said));
+            }
         }
-        .as_str(),
-    );
-    match out {
-        Out::Terminal => listen(screen.clone(), console.clone(), takes, tx, quit),
-        Out::Pipe => listen_to_host(screen.clone(), takes, tx, quit),
+        tell(Msg::Ended);
+    });
+}
+
+/// The view's loop, and all it owns.
+struct Player {
+    kind: Kind,
+    /// What the device was told is down.
+    held: Held,
+    /// How the picture lies, as last drawn.
+    looks: Looks,
+    /// Whether the terminal tells the mouse in pixels.
+    pixels: bool,
+    console: Option<Console>,
+    /// The machine's control channel.
+    out: UnboundedSender<Vec<u8>>,
+    screen: Screen,
+    journal: Journal,
+    numbers: Numbers,
+}
+
+impl Player {
+    /// Runs till the person quits, or the view is closed; `quit` is dropped
+    /// then, which ends the connection. What became of a recording, to say.
+    fn run(mut self, told: &Receiver<Msg>, quit: oneshot::Sender<()>) -> Option<String> {
+        loop {
+            match told.recv_timeout(TICK) {
+                Ok(msg) => {
+                    if !self.take(msg) {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            self.numbers.tick(&self.journal);
+            if let Some(console) = &mut self.console {
+                console.tick();
+            }
+        }
+        // A finger or button down is let go first: the machine is never
+        // left held.
+        for message in let_go(self.kind, &mut self.held) {
+            let _ = self.out.send(message);
+        }
+        drop(quit);
+        let saved = self.close(told);
+        self.screen.end();
+        saved
     }
-    let ticker = tokio::spawn(numbers(screen.clone(), clock.clone(), log.clone()));
-    let told = console.clone();
-    let heard = move |message: &serde_json::Value| {
-        if let Some(console) = &told {
-            console.heard(message);
+
+    /// Waits a while for a recording starting or being saved, then saves
+    /// the one this view started.
+    fn close(&mut self, told: &Receiver<Msg>) -> Option<String> {
+        let console = self.console.as_mut()?;
+        let waited = Instant::now();
+        while console.recorder_busy() && waited.elapsed() < console::RECORDING_WAIT {
+            if let Ok(Msg::Console(said)) = told.recv_timeout(TICK) {
+                console.take(said);
+            }
+            console.tick();
         }
-    };
-    let result = match (machine, clock) {
-        (Some(machine), _) => {
-            keep_up(
-                machine,
-                &screen,
-                &mut rx,
-                &mut asked,
-                &heard,
-                console.as_ref(),
-                log,
-            )
-            .await
+        console.stop()
+    }
+
+    /// Takes in what it is told: false once the view ends.
+    fn take(&mut self, msg: Msg) -> bool {
+        match msg {
+            Msg::Input(input) => return self.input(input),
+            Msg::Host(said) => return self.host(said),
+            Msg::Ended | Msg::Close => return false,
+            Msg::Screen(Told::Painted(looks, counts)) => {
+                self.looks = looks.told(self.pixels);
+                if let Some(console) = &mut self.console {
+                    console.painted(counts.clone(), looks.cell_size());
+                }
+                self.numbers.counts = counts;
+            }
+            Msg::Screen(Told::Shot(path, saved)) => {
+                if let Some(console) = &mut self.console {
+                    console.shot(&path, saved);
+                }
+            }
+            Msg::Heard(message) => {
+                if let Some(console) = &mut self.console {
+                    console.heard(&message);
+                }
+            }
+            Msg::Link(link) => {
+                if let Some(console) = &mut self.console {
+                    console.link(link);
+                }
+            }
+            Msg::Console(said) => {
+                if let Some(console) = &mut self.console {
+                    console.take(said);
+                }
+            }
         }
-        (None, Some(clock)) => pretend(&screen, clock, rx, &heard, log).await,
-        (None, None) => Ok(()),
-    };
-    ticker.abort();
-    result
+        true
+    }
+
+    /// Sends the machine what the person did: false if it can no longer
+    /// be sent.
+    fn send(&self, messages: Vec<Vec<u8>>) -> bool {
+        messages.into_iter().all(|m| self.out.send(m).is_ok())
+    }
+
+    /// What the terminal said. Ctrl+Q or the console's Close ends the view.
+    fn input(&mut self, input: Input) -> bool {
+        let (kind, desktop) = (self.kind, is_desktop(self.kind));
+        // The footer's prompt, while open, takes what is typed.
+        let typed = matches!(
+            input,
+            Input::Text(_) | Input::Paste(_) | Input::Key(_) | Input::Control(_)
+        );
+        if typed && self.console.as_mut().is_some_and(|c| c.key(&input)) {
+            return true;
+        }
+        let messages = match input {
+            Input::Quit => return false,
+            Input::Shown(id, answer) => {
+                self.screen.answer(id, answer);
+                return true;
+            }
+            Input::Pixels(on) => {
+                self.pixels = on;
+                self.looks = self.looks.told(on);
+                return true;
+            }
+            Input::Focus(true) => return true,
+            Input::Focus(false) => {
+                if let Some(console) = &self.console {
+                    console.left();
+                }
+                let_go(kind, &mut self.held)
+            }
+            Input::Text(text) if desktop => typed_on_desktop(&text),
+            Input::Text(text) => vec![control::typed(&text)],
+            Input::Paste(text) => {
+                // A file dropped on the terminal may be installed.
+                let left = match &mut self.console {
+                    Some(console) => console.paste(&text),
+                    None => Some(text),
+                };
+                match left {
+                    None => vec![],
+                    Some(text) if desktop => typed_on_desktop(&text),
+                    // Typed: Limrun's clipboard message closes a phone's
+                    // control channel.
+                    Some(text) => vec![control::typed(&text)],
+                }
+            }
+            Input::Key(key) if desktop => control::desktop_key(key.desktop(), &[]),
+            Input::Key(key) => control::key(key.phone()).to_vec(),
+            Input::Control(c) if desktop => match control::us_key(c) {
+                Some((code, _)) => control::desktop_key(code, &[control::CONTROL]),
+                None => vec![],
+            },
+            Input::Control(_) => vec![],
+            Input::Mouse {
+                code,
+                x,
+                y,
+                released,
+            } => {
+                let looks = self.looks;
+                // A press or a pinch on the picture keeps the mouse the
+                // machine's till its button comes up.
+                let dragging = self.held.buttons != 0;
+                let chrome = self.console.as_mut().map_or(Chrome::Picture, |c| {
+                    c.mouse(code, looks.cell(x, y), released, dragging, looks.part(x, y))
+                });
+                match chrome {
+                    Chrome::Picture => {
+                        pointer(&looks, kind, &mut self.held, code, (x, y), released)
+                    }
+                    Chrome::Used => vec![],
+                    Chrome::Home if desktop => vec![],
+                    Chrome::Home => control::key(input::Key::Home.phone()).to_vec(),
+                    Chrome::Quit => return false,
+                }
+            }
+        };
+        self.send(messages)
+    }
+
+    /// What the host said.
+    fn host(&mut self, said: Said) -> bool {
+        let (kind, desktop) = (self.kind, is_desktop(self.kind));
+        let messages = match said {
+            Said::Quit => return false,
+            Said::Shown => {
+                self.screen.answer(None, Ok(()));
+                return true;
+            }
+            Said::Dropped => {
+                self.screen.answer(None, Err("the host dropped it".into()));
+                return true;
+            }
+            Said::Room {
+                columns,
+                rows,
+                cell,
+            } => {
+                self.screen.room(columns, rows, cell);
+                return true;
+            }
+            Said::Again => {
+                self.screen.again();
+                return true;
+            }
+            Said::Pointer {
+                action,
+                button,
+                x,
+                y,
+                alt,
+            } => self
+                .looks
+                .at(x, y)
+                .map(|point| pointed(kind, &mut self.held, action, button, point, alt))
+                .unwrap_or_default(),
+            Said::Scroll { x, y, ticks } if desktop => self
+                .looks
+                .at(x, y)
+                .map(|point| control::scroll(point, ticks * 60.0))
+                .into_iter()
+                .collect(),
+            Said::Scroll { .. } => vec![],
+            Said::Text(text) if desktop => typed_on_desktop(&text),
+            Said::Text(text) => vec![control::typed(&text)],
+            Said::Key(key) if desktop => control::desktop_key(key.desktop(), &[]),
+            Said::Key(key) => control::key(key.phone()).to_vec(),
+            Said::Control(c) if desktop => match control::us_key(c) {
+                Some((code, _)) => control::desktop_key(code, &[control::CONTROL]),
+                None => vec![],
+            },
+            Said::Control(_) => vec![],
+        };
+        self.send(messages)
+    }
+}
+
+/// The picture's numbers, written to the log a second at a time.
+#[derive(Default)]
+struct Numbers {
+    counts: Counts,
+    last: Counts,
+    then: Option<Instant>,
+}
+
+impl Numbers {
+    fn tick(&mut self, journal: &Journal) {
+        let then = *self.then.get_or_insert_with(Instant::now);
+        if then.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        let (now, last) = (&self.counts, &self.last);
+        let shown = now.shown - last.shown;
+        let each = |now: u64, last: u64, n: u64| (now - last) as f64 / n.max(1) as f64 / 1000.0;
+        journal.quiet(&format!(
+            "fps {:.0} prepare {:.1}ms terminal {:.1}ms end-to-end {:.0}ms refused {} unanswered {} {} {}",
+            shown as f64 / then.elapsed().as_secs_f64(),
+            each(now.prepare_us, last.prepare_us, shown),
+            each(now.terminal_us, last.terminal_us, shown),
+            each(now.delay_us, last.delay_us, now.delays - last.delays),
+            now.refused,
+            now.unanswered,
+            now.size,
+            now.refusal,
+        ));
+        (self.last, self.then) = (self.counts.clone(), Some(Instant::now()));
+    }
 }
 
 /// The most times a lost connection is made again before giving up.
 const TRIES: u32 = 6;
 
 /// Connects again, while the view runs, to a machine whose connection was
-/// lost: `retry` says when.
+/// lost: `retry` says when. `lost` is told each time it is.
 async fn keep_up(
     machine: &Machine,
-    screen: &Arc<Screen>,
-    input: &mut UnboundedReceiver<Vec<u8>>,
-    asks: &mut UnboundedReceiver<serde_json::Value>,
+    screen: &Screen,
+    (pictures, input, asks): (
+        &mut UnboundedReceiver<()>,
+        &mut UnboundedReceiver<Vec<u8>>,
+        &mut UnboundedReceiver<serde_json::Value>,
+    ),
     heard: &(dyn Fn(&serde_json::Value) + Sync),
-    console: Option<&Arc<Console>>,
-    log: &Log,
+    lost: impl Fn(),
+    log: &Journal,
 ) -> Result<(), String> {
     let (kind, id, reach) = (machine.kind, machine.id.clone(), machine.reach.clone());
     retry(
@@ -170,7 +496,7 @@ async fn keep_up(
             // How it connects is for the log; the console says what people
             // need to know.
             let say = move |line: String| said.quiet(&line);
-            link::run(url, token, screen, input, asks, heard, say).await
+            link::run(url, token, screen, pictures, input, asks, heard, say).await
         },
         async || {
             let (id, reach) = (id.clone(), reach.clone());
@@ -181,9 +507,7 @@ async fn keep_up(
         async |tries: u32| tokio::time::sleep(Duration::from_secs(1 << (tries - 1).min(4))).await,
         |why: &str| {
             log.note(&format!("connection lost: {why}; connecting again"));
-            if let Some(console) = console {
-                console.link(Link::Reconnecting);
-            }
+            lost();
         },
     )
     .await
@@ -283,11 +607,11 @@ fn told_reconnect(action: &str, arg: Option<&str>, phase: &str, tries: u32, show
 
 /// Joins the viewer and the pretend phone directly.
 async fn pretend(
-    screen: &Arc<Screen>,
-    clock: Arc<demo::Clock>,
+    screen: &Screen,
+    clock: demo::Clock,
     mut input: UnboundedReceiver<Vec<u8>>,
     heard: &(dyn Fn(&serde_json::Value) + Sync),
-    log: &Log,
+    log: &Journal,
 ) -> Result<(), String> {
     let factory = PeerConnectionFactory::with_zero_playout_delay();
     let mut measure = tokio::time::interval(Duration::from_secs(1));
@@ -334,195 +658,6 @@ async fn pretend(
     }
 }
 
-/// Reads the terminal. Its end, Ctrl+Q or the console's Close drops `quit`,
-/// which ends the player.
-fn listen(
-    screen: Arc<Screen>,
-    console: Option<Arc<Console>>,
-    kind: Kind,
-    out: UnboundedSender<Vec<u8>>,
-    quit: oneshot::Sender<()>,
-) {
-    let desktop = is_desktop(kind);
-    std::thread::spawn(move || {
-        let _quit = quit;
-        let mut stdin = std::io::stdin().lock();
-        let mut reader = input::Reader::new();
-        let mut held = Held::default();
-        while let Some(read) = reader.next(&mut stdin) {
-            for input in read {
-                // The footer's prompt, while open, takes what is typed.
-                let typed = matches!(
-                    input,
-                    Input::Text(_) | Input::Paste(_) | Input::Key(_) | Input::Control(_)
-                );
-                if typed && console.as_ref().is_some_and(|c| c.key(&input)) {
-                    continue;
-                }
-                // A finger or button down is let go first: the machine is
-                // never left held.
-                let lift = |held: &mut Held| {
-                    for message in let_go(kind, held) {
-                        let _ = out.send(message);
-                    }
-                };
-                let messages = match input {
-                    Input::Quit => return lift(&mut held),
-                    Input::Shown(answer) => {
-                        screen.answer(answer);
-                        continue;
-                    }
-                    Input::Pixels(on) => {
-                        screen.mouse_in_pixels(on);
-                        continue;
-                    }
-                    Input::Focus(true) => continue,
-                    Input::Focus(false) => {
-                        if let Some(console) = &console {
-                            console.left();
-                        }
-                        let_go(kind, &mut held)
-                    }
-                    Input::Text(text) if desktop => typed_on_desktop(&text),
-                    Input::Text(text) => vec![control::typed(&text)],
-                    Input::Paste(text) => {
-                        // A file dropped on the terminal may be installed.
-                        let left = match &console {
-                            Some(console) => console.paste(&text),
-                            None => Some(text),
-                        };
-                        match left {
-                            None => vec![],
-                            Some(text) if desktop => typed_on_desktop(&text),
-                            // Typed: Limrun's clipboard message closes a
-                            // phone's control channel.
-                            Some(text) => vec![control::typed(&text)],
-                        }
-                    }
-                    Input::Key(key) if desktop => control::desktop_key(key.desktop(), &[]),
-                    Input::Key(key) => control::key(key.phone()).to_vec(),
-                    Input::Control(c) if desktop => match control::us_key(c) {
-                        Some((code, _)) => control::desktop_key(code, &[control::CONTROL]),
-                        None => vec![],
-                    },
-                    Input::Control(_) => vec![],
-                    Input::Mouse {
-                        code,
-                        x,
-                        y,
-                        released,
-                    } => {
-                        // A press or a pinch on the picture keeps the mouse
-                        // the machine's till its button comes up.
-                        let chrome = console.as_ref().map_or(Chrome::Picture, |c| {
-                            let part = screen.part(x, y);
-                            c.mouse(code, screen.cell(x, y), released, held.buttons != 0, part)
-                        });
-                        match chrome {
-                            Chrome::Picture => {
-                                pointer(&screen, kind, &mut held, code, (x, y), released)
-                            }
-                            Chrome::Used => vec![],
-                            Chrome::Home if desktop => vec![],
-                            Chrome::Home => control::key(input::Key::Home.phone()).to_vec(),
-                            Chrome::Quit => return lift(&mut held),
-                        }
-                    }
-                };
-                for message in messages {
-                    if out.send(message).is_err() {
-                        return;
-                    }
-                }
-            }
-        }
-    });
-}
-
-/// Reads the host's lines. Their end, or `quit`, drops `quit`.
-fn listen_to_host(
-    screen: Arc<Screen>,
-    kind: Kind,
-    out: UnboundedSender<Vec<u8>>,
-    quit: oneshot::Sender<()>,
-) {
-    let desktop = is_desktop(kind);
-    // Drawing waits for the host's answer, which only this thread reads, so
-    // a frame asked for again is drawn on another.
-    let (again, asked) = std::sync::mpsc::channel::<()>();
-    let redrawn = screen.clone();
-    std::thread::spawn(move || {
-        while asked.recv().is_ok() {
-            redrawn.again();
-        }
-    });
-    std::thread::spawn(move || {
-        let _quit = quit;
-        let mut held = Held::default();
-        for line in std::io::stdin().lock().lines() {
-            let Ok(line) = line else { return };
-            let Some(said) = pipe::read(&line) else {
-                continue;
-            };
-            let messages = match said {
-                Said::Quit => return,
-                Said::Shown => {
-                    screen.answer(Ok(()));
-                    continue;
-                }
-                Said::Dropped => {
-                    screen.answer(Err("the host dropped it".into()));
-                    continue;
-                }
-                Said::Room {
-                    columns,
-                    rows,
-                    cell,
-                } => {
-                    if screen.room(columns, rows, cell) {
-                        let _ = again.send(());
-                    }
-                    continue;
-                }
-                Said::Again => {
-                    let _ = again.send(());
-                    continue;
-                }
-                Said::Pointer {
-                    action,
-                    button,
-                    x,
-                    y,
-                    alt,
-                } => screen
-                    .at(x, y)
-                    .map(|point| pointed(kind, &mut held, action, button, point, alt))
-                    .unwrap_or_default(),
-                Said::Scroll { x, y, ticks } if desktop => screen
-                    .at(x, y)
-                    .map(|point| control::scroll(point, ticks * 60.0))
-                    .into_iter()
-                    .collect(),
-                Said::Scroll { .. } => vec![],
-                Said::Text(text) if desktop => typed_on_desktop(&text),
-                Said::Text(text) => vec![control::typed(&text)],
-                Said::Key(key) if desktop => control::desktop_key(key.desktop(), &[]),
-                Said::Key(key) => control::key(key.phone()).to_vec(),
-                Said::Control(c) if desktop => match control::us_key(c) {
-                    Some((code, _)) => control::desktop_key(code, &[control::CONTROL]),
-                    None => vec![],
-                },
-                Said::Control(_) => vec![],
-            };
-            for message in messages {
-                if out.send(message).is_err() {
-                    return;
-                }
-            }
-        }
-    });
-}
-
 /// Desktops take keys, not text. What a US keyboard lacks is left out.
 fn typed_on_desktop(text: &str) -> Vec<Vec<u8>> {
     text.chars()
@@ -551,7 +686,7 @@ struct Held {
 }
 
 fn pointer(
-    screen: &Screen,
+    looks: &Looks,
     kind: Kind,
     held: &mut Held,
     code: u16,
@@ -560,7 +695,7 @@ fn pointer(
 ) -> Vec<Vec<u8>> {
     // Bits 4, 8 and 16 are Shift, Alt and Ctrl, 32 is a move, 64 the wheel.
     if code & 64 != 0 {
-        let Some(point) = screen.point(x, y, false) else {
+        let Some(point) = looks.point(x, y, false) else {
             return vec![];
         };
         let dy = if code & 1 == 0 { -60.0 } else { 60.0 };
@@ -577,7 +712,7 @@ fn pointer(
     };
     // What went down on the picture also comes up, wherever the mouse is,
     // even where the picture is being laid out again.
-    let at = screen.point(x, y, held.buttons != 0);
+    let at = looks.point(x, y, held.buttons != 0);
     let at = if action == Action::Up {
         at.or(held.last)
     } else {
@@ -776,41 +911,6 @@ fn pinch(kind: Kind, action: Action, [a, b]: [control::Point; 2]) -> Vec<Vec<u8>
     match action {
         Action::Up => vec![second, first],
         _ => vec![first, second],
-    }
-}
-
-async fn numbers(screen: Arc<Screen>, clock: Option<Arc<demo::Clock>>, log: Log) {
-    let mut tick = tokio::time::interval(Duration::from_secs(1));
-    let stats = &screen.stats;
-    let (mut last, mut then) = ([0; 5], Instant::now());
-    loop {
-        tick.tick().await;
-        let (total, count) = clock.as_ref().map_or((0, 0), |c| {
-            (c.total_us.load(Relaxed), c.count.load(Relaxed))
-        });
-        let now = [
-            stats.shown.load(Relaxed),
-            stats.prepare_us.load(Relaxed),
-            stats.terminal_us.load(Relaxed),
-            total,
-            count,
-        ];
-        let by = |i: usize| (now[i] - last[i]) as f64;
-        let each = |i: usize, n: f64| by(i) / n.max(1.0) / 1000.0;
-        log.quiet(
-            &format!(
-                "fps {:.0} prepare {:.1}ms terminal {:.1}ms end-to-end {:.0}ms refused {} unanswered {} {} {}",
-                by(0) / then.elapsed().as_secs_f64(),
-                each(1, by(0)),
-                each(2, by(0)),
-                each(3, by(4)),
-                stats.refused.load(Relaxed),
-                stats.unanswered.load(Relaxed),
-                stats.size.lock().unwrap(),
-                stats.refusal.lock().unwrap(),
-            ),
-        );
-        (last, then) = (now, Instant::now());
     }
 }
 

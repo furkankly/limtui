@@ -2,8 +2,9 @@
 
 #[derive(Debug, PartialEq)]
 pub enum Input {
-    /// The terminal has taken the picture, or refused it and said why.
-    Shown(Result<(), String>),
+    /// The terminal has taken a picture, by its id where it said one, or
+    /// refused it and said why.
+    Shown(Option<u32>, Result<(), String>),
     Mouse {
         code: u16,
         x: i32,
@@ -172,14 +173,17 @@ fn one(b: &[u8]) -> Option<(usize, Option<Input>)> {
                 // Never ending, it is no answer: let go of its start.
                 return (b.len() > ANSWER_MOST || b.contains(&0x11)).then_some((1, None));
             };
-            let body = String::from_utf8_lossy(&b[2..end]);
-            let said = body.split_once(';').map_or("", |(_, said)| said);
+            let body = String::from_utf8_lossy(&b[3..end]);
+            let (keys, said) = body.split_once(';').unwrap_or((&body, ""));
+            let id = keys
+                .split(',')
+                .find_map(|key| key.strip_prefix("i=")?.parse().ok());
             let shown = if said == "OK" {
                 Ok(())
             } else {
                 Err(said.to_owned())
             };
-            Some((end + 2, Some(Input::Shown(shown))))
+            Some((end + 2, Some(Input::Shown(id, shown))))
         }
         [0x1b, b'[', b'2', b'0', b'0', b'~', body @ ..] => match pasted(body) {
             Some(end) => {
@@ -283,7 +287,7 @@ mod tests {
         assert_eq!(
             found,
             [
-                Input::Shown(Ok(())),
+                Input::Shown(Some(1), Ok(())),
                 Input::Mouse {
                     code: 0,
                     x: 10,

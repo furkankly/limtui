@@ -3,8 +3,6 @@
 //! the console's asks do, and what the machine says of its own, such as its
 //! clipboard.
 
-use std::sync::Arc;
-use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -56,19 +54,33 @@ pub struct Ended {
 
 /// Runs until the person quits (`input` ends) or the device goes away.
 /// `asks` go to the machine as they are; `heard` is what it says besides the
-/// connection's own.
+/// connection's own; `pictures` hears of each picture shown.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     url: &str,
     token: &str,
-    screen: &Arc<Screen>,
+    screen: &Screen,
+    pictures: &mut UnboundedReceiver<()>,
     input: &mut UnboundedReceiver<Vec<u8>>,
     asks: &mut UnboundedReceiver<Value>,
     heard: &(dyn Fn(&Value) + Sync),
     log: impl Fn(String),
 ) -> Result<(), Ended> {
-    let (mut open, before) = (false, screen.stats.shown.load(Relaxed));
-    let result = connected(url, token, screen, input, asks, heard, &log, &mut open).await;
-    let played = screen.stats.shown.load(Relaxed) > before;
+    // Pictures of a connection before are not this one's.
+    while pictures.try_recv().is_ok() {}
+    let (mut open, mut played) = (false, false);
+    let result = connected(
+        url,
+        token,
+        screen,
+        (pictures, &mut played),
+        input,
+        asks,
+        heard,
+        &log,
+        &mut open,
+    )
+    .await;
     result.map_err(|why| Ended { why, played })
 }
 
@@ -76,7 +88,8 @@ pub async fn run(
 async fn connected(
     url: &str,
     token: &str,
-    screen: &Arc<Screen>,
+    screen: &Screen,
+    (pictures, shown): (&mut UnboundedReceiver<()>, &mut bool),
     input: &mut UnboundedReceiver<Vec<u8>>,
     asks: &mut UnboundedReceiver<Value>,
     heard: &(dyn Fn(&Value) + Sync),
@@ -116,7 +129,6 @@ async fn connected(
     let mut speakers = Speakers(&factory, false);
     // A still screen sends nothing new until it is asked: asked till this
     // connection shows a picture.
-    let shown_before = screen.stats.shown.load(Relaxed);
     let mut early: Vec<IceCandidate> = vec![];
     let mut nudge = tokio::time::interval(Duration::from_millis(250));
     let mut alive = tokio::time::interval(Duration::from_secs(10));
@@ -250,7 +262,8 @@ async fn connected(
                 }
                 send(ask).await?;
             }
-            _ = nudge.tick(), if *open && screen.stats.shown.load(Relaxed) == shown_before => {
+            Some(()) = pictures.recv(), if !*shown => *shown = true,
+            _ = nudge.tick(), if *open && !*shown => {
                 send(json!({ "type": "requestFrame" })).await?;
             }
             _ = alive.tick() => { let _ = send(json!({ "type": "keepAlive" })).await; }
@@ -263,7 +276,7 @@ async fn connected(
                 }
             }
             () = &mut deadline, if !*open => return Err("the video did not connect".into()),
-            () = &mut pictureless, if screen.stats.shown.load(Relaxed) == shown_before => {
+            () = &mut pictureless, if !*shown => {
                 return Err("the machine sent no picture".into());
             }
         }
@@ -346,10 +359,21 @@ mod tests {
             }
             panic!("no offer came");
         });
-        let screen = Arc::new(Screen::new(None, Out::Pipe, Some(crate::Kind::Iphone)).unwrap());
+        let told: crate::Tell<crate::screen::Told> = std::sync::Arc::new(|_| {});
+        let screen = Screen::start(None, Out::Pipe, Some(crate::Kind::Iphone), told, None).unwrap();
+        let (_pictures_tx, mut pictures) = unbounded_channel();
         let (_input_tx, mut input) = unbounded_channel();
         let (_asks_tx, mut asks) = unbounded_channel();
-        let viewing = run(&url, "t", &screen, &mut input, &mut asks, &|_| {}, |_| {});
+        let viewing = run(
+            &url,
+            "t",
+            &screen,
+            &mut pictures,
+            &mut input,
+            &mut asks,
+            &|_| {},
+            |_| {},
+        );
         // The machine first: once it has the offer it hangs up, and the
         // view may end in the same moment.
         tokio::select! {

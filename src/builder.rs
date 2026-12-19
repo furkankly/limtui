@@ -723,7 +723,7 @@ pub fn run(builder: Builder, id: &str, first: Value) -> Result<(), String> {
 
     let size = screen::size().unwrap_or((80, 24));
     let mut terminal = Terminal::with_options(
-        CrosstermBackend::new(Held(vec![])),
+        CrosstermBackend::new(Held(vec![], None)),
         TerminalOptions {
             viewport: Viewport::Fixed(Rect::new(0, 0, size.0, size.1)),
         },
@@ -789,7 +789,9 @@ pub fn run(builder: Builder, id: &str, first: Value) -> Result<(), String> {
                     std::thread::spawn(move || watch(&tx, &reach, &closing));
                 }
                 for (title, body) in s.notices.drain(..) {
-                    crate::notice::notify(&title, &format!("{body}, on {id}"));
+                    crate::notice::notify(&title, &format!("{body}, on {id}"), &|s| {
+                        let _ = screen::write_through(s);
+                    });
                 }
                 continue;
             };
@@ -964,7 +966,9 @@ fn act(s: &mut Seen, drawn: &Drawn, hit: Hit) -> bool {
             }
             let text = build.log.join("\n");
             let lines = build.log.len();
-            let said = if screen::copy(&text) {
+            let said = if screen::copy(&text, &|s| {
+                let _ = screen::write_through(s);
+            }) {
                 format!("Copied the log of #{n}: {lines} lines")
             } else {
                 "error: could not copy the log".to_owned()

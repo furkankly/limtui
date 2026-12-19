@@ -1,9 +1,9 @@
 //! The terminal as a screen: each frame goes through shared memory, with the
 //! kitty graphics protocol carrying only its name.
 
+use std::collections::VecDeque;
 use std::io::Write;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
 use libwebrtc::video_frame::{
@@ -22,8 +22,7 @@ use crate::placeholder;
 /// placeholder cells, which tmux keeps in the pane as text. That terminal
 /// answers tmux, not this, so frames are not answered for.
 fn in_tmux() -> bool {
-    static IN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *IN.get_or_init(|| std::env::var_os("TMUX").is_some_and(|v| !v.is_empty()))
+    std::env::var_os("TMUX").is_some_and(|v| !v.is_empty())
 }
 
 /// A picture command as it must go out: through tmux, every escape doubled.
@@ -51,40 +50,12 @@ const LEAVE: &[u8] = b"\x1b[?1004l\x1b[?2004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\x
 /// Takes every picture away.
 const CLEAR: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
 
-/// The frame given to the terminal or the host and not yet answered for, which
-/// nobody else would remove should this end first; and whether it is ending.
-static IN_FLIGHT: Mutex<(Option<String>, bool)> = Mutex::new((None, false));
-
-fn in_flight() -> MutexGuard<'static, (Option<String>, bool)> {
-    IN_FLIGHT.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Removes a frame still on its way, and makes no more: this is ending, and a
-/// thread still drawing would leave its next one behind.
-pub fn forget_in_flight() {
-    let mut flight = in_flight();
-    flight.1 = true;
-    if let Some(name) = flight.0.take() {
-        unlink(&name);
-    }
-}
-
-/// Puts a frame in shared memory and notes it as on its way, unless this is ending.
-fn share_in_flight(name: &str, pixels: &[u8]) -> Result<bool, String> {
-    let mut flight = in_flight();
-    if flight.1 {
-        return Ok(false);
-    }
-    share(name, pixels)?;
-    flight.0 = Some(name.to_owned());
-    Ok(true)
-}
-
 /// A terminal that has not answered by now will not.
 const ANSWER: Duration = Duration::from_millis(500);
 
-/// Looks at each frame shown: its RGBA bytes, width and height.
-pub type Probe = Box<dyn Fn(&[u8], usize, usize) + Send + Sync>;
+/// Says, for each frame shown, how long ago it was made, where the frame
+/// itself tells: its RGBA bytes, width and height.
+pub type Probe = Box<dyn FnMut(&[u8], usize, usize) -> Option<Duration> + Send>;
 
 /// Where the frames go.
 #[derive(Clone, Copy, PartialEq)]
@@ -95,35 +66,68 @@ pub enum Out {
     Pipe,
 }
 
-/// A screenshot asked for, and what became of it.
-#[derive(Default)]
-enum Capture {
-    #[default]
-    None,
-    Asked(std::path::PathBuf),
-    Saved(Result<(), String>),
+/// What the picture's thread is asked.
+pub(crate) enum Paint {
+    /// A frame, and the video's thread waiting until it is drawn: frames
+    /// that come meanwhile are skipped by the video, never queued.
+    Frame(I420Buffer, Turn, SyncSender<()>),
+    /// The newest frame once more.
+    Again,
+    Stage(Option<Stage>),
+    Marks(Vec<Mark>),
+    Screenshot(std::path::PathBuf),
+    /// The terminal's answer for a picture, by its id where it said one.
+    Answer(Option<u32>, Result<(), String>),
+    /// The room a host has for the picture, in cells and a cell's pixels.
+    Room(u32, u32, (u32, u32)),
+    /// Bytes for the terminal, in their turn with the pictures.
+    Write(Vec<u8>),
+    /// No more: what is on its way is removed, and the thread ends.
+    End(SyncSender<()>),
 }
 
+/// What the picture's thread tells the view.
+pub enum Told {
+    /// A picture was drawn.
+    Painted(Looks, Counts),
+    /// A screenshot asked for: saved, none to save yet, or why not.
+    Shot(std::path::PathBuf, Result<bool, String>),
+}
+
+/// The terminal as the picture's thread has it: every write to it, and
+/// every picture, go there in order.
+#[derive(Clone)]
 pub struct Screen {
-    out: Out,
-    /// Which frame the picture is drawn in: none for a host, which draws its own.
-    kind: Option<Kind>,
-    framer: Mutex<Framer>,
-    /// The newest frame at the device's size. Held while one is drawn, so
-    /// frames are drawn one at a time.
-    kept: Mutex<Option<(I420Buffer, Turn)>>,
-    state: Mutex<State>,
-    answered: Condvar,
-    probe: Option<Probe>,
-    pub stats: Stats,
-    /// Inside tmux, the frames handed on lately: nobody says when one was
-    /// read, so the one before last is removed.
-    handed: Mutex<std::collections::VecDeque<String>>,
-    /// Where the next picture drawn is saved, as a PNG in its frame; then
-    /// whether it was.
-    capture: Mutex<Capture>,
-    /// Boxes drawn over the device's screen: the inspector's.
-    marks: Mutex<Vec<Mark>>,
+    to: Sender<Paint>,
+}
+
+/// How the picture lies in the terminal, and how the terminal tells the
+/// mouse: what the view needs to point at it.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Looks {
+    window: Window,
+    place: Place,
+    mouse_in_pixels: bool,
+}
+
+/// What the picture's thread has done since it started.
+#[derive(Clone, Default, Debug)]
+pub struct Counts {
+    pub shown: u64,
+    pub refused: u64,
+    pub unanswered: u64,
+    /// Scaling, colours and the copy into shared memory.
+    pub prepare_us: u64,
+    /// From the escape sequence to the terminal's answer.
+    pub terminal_us: u64,
+    /// How old the frames shown were, where they tell.
+    pub delay_us: u64,
+    pub delays: u64,
+    pub refusal: String,
+    pub size: String,
+    /// The device's screen, and the picture drawn of it, frame and all.
+    pub device: (u32, u32),
+    pub picture: (u32, u32),
 }
 
 /// A box over the device's screen, in parts of its width and height.
@@ -199,50 +203,7 @@ impl Stage {
     }
 }
 
-impl Drop for Screen {
-    fn drop(&mut self) {
-        for name in self
-            .handed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .drain(..)
-        {
-            unlink(&name);
-        }
-    }
-}
-
-#[derive(Default)]
-pub struct Stats {
-    pub shown: AtomicU64,
-    pub refused: AtomicU64,
-    pub unanswered: AtomicU64,
-    /// Scaling, colours and the copy into shared memory.
-    pub prepare_us: AtomicU64,
-    /// From the escape sequence to the terminal's answer.
-    pub terminal_us: AtomicU64,
-    pub refusal: Mutex<String>,
-    pub size: Mutex<String>,
-    /// The device's screen, and the picture drawn of it, frame and all.
-    pub sizes: Mutex<((u32, u32), (u32, u32))>,
-}
-
-#[derive(Default)]
-struct State {
-    waiting: bool,
-    /// Whether the frame last answered for was taken.
-    taken: bool,
-    /// The room a host gave.
-    room: Option<Window>,
-    mouse_in_pixels: bool,
-    /// Where the console wants the picture; none, all of the terminal.
-    stage: Option<Stage>,
-    frames: u64,
-    place: Place,
-    window: Window,
-}
-
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
 struct Window {
     columns: u32,
     rows: u32,
@@ -481,119 +442,377 @@ impl Window {
 }
 
 impl Screen {
-    /// `kind`: the machine's, which picks its frame. None is the test
-    /// screen, framed as an iPhone.
-    pub fn new(probe: Option<Probe>, out: Out, kind: Option<Kind>) -> Result<Self, String> {
+    /// Starts the picture's thread. `kind`: the machine's, which picks its
+    /// frame; None is the test screen, framed as an iPhone. `told` hears what
+    /// it drew; `shown`, once for each picture shown, what the connection
+    /// counts.
+    pub fn start(
+        probe: Option<Probe>,
+        out: Out,
+        kind: Option<Kind>,
+        told: crate::Tell<Told>,
+        shown: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    ) -> Result<Self, String> {
         if out == Out::Terminal {
             Window::now().ok_or("this terminal does not say its size in pixels")?;
         }
-        Ok(Self {
+        let (to, asked) = channel();
+        let mut painter = Painter {
             out,
             kind,
-            framer: Mutex::new(Framer::new(None)),
-            kept: Mutex::default(),
-            state: Mutex::default(),
-            answered: Condvar::new(),
+            tmux: in_tmux(),
+            framer: Framer::new(None),
+            kept: None,
             probe,
-            stats: Stats::default(),
-            handed: Mutex::default(),
-            capture: Mutex::default(),
-            marks: Mutex::default(),
-        })
+            told,
+            shown,
+            room: None,
+            looks: Looks::default(),
+            stage: None,
+            frames: 0,
+            handed: VecDeque::new(),
+            marks: vec![],
+            shot: None,
+            counts: Counts::default(),
+            waiting: None,
+            next: None,
+            again: false,
+            in_flight: None,
+        };
+        std::thread::spawn(move || painter.run(&asked));
+        Ok(Self { to })
     }
 
-    /// Where the picture goes from now. It is drawn there anew with the
-    /// next frame, or by `again`.
+    fn ask(&self, paint: Paint) {
+        let _ = self.to.send(paint);
+    }
+
+    /// A screen with no thread: what it is asked is kept, to be looked at.
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> (Self, Receiver<Paint>) {
+        let (to, asked) = channel();
+        (Self { to }, asked)
+    }
+
+    /// Draws a frame of the video, and returns once it is drawn, or skipped.
+    pub fn show(&self, frame: &BoxVideoFrame) {
+        let (done, drawn) = sync_channel(1);
+        self.ask(Paint::Frame(
+            frame.buffer.to_i420(),
+            Turn::of(frame.rotation),
+            done,
+        ));
+        let _ = drawn.recv();
+    }
+
+    /// The newest frame once more: the room changed, or the host lost it. A
+    /// still screen sends no frame of its own.
+    pub fn again(&self) {
+        self.ask(Paint::Again);
+    }
+
+    /// Where the picture goes from now: drawn there when asked `again`.
     pub fn stage(&self, stage: Option<Stage>) {
-        let mut state = self.state();
-        state.stage = stage;
-        state.place = Place::default();
+        self.ask(Paint::Stage(stage));
     }
 
-    /// Saves the picture shown, in its frame, drawing it once more: false
-    /// while there is none, or why it could not be saved.
-    pub fn screenshot(&self, path: std::path::PathBuf) -> Result<bool, String> {
-        *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Capture::Asked(path);
-        self.again();
-        // None drawn: not saved later, unasked.
-        match std::mem::take(&mut *self.capture.lock().unwrap_or_else(|e| e.into_inner())) {
-            Capture::Saved(saved) => saved.map(|()| true),
-            _ => Ok(false),
-        }
-    }
-
-    /// The boxes drawn over the device's screen from now; `again` shows them.
+    /// The boxes drawn over the device's screen from now.
     pub fn marks(&self, marks: Vec<Mark>) {
-        *self.marks.lock().unwrap_or_else(|e| e.into_inner()) = marks;
+        self.ask(Paint::Marks(marks));
+    }
+
+    /// Saves the picture shown, in its frame: told as `Told::Shot`.
+    pub fn screenshot(&self, path: std::path::PathBuf) {
+        self.ask(Paint::Screenshot(path));
+    }
+
+    pub fn answer(&self, id: Option<u32>, answer: Result<(), String>) {
+        self.ask(Paint::Answer(id, answer));
+    }
+
+    /// The room a host has for the picture: drawn anew where it changed.
+    pub fn room(&self, columns: u32, rows: u32, cell: (u32, u32)) {
+        self.ask(Paint::Room(columns, rows, cell));
+    }
+
+    /// Writes to the terminal, in turn with the pictures.
+    pub fn write(&self, bytes: Vec<u8>) {
+        self.ask(Paint::Write(bytes));
+    }
+
+    /// Sends an escape sequence to the terminal, through tmux where it runs.
+    pub fn write_through(&self, sequence: &str) {
+        self.write(picture(sequence).into_bytes());
+    }
+
+    /// Draws no more, and removes what is on its way. Waits a moment for it.
+    pub fn end(&self) {
+        let (done, ended) = sync_channel(1);
+        self.ask(Paint::End(done));
+        let _ = ended.recv_timeout(Duration::from_secs(2));
+    }
+}
+
+impl Looks {
+    /// As drawn, with the mouse told as the view last heard.
+    pub fn told(self, mouse_in_pixels: bool) -> Self {
+        Self {
+            mouse_in_pixels,
+            ..self
+        }
     }
 
     /// A cell's size in pixels, as last drawn.
     pub fn cell_size(&self) -> (u32, u32) {
-        self.state().window.cell()
+        self.window.cell()
     }
 
     /// The cell under the mouse.
     pub fn cell(&self, x: i32, y: i32) -> (i32, i32) {
-        let state = self.state();
         // Before the first picture, the terminal's own: the console's
         // buttons work while it connects.
-        let (cw, ch) = if state.window.columns == 0 {
+        let (cw, ch) = if self.window.columns == 0 {
             cell_pixels()
         } else {
-            state.window.cell()
+            self.window.cell()
         };
-        if state.mouse_in_pixels {
+        if self.mouse_in_pixels {
             (x / cw as i32, y / ch as i32)
         } else {
             (x, y)
         }
     }
 
-    fn state(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    /// The device's point at a part of the picture, each from 0 to 1.
+    pub fn at(&self, x: f64, y: f64) -> Option<Point> {
+        let (width, height) = self.place.device;
+        let on = |part: f64, size: u32| ((part * f64::from(size)) as i64).min(i64::from(size) - 1);
+        (width > 0 && height > 0).then_some(Point {
+            x: on(x, width) as i32,
+            y: on(y, height) as i32,
+            width: width as u16,
+            height: height as u16,
+        })
     }
 
-    pub fn show(&self, frame: &BoxVideoFrame) {
-        let turn = Turn::of(frame.rotation);
-        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        let (full, turn) = kept.insert((frame.buffer.to_i420(), turn));
-        self.draw(full, *turn);
-    }
-
-    /// The newest frame once more: the room changed, or the host lost it. A
-    /// still screen sends no frame of its own.
-    pub fn again(&self) {
-        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((full, turn)) = kept.as_mut() {
-            self.draw(full, *turn);
+    /// The mouse in the terminal's pixels: in the middle of its cell where
+    /// the terminal tells cells.
+    fn pixel(&self, x: i32, y: i32) -> (i32, i32) {
+        let (cw, ch) = self.window.cell();
+        if self.mouse_in_pixels {
+            (x, y)
+        } else {
+            (x * cw as i32 + cw as i32 / 2, y * ch as i32 + ch as i32 / 2)
         }
     }
 
-    /// The room a host has for the picture, in cells and a cell's pixels.
-    /// Whether it changed.
-    pub fn room(&self, columns: u32, rows: u32, cell: (u32, u32)) -> bool {
-        let room = Some(Window {
-            columns,
-            rows,
-            width: columns.saturating_mul(cell.0),
-            height: rows.saturating_mul(cell.1),
-        });
-        let mut state = self.state();
-        let changed = state.room != room;
-        state.room = room;
-        changed
+    /// Where the mouse is on the device's screen as it is shown, in parts of
+    /// its width and height: what the inspector points at.
+    pub fn part(&self, x: i32, y: i32) -> Option<(f64, f64)> {
+        let (x, y) = self.pixel(x, y);
+        self.place.part(x, y)
     }
 
-    fn draw(&self, full: &mut I420Buffer, turn: Turn) {
+    /// The device's point under the mouse. `clamp`: a drag that left the
+    /// picture goes on at its edge.
+    pub fn point(&self, x: i32, y: i32, clamp: bool) -> Option<Point> {
+        let (x, y) = self.pixel(x, y);
+        self.place.point(x, y, clamp)
+    }
+}
+
+/// A picture given to the terminal and not yet answered for.
+struct Waiting {
+    name: String,
+    id: u32,
+    started: Instant,
+    prepared: Instant,
+    done: Option<SyncSender<()>>,
+    /// The device's screen as drawn, for the probe.
+    pixels: Option<(Vec<u8>, usize, usize)>,
+    size: String,
+    device: (u32, u32),
+    picture: (u32, u32),
+}
+
+/// The picture's thread: the terminal and everything drawn in it are its
+/// own.
+struct Painter {
+    out: Out,
+    /// Which frame the picture is drawn in: none for a host, which draws its own.
+    kind: Option<Kind>,
+    tmux: bool,
+    framer: Framer,
+    /// The newest frame at the device's size.
+    kept: Option<(I420Buffer, Turn)>,
+    probe: Option<Probe>,
+    told: crate::Tell<Told>,
+    shown: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    /// The room a host gave.
+    room: Option<Window>,
+    looks: Looks,
+    /// Where the console wants the picture; none, all of the terminal.
+    stage: Option<Stage>,
+    frames: u64,
+    /// Inside tmux, the frames handed on lately: nobody says when one was
+    /// read, so the one before last is removed.
+    handed: VecDeque<String>,
+    /// Boxes drawn over the device's screen: the inspector's.
+    marks: Vec<Mark>,
+    /// Where the next picture drawn is saved.
+    shot: Option<std::path::PathBuf>,
+    counts: Counts,
+    waiting: Option<Waiting>,
+    /// A frame that came while one was waiting.
+    next: Option<(I420Buffer, Turn, SyncSender<()>)>,
+    /// Drawn anew once the picture waiting is answered for.
+    again: bool,
+    /// The frame in shared memory not yet answered for, which nobody else
+    /// would remove should this end first.
+    in_flight: Option<String>,
+}
+
+impl Painter {
+    fn run(&mut self, asked: &Receiver<Paint>) {
+        loop {
+            let paint = match &self.waiting {
+                Some(w) => {
+                    let left = ANSWER.saturating_sub(w.prepared.elapsed());
+                    match asked.recv_timeout(left) {
+                        Ok(paint) => paint,
+                        Err(RecvTimeoutError::Timeout) => {
+                            self.answered(false, true);
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                None => match asked.recv() {
+                    Ok(paint) => paint,
+                    Err(_) => break,
+                },
+            };
+            match paint {
+                Paint::Frame(buffer, turn, done) if self.waiting.is_some() => {
+                    // One that came before is let go: this is newer.
+                    self.next = Some((buffer, turn, done));
+                }
+                Paint::Frame(buffer, turn, done) => {
+                    self.kept = Some((buffer, turn));
+                    self.draw(Some(done));
+                }
+                Paint::Again => self.redraw(),
+                // Drawn there when asked again: after what is written
+                // around it.
+                Paint::Stage(stage) => {
+                    self.stage = stage;
+                    self.looks.place = Place::default();
+                }
+                Paint::Marks(marks) => {
+                    self.marks = marks;
+                    self.redraw();
+                }
+                Paint::Screenshot(path) => {
+                    if self.kept.is_none() {
+                        (self.told)(Told::Shot(path, Ok(false)));
+                    } else {
+                        self.shot = Some(path);
+                        self.redraw();
+                    }
+                }
+                Paint::Answer(id, answer) => {
+                    let Some(waiting) = &self.waiting else {
+                        continue;
+                    };
+                    // An answer for another picture, come late.
+                    if id.is_some_and(|id| id != waiting.id) {
+                        continue;
+                    }
+                    let taken = answer.is_ok();
+                    match answer {
+                        Ok(()) => self.counts.shown += 1,
+                        Err(why) => {
+                            self.counts.refusal = why;
+                            self.counts.refused += 1;
+                        }
+                    }
+                    self.answered(taken, false);
+                }
+                Paint::Room(columns, rows, cell) => {
+                    let room = Some(Window {
+                        columns,
+                        rows,
+                        width: columns.saturating_mul(cell.0),
+                        height: rows.saturating_mul(cell.1),
+                    });
+                    if self.room != room {
+                        self.room = room;
+                        self.redraw();
+                    }
+                }
+                Paint::Write(bytes) => {
+                    let _ = write(&bytes);
+                }
+                Paint::End(done) => {
+                    self.ended();
+                    let _ = done.send(());
+                    return;
+                }
+            }
+        }
+        self.ended();
+    }
+
+    /// Removes what it put in shared memory: this is ending.
+    fn ended(&mut self) {
+        for name in self
+            .in_flight
+            .take()
+            .into_iter()
+            .chain(self.handed.drain(..))
+        {
+            unlink(&name);
+        }
+        if let Some(waiting) = self.waiting.take()
+            && let Some(done) = waiting.done
+        {
+            let _ = done.send(());
+        }
+    }
+
+    /// The newest frame drawn again, now or once the one waiting is
+    /// answered for.
+    fn redraw(&mut self) {
+        if self.waiting.is_some() {
+            self.again = true;
+        } else if self.kept.is_some() {
+            self.draw(None);
+        }
+    }
+
+    fn tell(&self) {
+        (self.told)(Told::Painted(self.looks, self.counts.clone()));
+    }
+
+    /// Draws the newest frame. `done` is told once it is drawn or skipped.
+    fn draw(&mut self, done: Option<SyncSender<()>>) {
+        let skip = |done: Option<SyncSender<()>>| {
+            if let Some(done) = done {
+                let _ = done.send(());
+            }
+        };
         let window = match self.out {
             Out::Terminal => Window::now(),
-            Out::Pipe => self.state().room,
+            Out::Pipe => self.room,
         };
-        let Some(window) = window else { return };
+        let (Some(window), Some((full, turn))) = (window, self.kept.as_mut()) else {
+            return skip(done);
+        };
+        let turn = *turn;
         let started = Instant::now();
         // The console's stage, as a terminal of its own, and where it starts.
         let (cw, ch) = window.cell();
-        let stage = self.state().stage.filter(|_| self.out == Out::Terminal);
+        let stage = self.stage.filter(|_| self.out == Out::Terminal);
         let (room, origin) = match stage {
             Some(s) => (
                 Window {
@@ -611,25 +830,24 @@ impl Screen {
         let native = (full.width(), full.height());
         let device = turn.shown(native);
         // In a terminal the device is drawn in Limrun's frame for it.
-        let mut framer = self.framer.lock().unwrap_or_else(|e| e.into_inner());
         if self.out == Out::Terminal {
             let wanted = frame::placement(self.kind, device);
-            if framer.placement() != wanted.as_ref() {
-                *framer = Framer::new(wanted);
+            if self.framer.placement() != wanted.as_ref() {
+                self.framer = Framer::new(wanted);
             }
         }
-        let shape = framer.shape().unwrap_or(device);
+        let shape = self.framer.shape().unwrap_or(device);
         let mut place = match self.out {
-            Out::Terminal if in_tmux() => Place::cells_in_the_middle(room, shape),
+            Out::Terminal if self.tmux => Place::cells_in_the_middle(room, shape),
             Out::Terminal => Place::fit(room, shape),
             Out::Pipe => Place::cells(window, device),
         };
         place.x += origin.0;
         place.y += origin.1;
         if self.out == Out::Terminal {
-            let look = framer.look(device, (place.width, place.height));
+            let look = self.framer.look(device, (place.width, place.height));
             place = place.framed(look, device);
-            if !in_tmux() {
+            if !self.tmux {
                 // Drawn at its own size.
                 (place.width, place.height) = look.device;
             }
@@ -662,41 +880,36 @@ impl Screen {
             screen_pixels = turn.apply(&screen_pixels, (nw, nh));
         }
         let mut pixels = if self.out == Out::Terminal {
-            framer.compose(&screen_pixels)
+            self.framer.compose(&screen_pixels)
         } else {
             screen_pixels.clone()
         };
-        drop(framer);
         let (w, h) = (place.image.0 as usize, place.image.1 as usize);
-        let mut capture = self.capture.lock().unwrap_or_else(|e| e.into_inner());
-        if let (Capture::Asked(path), Out::Terminal) = (&*capture, self.out) {
+        if let Some(path) = self.shot.take().filter(|_| self.out == Out::Terminal) {
             let rgba = image::ExtendedColorType::Rgba8;
-            let saved = image::save_buffer(path, &pixels, w as u32, h as u32, rgba);
-            *capture = Capture::Saved(saved.map_err(|e| e.to_string()));
+            let saved = image::save_buffer(&path, &pixels, w as u32, h as u32, rgba);
+            (self.told)(Told::Shot(
+                path,
+                saved.map(|()| true).map_err(|e| e.to_string()),
+            ));
         }
-        drop(capture);
         // Over the picture, never in a screenshot.
-        let marks = self.marks.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if !marks.is_empty() {
-            mark(&mut pixels, place.image, place.screen, &marks);
+        if !self.marks.is_empty() {
+            mark(&mut pixels, place.image, place.screen, &self.marks);
         }
 
-        let mut state = self.state();
-        state.frames += 1;
-        let name = format!("/limview-{}-{}", std::process::id(), state.frames % 64);
-        match share_in_flight(&name, &pixels) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(e) => {
-                self.stats.refused.fetch_add(1, Relaxed);
-                *self.stats.refusal.lock().unwrap() = e;
-                return;
-            }
+        self.frames += 1;
+        let name = format!("/limview-{}-{}", std::process::id(), self.frames % 64);
+        if let Err(e) = share(&name, &pixels) {
+            self.counts.refused += 1;
+            self.counts.refusal = e;
+            return skip(done);
         }
-        let moved = state.window != window || state.place != place;
-        (state.window, state.place) = (window, place);
+        self.in_flight = Some(name.clone());
+        let moved = self.looks.window != window || self.looks.place != place;
+        (self.looks.window, self.looks.place) = (window, place);
         // Two pictures take turns, so one is always on the screen.
-        let (new, old) = if state.frames.is_multiple_of(2) {
+        let (new, old) = if self.frames.is_multiple_of(2) {
             (1, 2)
         } else {
             (2, 1)
@@ -713,7 +926,7 @@ impl Screen {
                 "columns": place.width.div_ceil(cw), "rows": place.height.div_ceil(ch),
             });
             format!("{line}\n")
-        } else if in_tmux() {
+        } else if self.tmux {
             // One placement, replaced in place; its cells are laid out again
             // only when it moves.
             let cells = if moved {
@@ -750,114 +963,88 @@ impl Screen {
                 base64(name.as_bytes()),
             )
         };
-        // Inside tmux no answer comes: taken as sent.
-        state.waiting = !(self.out == Out::Terminal && in_tmux());
-        state.taken = !state.waiting;
         let prepared = Instant::now();
         if write(out.as_bytes()).is_err() {
+            unlink(&name);
+            self.in_flight = None;
+            return skip(done);
+        }
+        self.waiting = Some(Waiting {
+            name,
+            id: if self.tmux { u32::from(PLACED) } else { new },
+            started,
+            prepared,
+            done,
+            pixels: self.probe.is_some().then_some((screen_pixels, sw, sh)),
+            size: format!("{}x{} as {sw}x{sh}", device.0, device.1),
+            device,
+            picture: place.image,
+        });
+        // Inside tmux no answer comes: taken as sent.
+        if self.out == Out::Terminal && self.tmux {
+            self.counts.shown += 1;
+            self.answered(true, false);
+        }
+    }
+
+    /// The picture waiting was answered for, or never will be: `late`.
+    fn answered(&mut self, taken: bool, late: bool) {
+        let Some(waiting) = self.waiting.take() else {
             return;
-        }
-        if !state.waiting {
-            self.stats.shown.fetch_add(1, Relaxed);
-            let mut handed = self.handed.lock().unwrap_or_else(|e| e.into_inner());
-            handed.push_back(name.clone());
-            while handed.len() > 2 {
-                if let Some(old) = handed.pop_front() {
-                    unlink(&old);
-                }
-            }
-        }
-        // The next frame waits for this one, which sets the pace.
-        let (state, late) = self
-            .answered
-            .wait_timeout_while(state, ANSWER, |s| s.waiting)
-            .unwrap_or_else(|e| e.into_inner());
-        let taken = state.taken;
-        drop(state);
-        in_flight().0.take();
-        if late.timed_out() {
-            self.stats.unanswered.fetch_add(1, Relaxed);
+        };
+        let Waiting {
+            name,
+            started,
+            prepared,
+            done,
+            pixels,
+            size,
+            device,
+            picture,
+            ..
+        } = waiting;
+        self.in_flight = None;
+        if late {
+            self.counts.unanswered += 1;
         }
         if !taken {
             // Nobody read it, so nobody removed it.
             unlink(&name);
-            return;
-        }
-        if in_tmux() && self.out == Out::Terminal {
-            // Removed with the frame after next, read or not.
-            in_flight().0.take();
-        }
-        let us = |d: Duration| d.as_micros() as u64;
-        self.stats
-            .prepare_us
-            .fetch_add(us(prepared - started), Relaxed);
-        self.stats
-            .terminal_us
-            .fetch_add(us(prepared.elapsed()), Relaxed);
-        *self.stats.size.lock().unwrap() = format!("{}x{} as {sw}x{sh}", device.0, device.1);
-        *self.stats.sizes.lock().unwrap() = (device, place.image);
-        if let Some(probe) = &self.probe {
-            probe(&screen_pixels, sw, sh);
-        }
-    }
-
-    pub fn answer(&self, answer: Result<(), String>) {
-        match &answer {
-            Ok(()) => self.stats.shown.fetch_add(1, Relaxed),
-            Err(why) => {
-                *self.stats.refusal.lock().unwrap() = why.clone();
-                self.stats.refused.fetch_add(1, Relaxed)
+        } else {
+            if self.tmux && self.out == Out::Terminal {
+                self.handed.push_back(name);
+                while self.handed.len() > 2 {
+                    if let Some(old) = self.handed.pop_front() {
+                        unlink(&old);
+                    }
+                }
             }
-        };
-        let mut state = self.state();
-        state.taken = answer.is_ok();
-        state.waiting = false;
-        drop(state);
-        self.answered.notify_all();
-    }
-
-    pub fn mouse_in_pixels(&self, on: bool) {
-        self.state().mouse_in_pixels = on;
-    }
-
-    /// The device's point at a part of the picture, each from 0 to 1.
-    pub fn at(&self, x: f64, y: f64) -> Option<Point> {
-        let place = self.state().place;
-        let (width, height) = place.device;
-        let on = |part: f64, size: u32| ((part * f64::from(size)) as i64).min(i64::from(size) - 1);
-        (width > 0 && height > 0).then_some(Point {
-            x: on(x, width) as i32,
-            y: on(y, height) as i32,
-            width: width as u16,
-            height: height as u16,
-        })
-    }
-
-    /// Where the mouse is on the device's screen as it is shown, in parts of
-    /// its width and height: what the inspector points at.
-    pub fn part(&self, x: i32, y: i32) -> Option<(f64, f64)> {
-        let state = self.state();
-        let (cw, ch) = state.window.cell();
-        let (x, y) = if state.mouse_in_pixels {
-            (x, y)
-        } else {
-            (x * cw as i32 + cw as i32 / 2, y * ch as i32 + ch as i32 / 2)
-        };
-        state.place.part(x, y)
-    }
-
-    /// The device's point under the mouse. `clamp`: a drag that left the
-    /// picture goes on at its edge.
-    pub fn point(&self, x: i32, y: i32, clamp: bool) -> Option<Point> {
-        let state = self.state();
-        let (cw, ch) = state.window.cell();
-        let (x, y) = if state.mouse_in_pixels {
-            (x, y)
-        } else {
-            // The middle of the cell.
-            (x * cw as i32 + cw as i32 / 2, y * ch as i32 + ch as i32 / 2)
-        };
-        state.place.point(x, y, clamp)
+            let us = |d: Duration| d.as_micros() as u64;
+            self.counts.prepare_us += us(prepared - started);
+            self.counts.terminal_us += us(prepared.elapsed());
+            (self.counts.size, self.counts.device, self.counts.picture) = (size, device, picture);
+            if let (Some(probe), Some((pixels, w, h))) = (self.probe.as_mut(), pixels)
+                && let Some(age) = probe(&pixels, w, h)
+            {
+                self.counts.delay_us += us(age);
+                self.counts.delays += 1;
+            }
+            if let Some(shown) = &self.shown {
+                let _ = shown.send(());
+            }
+        }
+        self.tell();
+        if let Some(done) = done {
+            let _ = done.send(());
+        }
+        // What came meanwhile.
+        if let Some((buffer, turn, done)) = self.next.take() {
+            self.again = false;
+            self.kept = Some((buffer, turn));
+            self.draw(Some(done));
+        } else if std::mem::take(&mut self.again) {
+            self.draw(None);
+        }
     }
 }
 
@@ -998,8 +1185,9 @@ impl Drop for View {
 
 /// Puts text on this computer's clipboard: through the terminal when this
 /// runs over SSH, where the terminal is on the person's computer; with
-/// pbcopy on a Mac otherwise. Whether it was put there.
-pub fn copy(text: &str) -> bool {
+/// pbcopy on a Mac otherwise. Whether it was put there. `through` sends
+/// an escape sequence to the terminal: a view's own turn, or `write_through`.
+pub fn copy(text: &str, through: &dyn Fn(&str)) -> bool {
     let remote =
         std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
     if !remote && cfg!(target_os = "macos") {
@@ -1013,8 +1201,8 @@ pub fn copy(text: &str) -> bool {
             return child.wait().is_ok_and(|s| s.success());
         }
     }
-    let osc = format!("\x1b]52;c;{}\x07", base64(text.as_bytes()));
-    write(picture(&osc).as_bytes()).is_ok()
+    through(&format!("\x1b]52;c;{}\x07", base64(text.as_bytes())));
+    true
 }
 
 /// A cell's size in pixels, as the terminal says it now.

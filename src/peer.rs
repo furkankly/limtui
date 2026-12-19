@@ -1,7 +1,5 @@
 //! The receiving end of one device: a video track in, a control channel out.
 
-use std::sync::Arc;
-
 use futures_util::StreamExt;
 use libwebrtc::MediaType;
 use libwebrtc::data_channel::{DataChannel, DataChannelInit, DataChannelState};
@@ -42,7 +40,7 @@ impl Viewer {
     pub fn new(
         factory: &PeerConnectionFactory,
         config: RtcConfiguration,
-        screen: &Arc<Screen>,
+        screen: &Screen,
         events: &UnboundedSender<Event>,
     ) -> Result<Self, String> {
         let pc = factory.create_peer_connection(config).map_err(text)?;

@@ -22,6 +22,10 @@ mod placeholder;
 mod player;
 mod screen;
 mod settings;
+
+/// Where a thread tells the one that owns some state what it found: each
+/// piece of state has one owner, and nothing is shared.
+pub(crate) type Tell<T> = std::sync::Arc<dyn Fn(T) + Send + Sync>;
 mod shown;
 mod side;
 mod split;

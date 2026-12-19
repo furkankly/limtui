@@ -261,7 +261,11 @@ mod tests {
         let mut entry = Entry::new("demo-socket-test", None);
         let me = std::process::id();
         let found = of("demo-socket-test");
-        assert!(found.iter().any(|v| v.pid == me && v.state == State::Starting));
+        assert!(
+            found
+                .iter()
+                .any(|v| v.pid == me && v.state == State::Starting)
+        );
         entry.set(State::Failed, Some("no picture"));
         let found = of("demo-socket-test");
         assert_eq!(found[0].state, State::Failed);
