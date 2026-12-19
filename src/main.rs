@@ -15,6 +15,7 @@ mod inspect;
 mod journal;
 mod lim;
 mod link;
+mod notice;
 mod peer;
 mod pipe;
 mod placeholder;
@@ -73,8 +74,13 @@ output), Events (what is done on the device, by you or an agent), Network
 charts) and Stats, then the phone's whole log; Connect shows Limrun's
 commands for this machine, a click copying one. For Events, Network and the
 list of apps limview asks lim for the machine's token, as Limrun's console
-uses it; it is kept in memory only. An app dropped on the terminal installs. Ctrl+Q or Close closes the
-view; dragging with Alt held pinches, a second finger mirrored through the
+uses it; it is kept in memory only. Save writes an app's output or the log
+to a file where limview runs, written on as it comes and followed with
+less in a split, and Network's requests as a HAR file. A screenshot or a
+recording opens when saved, and the footer's path opens it again; a web
+address in a log, or a request, opens with a click. A notification tells
+when a build ends and when an app on the phone crashes. An app dropped on
+the terminal installs. Ctrl+Q or Close closes the view; dragging with Alt held pinches, a second finger mirrored through the
 middle. A lost connection is made again. Closing the view leaves the machine
 running.";
 

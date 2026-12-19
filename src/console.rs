@@ -32,8 +32,10 @@ use crate::input::{Input, Key};
 use crate::inspect::{self, Tree};
 use crate::journal::{self, Event, Journal};
 use crate::lim::Kind;
+use crate::notice;
 use crate::screen::{self, Mark, Screen, Stage};
 use crate::side::{self, Side};
+use crate::split;
 
 // The console's look: a warm light page, white panels, Limrun's orange.
 pub(crate) const PAGE: Color = Color::Rgb(0xF5, 0xF4, 0xF0);
@@ -174,6 +176,19 @@ enum Hit {
     /// A row of the tab shown: an app to watch or measure, or a command to
     /// copy, as `Ui::rows` names it.
     Row(usize),
+    /// Something to open on this computer, as `Ui::links` names it.
+    Link(usize),
+    /// Saves the tab shown to a file.
+    Save,
+}
+
+/// What a click on a link opens, on this computer.
+#[derive(Clone, Debug, PartialEq)]
+enum Opens {
+    File(PathBuf),
+    /// Shown in its folder: a file with no app to open it.
+    Folder(PathBuf),
+    Url(String),
 }
 
 /// How the console reaches the machine: its control channel, and its
@@ -332,6 +347,10 @@ struct Ui {
     inspect: Inspecting,
     /// What each `Hit::Row` of the tab drawn stands for.
     rows: Vec<String>,
+    /// What each `Hit::Link` drawn opens.
+    links: Vec<Opens>,
+    /// What a click on the footer's words opens, while they are said.
+    flash_opens: Option<Opens>,
     /// The Console tab's list of apps is open.
     choosing: bool,
     /// How far a list is scrolled.
@@ -547,6 +566,8 @@ impl Console {
                 prompt: None,
                 inspect: Inspecting::default(),
                 rows: vec![],
+                links: vec![],
+                flash_opens: None,
                 choosing: false,
                 scroll: 0,
                 measured: None,
@@ -576,7 +597,7 @@ impl Console {
             let (id, _) = self.ui().recording.clone()?;
             self.ui().busy = Some("Saving the recording…".into());
             self.redraw();
-            Some(self.save(side, &id))
+            Some(self.save(side, &id).0)
         });
         *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
         if let Some(side) = &self.side {
@@ -589,7 +610,7 @@ impl Console {
     }
 
     /// Stops this view's recording, and saves it where limview runs.
-    fn save(&self, side: &Side, id: &str) -> String {
+    fn save(&self, side: &Side, id: &str) -> (String, Option<PathBuf>) {
         let name = format!("limview-{}-{}.mp4", self.about.id, journal::stamp());
         let path = std::env::current_dir().unwrap_or_default().join(&name);
         let file = path.to_string_lossy();
@@ -597,9 +618,9 @@ impl Console {
         match side.run(&["record", "stop", id, "-o", file.as_ref()]) {
             Ok(_) => {
                 self.ui().recording = None;
-                format!("Recording saved: {name}")
+                (format!("Recording saved: {}", homely(&path)), Some(path))
             }
-            Err(e) => format!("error: could not save the recording: {e}"),
+            Err(e) => (format!("error: could not save the recording: {e}"), None),
         }
     }
 
@@ -613,8 +634,17 @@ impl Console {
         let first = chars.next().map(|c| c.to_lowercase().to_string());
         self.journal
             .note(&(first.unwrap_or_default() + chars.as_str()));
-        self.ui().flash = Some((said.to_owned(), Instant::now()));
+        let mut ui = self.ui();
+        ui.flash = Some((said.to_owned(), Instant::now()));
+        ui.flash_opens = None;
+        drop(ui);
         self.redraw();
+    }
+
+    /// Says something that a click on it opens.
+    fn flash_to(&self, said: &str, opens: Opens) {
+        self.flash(said);
+        self.ui().flash_opens = Some(opens);
     }
 
     fn control(&self, message: Vec<u8>) {
@@ -859,7 +889,23 @@ impl Console {
         let me = self.clone();
         std::thread::spawn(move || {
             let said = match started {
-                Some((id, _)) => me.save(&side, &id),
+                Some((id, _)) => {
+                    let (said, saved) = me.save(&side, &id);
+                    me.ui().recorder_busy = false;
+                    me.ui().busy = None;
+                    // Opened at once, as a screenshot is: it was asked for.
+                    match saved {
+                        Some(path) => {
+                            let said = match show(&path) {
+                                Ok(()) => said,
+                                Err(e) => format!("error: {said}, but could not open it: {e}"),
+                            };
+                            me.flash_to(&said, Opens::File(path));
+                        }
+                        None => me.flash(&said),
+                    }
+                    return;
+                }
                 None => {
                     // Named, so it is this view's to stop.
                     let id = format!("limview-{}-{}", std::process::id(), journal::stamp());
@@ -1061,6 +1107,22 @@ impl Console {
                 }
             }
             Some(Hit::AllApps) => ui.measured = None,
+            Some(Hit::Link(n)) => {
+                let Some(opens) = ui.links.get(n).cloned() else {
+                    return Chrome::Used;
+                };
+                drop(ui);
+                if let Err(e) = open_here(&opens) {
+                    self.flash(&format!("error: could not open it: {e}"));
+                }
+                return Chrome::Used;
+            }
+            Some(Hit::Save) => {
+                let tab = ui.tab;
+                drop(ui);
+                self.save_tab(tab);
+                return Chrome::Used;
+            }
             Some(Hit::Row(n)) => {
                 let Some(row) = ui.rows.get(n).cloned() else {
                     return Chrome::Used;
@@ -1134,6 +1196,90 @@ impl Console {
         Chrome::Used
     }
 
+    /// Tells of an app that crashed, by a notification: the device's log is
+    /// read for it from the start.
+    /// Called with the view's state held: it takes no lock of its own.
+    fn crashes(&self, on: &str, journal: &Journal) {
+        let Some(side) = self.side.as_ref().filter(|s| s.watches_crashes()) else {
+            return;
+        };
+        // Started, and started again a while after it ends.
+        side.logs();
+        for app in side.crashes() {
+            notice::notify("App crashed", &format!("{app} crashed on the {on}"));
+            journal.note(&format!("error: {app} crashed"));
+        }
+    }
+
+    /// Saves the tab shown to a file where limview runs: an app's output or
+    /// the device's log, written on as it comes and followed in a split
+    /// where the terminal makes one; the requests as a HAR file.
+    fn save_tab(self: &Arc<Self>, tab: Tab) {
+        let here = std::env::current_dir().unwrap_or_default();
+        let stamp = journal::stamp();
+        let (Some(side), id) = (&self.side, &self.about.id) else {
+            return;
+        };
+        let (path, saved, what) = match tab {
+            Tab::Console => {
+                let (Some(app), _, _) = side.output(0) else {
+                    self.flash("error: watch an app first");
+                    return;
+                };
+                let path = here.join(format!("limview-{app}-{stamp}.log"));
+                (
+                    path.clone(),
+                    side.save_output(&path),
+                    format!("{app}'s output"),
+                )
+            }
+            Tab::Logs => {
+                let path = here.join(format!("limview-{id}-log-{stamp}.log"));
+                (
+                    path.clone(),
+                    side.save_logs(&path),
+                    "the device's log".to_owned(),
+                )
+            }
+            Tab::Network => {
+                let Some(api) = &self.api else {
+                    return;
+                };
+                let path = here.join(format!("limview-{id}-{stamp}.har"));
+                let count = api.requests().1.len();
+                let saved = std::fs::write(&path, api.har());
+                let said = match saved {
+                    Ok(()) => format!("Saved {count} requests as HAR: {}", homely(&path)),
+                    Err(e) => format!("error: could not save the requests: {e}"),
+                };
+                self.flash_to(&said, Opens::Folder(path));
+                return;
+            }
+            _ => return,
+        };
+        if let Err(e) = saved {
+            self.flash(&format!("error: could not save {what}: {e}"));
+            return;
+        }
+        // Followed beside, where it can be searched and scrolled.
+        let terminal = split::detect(&|name: &str| std::env::var(name).ok());
+        let program = [
+            "less".to_owned(),
+            "+F".to_owned(),
+            path.to_string_lossy().into(),
+        ];
+        let cwd = here.to_string_lossy();
+        let followed = terminal
+            .ok()
+            .is_some_and(|t| t.open(split::Direction::Down, 40, &cwd, &program).is_ok());
+        let said = if followed {
+            format!("Saving {what}, followed below: {}", homely(&path))
+        } else {
+            format!("Saving {what}: {}", homely(&path))
+        };
+        self.flash_to(&said, Opens::File(path));
+    }
+
     /// Starts what a tab shows, as it opens.
     fn opened(self: &Arc<Self>, tab: Tab) {
         if let Some(side) = &self.side {
@@ -1186,6 +1332,8 @@ impl Console {
                 (ui.flash, redraw) = (None, true);
             }
             if then.elapsed() >= Duration::from_secs(1) {
+                let on = ui.model.clone().unwrap_or(self.about.name.to_owned());
+                self.crashes(&on, journal);
                 let now = count();
                 let by = |i: usize| now[i] - last[i];
                 if ui.seconds.len() == SECONDS {
@@ -1271,12 +1419,11 @@ impl Console {
                 if *stopped {
                     return;
                 }
-                let (mut hits, mut rows) = (vec![], vec![]);
+                let mut drawing = Drawing::default();
                 let side = self.side.as_deref();
                 let api = self.api.as_ref();
-                let _ =
-                    terminal.draw(|f| (hits, rows) = draw(f, &self.about, &ui, &seen, side, api));
-                (ui.hits, ui.rows) = (hits, rows);
+                let _ = terminal.draw(|f| drawing = draw(f, &self.about, &ui, &seen, side, api));
+                (ui.hits, ui.rows, ui.links) = (drawing.hits, drawing.rows, drawing.links);
             }
             let marks = matches!(ask, Some(Ask::Marks)).then(|| ui.inspect.marks());
             drop(ui);
@@ -1305,7 +1452,11 @@ impl Console {
                     journal.note("error: no picture to save yet");
                     "No picture to save yet".to_owned()
                 };
-                self.ui().flash = Some((said, Instant::now()));
+                let mut ui = self.ui();
+                ui.flash = Some((said, Instant::now()));
+                // Its path opens it again, with a click.
+                ui.flash_opens = path.exists().then(|| Opens::File(path.clone()));
+                drop(ui);
                 let _ = self.asks.send(Ask::Redraw);
             }
         }
@@ -1314,6 +1465,11 @@ impl Console {
 
 /// Opens a file as a double click on it would, in the app that shows it.
 fn show(path: &Path) -> std::io::Result<()> {
+    open_here(&Opens::File(path.to_owned()))
+}
+
+/// Opens a file, a folder or a web address on this computer.
+fn open_here(opens: &Opens) -> std::io::Result<()> {
     let mut opener = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {
@@ -1323,8 +1479,14 @@ fn show(path: &Path) -> std::io::Result<()> {
     } else {
         std::process::Command::new("xdg-open")
     };
+    match opens {
+        Opens::File(path) => drop(opener.arg(path)),
+        Opens::Url(url) => drop(opener.arg(url)),
+        // In its folder, chosen there where the system can.
+        Opens::Folder(path) if cfg!(target_os = "macos") => drop(opener.arg("-R").arg(path)),
+        Opens::Folder(path) => drop(opener.arg(path.parent().unwrap_or(Path::new(".")))),
+    }
     let mut child = opener
-        .arg(path)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -1354,22 +1516,18 @@ fn draw(
     seen: &Seen,
     side: Option<&Side>,
     api: Option<&Arc<Api>>,
-) -> (Vec<(Rect, Hit)>, Vec<String>) {
+) -> Drawing {
     let p = ui.parts;
-    let (mut hits, mut rows) = (vec![], vec![]);
+    let mut drawn = Drawing::default();
     let fg = |c: Color| Style::new().fg(c);
     if p.header.height > 0 {
         f.render_widget(Block::new().style(Style::new().bg(PAGE)), f.area());
-        header(f, about, ui, &mut hits);
+        header(f, about, ui, &mut drawn.hits);
         f.render_widget(Block::new().style(Style::new().bg(color(STAGE))), p.stage);
         if p.inspector.width > 0 {
-            let mut drawn = Drawing {
-                hits: &mut hits,
-                rows: &mut rows,
-            };
             inspector(f, about, ui, seen, (side, api), &mut drawn);
         }
-        footer(f, ui, p.footer);
+        footer(f, ui, p.footer, &mut drawn);
     }
     if ui.picturing {
         // The picture's cells are its own: never written over.
@@ -1388,24 +1546,32 @@ fn draw(
         let waiting = format!("Connecting to {}…", about.id);
         f.render_widget(Line::styled(waiting, fg(MUTED)).centered(), middle);
     }
-    (hits, rows)
+    drawn
 }
 
-/// What a tab drawn can be clicked on.
-struct Drawing<'a> {
-    hits: &'a mut Vec<(Rect, Hit)>,
-    rows: &'a mut Vec<String>,
+/// What was drawn that can be clicked on.
+#[derive(Default)]
+struct Drawing {
+    hits: Vec<(Rect, Hit)>,
+    rows: Vec<String>,
+    links: Vec<Opens>,
 }
 
-impl Drawing<'_> {
+impl Drawing {
     /// A row that stands for `what` when clicked.
     fn row(&mut self, at: Rect, what: String) {
         self.hits.push((at, Hit::Row(self.rows.len())));
         self.rows.push(what);
     }
+
+    /// Something a click opens on this computer.
+    fn link(&mut self, at: Rect, opens: Opens) {
+        self.hits.push((at, Hit::Link(self.links.len())));
+        self.links.push(opens);
+    }
 }
 
-fn footer(f: &mut Frame, ui: &Ui, area: Rect) {
+fn footer(f: &mut Frame, ui: &Ui, area: Rect, drawn: &mut Drawing) {
     let fg = |c: Color| Style::new().fg(c);
     f.render_widget(Block::new().style(Style::new().bg(PANEL)), area);
     if let Some(typed) = &ui.prompt {
@@ -1439,6 +1605,14 @@ fn footer(f: &mut Frame, ui: &Ui, area: Rect) {
     let said = match (&ui.flash, &ui.busy) {
         (Some((said, _)), _) => match said.strip_prefix("error: ") {
             Some(error) => Span::styled(fitted(error), fg(STOPPED)),
+            None if ui.flash_opens.is_some() => {
+                // A link: what it says opens with a click.
+                let text = fitted(said);
+                let width = (Line::raw(text.as_str()).width() as u16).min(area.width);
+                let opens = ui.flash_opens.clone().unwrap_or(Opens::Url(String::new()));
+                drawn.link(Rect { width, ..area }, opens);
+                Span::styled(text, fg(ACCENT).add_modifier(Modifier::UNDERLINED))
+            }
             None => Span::styled(fitted(said), fg(ACCENT)),
         },
         (None, Some(busy)) => Span::styled(format!(" {busy}"), fg(WAITING)),
@@ -1659,6 +1833,19 @@ fn inspector(
         height: body.height.saturating_sub(1),
         ..body
     };
+    let saves = match ui.tab {
+        Tab::Console => !ui.choosing && side.is_some_and(|s| s.output(0).0.is_some()),
+        Tab::Logs => side.is_some(),
+        Tab::Network => api.is_some_and(|a| !a.requests().1.is_empty()),
+        _ => false,
+    };
+    if saves && body.height > 0 && body.width > 8 {
+        let at = Rect::new(body.right() - 8, body.y, 8, 1);
+        let lit = ui.hover == Some(Hit::Save);
+        let style = fg(TEXT).bg(if lit { SELECTED } else { PAGE });
+        f.render_widget(Span::styled(" ⇩ Save ", style), at);
+        drawn.hits.push((at, Hit::Save));
+    }
 
     match ui.tab {
         Tab::Stats => stats(f, ui, seen, body),
@@ -1679,29 +1866,21 @@ fn inspector(
                 .unwrap_or_default();
             // Each line wrapped, the newest at the bottom.
             let width = usize::from(below.width.max(8));
-            let mut shown: Vec<Line> = vec![];
-            for line in &lines {
-                let chars: Vec<char> = line.chars().collect();
-                for (n, piece) in chars.chunks(width.saturating_sub(2)).enumerate() {
-                    let piece: String = piece.iter().collect();
-                    shown.push(if n == 0 {
-                        Line::styled(piece, fg(TEXT))
-                    } else {
-                        Line::styled(format!("  {piece}"), fg(MUTED))
-                    });
-                }
-            }
-            if shown.is_empty() {
-                shown.push(Line::styled("Waiting for the machine's log…", fg(FAINT)));
+            let mut shown = pieces(&lines, width);
+            let mut say = |text: &str, style: Style| {
+                let said = lines_of(text, width).into_iter();
+                shown.extend(said.map(|l| Piece::plain(Line::styled(l, style))));
+            };
+            if lines.is_empty() {
+                say("Waiting for the machine's log…", fg(FAINT));
             }
             if let Some(why) = ended {
-                shown.push(Line::styled(format!("The log ended: {why}"), fg(STOPPED)));
+                say(&format!("The log ended: {why}"), fg(STOPPED));
             }
-            let skip = shown.len().saturating_sub(below.height.into());
-            f.render_widget(Paragraph::new(shown.split_off(skip)), below);
+            show_pieces(f, shown, below, drawn);
         }
         Tab::Console => app_output(f, ui, side, below, drawn),
-        Tab::Network => network(f, about, api, below),
+        Tab::Network => network(f, about, api, below, drawn),
         Tab::Connect => connect(f, (about, ui), api, below, drawn),
         Tab::Perf if ui.measured.is_some() => {
             let name = ui.measured.clone().unwrap_or_default();
@@ -1856,6 +2035,109 @@ fn lines_of(text: &str, room: usize) -> Vec<String> {
         .collect()
 }
 
+/// The web addresses in `text`: where each starts and ends, in characters,
+/// and the address.
+fn urls(text: &str) -> Vec<(usize, usize, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut found = vec![];
+    let mut at = 0;
+    while at < chars.len() {
+        let rest: String = chars[at..chars.len().min(at + 8)].iter().collect();
+        if !(rest.starts_with("http://") || rest.starts_with("https://")) {
+            at += 1;
+            continue;
+        }
+        let mut end = at;
+        while end < chars.len() && !chars[end].is_whitespace() && !"\"'<>`".contains(chars[end]) {
+            end += 1;
+        }
+        // Not the stop or bracket that follows it in a sentence.
+        while end > at && ".,;:!?)]}".contains(chars[end - 1]) {
+            end -= 1;
+        }
+        let url: String = chars[at..end].iter().collect();
+        if url.len() > "https://".len() {
+            found.push((at, end, url));
+        }
+        at = end.max(at + 1);
+    }
+    found
+}
+
+/// A wrapped line, and the web addresses on it: the columns each takes,
+/// and the whole address.
+struct Piece {
+    line: Line<'static>,
+    links: Vec<(u16, u16, String)>,
+}
+
+impl Piece {
+    fn plain(line: Line<'static>) -> Self {
+        Self {
+            line,
+            links: vec![],
+        }
+    }
+}
+
+/// Lines cut to `width`, what runs on indented under them, each web address
+/// in them underlined.
+fn pieces(lines: &[String], width: usize) -> Vec<Piece> {
+    let fg = |c: Color| Style::new().fg(c);
+    let room = width.saturating_sub(2).max(4);
+    let mut all = vec![];
+    for line in lines {
+        let chars: Vec<char> = line.chars().collect();
+        let found = urls(line);
+        for (n, chunk) in chars.chunks(room).enumerate() {
+            let from = n * room;
+            let (indent, style) = if n == 0 {
+                (0, fg(TEXT))
+            } else {
+                (2, fg(MUTED))
+            };
+            let mut spans = vec![Span::raw(" ".repeat(indent))];
+            let mut links = vec![];
+            let mut at = 0;
+            for (start, end, url) in &found {
+                let (s, e) = ((*start).max(from), (*end).min(from + chunk.len()));
+                if s >= e {
+                    continue;
+                }
+                let (s, e) = (s - from, e - from);
+                spans.push(Span::styled(chunk[at..s].iter().collect::<String>(), style));
+                let link = fg(ACCENT).add_modifier(Modifier::UNDERLINED);
+                spans.push(Span::styled(chunk[s..e].iter().collect::<String>(), link));
+                links.push(((indent + s) as u16, (indent + e) as u16, url.clone()));
+                at = e;
+            }
+            spans.push(Span::styled(chunk[at..].iter().collect::<String>(), style));
+            all.push(Piece {
+                line: Line::from(spans),
+                links,
+            });
+        }
+    }
+    all
+}
+
+/// The newest pieces that fit in `area`, the newest at the bottom; the web
+/// addresses shown open with a click.
+fn show_pieces(f: &mut Frame, pieces: Vec<Piece>, area: Rect, drawn: &mut Drawing) {
+    let skip = pieces.len().saturating_sub(area.height.into());
+    for (n, piece) in pieces.into_iter().skip(skip).enumerate() {
+        let y = area.y + n as u16;
+        f.render_widget(piece.line, Rect::new(area.x, y, area.width, 1));
+        for (from, to, url) in piece.links {
+            let x = area.x + from;
+            let width = to.min(area.width).saturating_sub(from);
+            if width > 0 {
+                drawn.link(Rect::new(x, y, width, 1), Opens::Url(url));
+            }
+        }
+    }
+}
+
 /// The Console tab: one app's output, as Limrun's, and the apps to choose.
 fn app_output(f: &mut Frame, ui: &Ui, side: Option<&Side>, area: Rect, drawn: &mut Drawing) {
     let fg = |c: Color| Style::new().fg(c);
@@ -1962,22 +2244,14 @@ fn app_output(f: &mut Frame, ui: &Ui, side: Option<&Side>, area: Rect, drawn: &m
         return;
     }
     // Its output, each line wrapped, the newest at the bottom.
-    let mut shown: Vec<Line> = vec![];
-    for line in &output {
-        for (n, piece) in lines_of(line, width.saturating_sub(2))
-            .into_iter()
-            .enumerate()
-        {
-            shown.push(if n == 0 {
-                Line::styled(piece, fg(TEXT))
-            } else {
-                Line::styled(format!("  {piece}"), fg(MUTED))
-            });
-        }
-    }
+    let mut shown = pieces(&output, width);
     let mut say = |text: &str, style: Style| {
         let lines = lines_of(text, width);
-        shown.extend(lines.into_iter().map(|l| Line::styled(l, style)));
+        shown.extend(
+            lines
+                .into_iter()
+                .map(|l| Piece::plain(Line::styled(l, style))),
+        );
     };
     if output.is_empty() {
         say(
@@ -1988,10 +2262,12 @@ fn app_output(f: &mut Frame, ui: &Ui, side: Option<&Side>, area: Rect, drawn: &m
     if let Some(why) = ended {
         say(&format!("Its output ended: {why}"), fg(STOPPED));
     }
-    let rows = usize::from(list.height.saturating_sub(1));
-    let skip = shown.len().saturating_sub(rows);
     let count = output.len();
-    f.render_widget(Paragraph::new(shown.split_off(skip)), list);
+    let room = Rect {
+        height: list.height.saturating_sub(1),
+        ..list
+    };
+    show_pieces(f, shown, room, drawn);
     let messages = format!(
         "{count} {}",
         if count == 1 { "message" } else { "messages" }
@@ -2003,7 +2279,7 @@ fn app_output(f: &mut Frame, ui: &Ui, side: Option<&Side>, area: Rect, drawn: &m
 }
 
 /// The Network tab: what passes through the machine's tunnel, as Limrun's.
-fn network(f: &mut Frame, about: &About, api: Option<&Arc<Api>>, area: Rect) {
+fn network(f: &mut Frame, about: &About, api: Option<&Arc<Api>>, area: Rect, drawn: &mut Drawing) {
     let fg = |c: Color| Style::new().fg(c);
     let Some(api) = api else {
         return;
@@ -2089,12 +2365,15 @@ fn network(f: &mut Frame, about: &About, api: Option<&Arc<Api>>, area: Rect) {
         height: area.height.saturating_sub(used + 1),
         ..area
     };
-    let shown: Vec<Line> = requests
+    let newest = requests
         .iter()
-        .skip(requests.len().saturating_sub(list.height.into()))
-        .map(|r| request_line(r, width))
-        .collect();
-    f.render_widget(Paragraph::new(shown), list);
+        .skip(requests.len().saturating_sub(list.height.into()));
+    // Each opens its address on this computer: the tunnel's other end.
+    for (n, r) in newest.enumerate() {
+        let at = Rect::new(list.x, list.y + n as u16, list.width, 1);
+        f.render_widget(request_line(r, width), at);
+        drawn.link(at, Opens::Url(r.url.clone()));
+    }
     let count = requests.len();
     let said = format!(
         "{count} {}",
@@ -2668,14 +2947,14 @@ mod tests {
     fn drawn(console: &Console, seen: &Seen) -> ratatui::buffer::Buffer {
         let mut ui = console.ui();
         let mut terminal = Terminal::new(TestBackend::new(ui.size.0, ui.size.1)).unwrap();
-        let (mut hits, mut rows) = (vec![], vec![]);
+        let mut drawing = Drawing::default();
         // The frame's own: skipped cells never reach the backend.
         let buffer = terminal
-            .draw(|f| (hits, rows) = draw(f, &console.about, &ui, seen, None, None))
+            .draw(|f| drawing = draw(f, &console.about, &ui, seen, None, None))
             .unwrap()
             .buffer
             .clone();
-        (ui.hits, ui.rows) = (hits, rows);
+        (ui.hits, ui.rows, ui.links) = (drawing.hits, drawing.rows, drawing.links);
         buffer
     }
 
@@ -2930,7 +3209,7 @@ mod tests {
         let mut terminal = Terminal::new(TestBackend::new(200, 60)).unwrap();
         let mut hits = vec![];
         terminal
-            .draw(|f| (hits, _) = draw(f, &console.about, &ui, &seen(), Some(&side), None))
+            .draw(|f| hits = draw(f, &console.about, &ui, &seen(), Some(&side), None).hits)
             .unwrap();
         let rows: Vec<u16> = [Tab::Console, Tab::Logs]
             .iter()
@@ -2964,6 +3243,26 @@ mod tests {
     }
 
     #[test]
+    fn web_addresses_in_a_log_are_links_wherever_it_wraps() {
+        assert_eq!(
+            urls("see https://a.b/c, or (http://x.y/z).")
+                .iter()
+                .map(|u| u.2.as_str())
+                .collect::<Vec<_>>(),
+            ["https://a.b/c", "http://x.y/z"]
+        );
+        assert!(urls("https:// alone").is_empty());
+        // 18 wide: 16 a piece, the address running onto the second.
+        let line = "go https://example.com/long/path now".to_owned();
+        let all = pieces(&[line], 18);
+        assert_eq!(all.len(), 3);
+        let link = "https://example.com/long/path".to_owned();
+        assert_eq!(all[0].links, vec![(3, 16, link.clone())]);
+        assert_eq!(all[1].links, vec![(2, 18, link)]);
+        assert!(all[2].links.is_empty(), "the address ended before \" now\"");
+    }
+
+    #[test]
     fn a_sparkline_keeps_the_newest_at_the_right() {
         assert_eq!(spark(&[0.0, 1.0], 4), "  ▁█");
         // Six samples in three cells: each the mean of two.
@@ -2979,6 +3278,7 @@ mod tests {
             status: Some(200),
             ms: Some(12.4),
             bytes: Some(2048),
+            entry: Value::Null,
         };
         let line = request_line(&request, 60).to_string();
         assert_eq!(line, "GET 200 localhost:8080/api/items?page=2 12 ms 2.0 KB");

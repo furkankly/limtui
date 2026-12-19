@@ -3,7 +3,7 @@
 //! `lim` command, as an agent would run it; limview holds no token for them.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -63,6 +63,18 @@ struct Kept {
     /// Which watch is the newest: lines of one before it are not shown.
     watch: u64,
     watcher: Option<u32>,
+    /// Where the app's output and the device's log are written as they
+    /// come, once saved: the output's for the watch it was saved in.
+    output_file: Option<(u64, std::fs::File)>,
+    logs_file: Option<std::fs::File>,
+    /// Apps seen to crash in the log, not yet told; and when each was last.
+    crashes: Vec<String>,
+    crashed_at: HashMap<String, Instant>,
+    /// Android tells the app a line after its fatal exception.
+    fatal: bool,
+    /// The device's time as its log began, as Android's lines start: a
+    /// crash before it is old, as logcat gives its whole buffer first.
+    crash_since: Option<String>,
     /// What the last stream said when it ended, when it ended badly.
     logs_ended: Option<String>,
     perf_ended: Option<String>,
@@ -71,6 +83,10 @@ struct Kept {
     perf_ended_at: Option<Instant>,
     running: Vec<Child>,
 }
+
+/// The same app's crash told once in this long: a crash is logged by more
+/// than one part of the system.
+const CRASH_ONCE: Duration = Duration::from_secs(10);
 
 /// How long an ended stream waits to start again.
 const AGAIN: Duration = Duration::from_secs(10);
@@ -159,15 +175,61 @@ impl Side {
                 return;
             }
             kept.logs_ended = None;
+            kept.crash_since = None;
+        }
+        if self.kind == Kind::Android {
+            // Asked apart: the log's start does not wait for it.
+            let (kept, id) = (self.kept.clone(), self.id.clone());
+            std::thread::spawn(move || {
+                let args = [
+                    "android",
+                    "adb-shell",
+                    "--id",
+                    &id,
+                    "--",
+                    "date",
+                    "+%m-%d %H:%M:%S",
+                ];
+                let Ok(out) = lim(&args)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .output()
+                else {
+                    return;
+                };
+                let said = String::from_utf8_lossy(&out.stdout).into_owned();
+                let now = said.lines().map(str::trim).rfind(|l| stamped(l).is_some());
+                if let Some(now) = now {
+                    kept.lock().unwrap_or_else(|e| e.into_inner()).crash_since =
+                        Some(now.to_owned());
+                }
+            });
         }
         let args = [self.kind.lim(), command, "--id", self.id.as_str()];
+        let kind = self.kind;
         self.stream(
             &args,
-            |kept, line| {
+            move |kept, line| {
+                let line = plain(line);
+                let crash = crashed(kind, &line, &mut kept.fatal);
+                if let Some(app) = crash.filter(|_| new(kind, &line, kept.crash_since.as_deref())) {
+                    let again = kept
+                        .crashed_at
+                        .get(&app)
+                        .is_some_and(|at| at.elapsed() < CRASH_ONCE);
+                    if !again {
+                        kept.crashed_at.insert(app.clone(), Instant::now());
+                        kept.crashes.push(app);
+                    }
+                }
+                let line = short(&line);
+                if let Some(file) = kept.logs_file.as_mut() {
+                    let _ = writeln!(file, "{line}");
+                }
                 if kept.logs.len() == LINES {
                     kept.logs.pop_front();
                 }
-                kept.logs.push_back(short(&plain(line)));
+                kept.logs.push_back(line);
             },
             |kept, said| {
                 kept.logs_ended = Some(said);
@@ -280,10 +342,14 @@ impl Side {
                 if kept.watch != watch {
                     return;
                 }
+                let line = output_line(line);
+                if let Some((_, file)) = kept.output_file.as_mut().filter(|(w, _)| *w == watch) {
+                    let _ = writeln!(file, "{line}");
+                }
                 if kept.output.len() == LINES {
                     kept.output.pop_front();
                 }
-                kept.output.push_back(output_line(line));
+                kept.output.push_back(line);
             },
             move |kept, said| {
                 if kept.watch == watch {
@@ -303,6 +369,39 @@ impl Side {
             kept.output.iter().skip(from).cloned().collect(),
             kept.output_ended.clone(),
         )
+    }
+
+    /// Writes the followed app's output to `path`, and what it says after as
+    /// it comes.
+    pub fn save_output(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let mut kept = self.kept();
+        let mut file = std::fs::File::create(path)?;
+        for line in &kept.output {
+            writeln!(file, "{line}")?;
+        }
+        kept.output_file = Some((kept.watch, file));
+        Ok(())
+    }
+
+    /// Writes the device's log to `path`, and what it says after as it comes.
+    pub fn save_logs(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let mut kept = self.kept();
+        let mut file = std::fs::File::create(path)?;
+        for line in &kept.logs {
+            writeln!(file, "{line}")?;
+        }
+        kept.logs_file = Some(file);
+        Ok(())
+    }
+
+    /// The apps seen to crash since last asked.
+    pub fn crashes(&self) -> Vec<String> {
+        std::mem::take(&mut self.kept().crashes)
+    }
+
+    /// Whether the device's log is watched for crashes: a phone's.
+    pub fn watches_crashes(&self) -> bool {
+        self.has_logs()
     }
 
     /// Clears what the followed app said, as Limrun's Clear console does.
@@ -460,6 +559,71 @@ fn lim(args: &[&str]) -> Command {
     let mut command = Command::new("lim");
     command.args(args).stdin(Stdio::null());
     command
+}
+
+/// The app a line of the device's log says crashed. An iPhone's launchd
+/// says an app's service exited by a signal; Android says FATAL EXCEPTION,
+/// and the app on a line after, or ANR for an app that stopped answering.
+fn crashed(kind: Kind, line: &str, fatal: &mut bool) -> Option<String> {
+    let word = |from: &str, ends: &[char]| -> Option<String> {
+        let at = line.find(from)? + from.len();
+        let rest = line[at..].trim_start();
+        let app: String = rest.chars().take_while(|c| !ends.contains(c)).collect();
+        (!app.is_empty()).then_some(app)
+    };
+    match kind {
+        Kind::Iphone => {
+            // Ended by whom closed it, not crashed.
+            let closed = line.contains("SIGKILL") || line.contains("SIGTERM");
+            let by_launchd = line.contains("exited due to SIG")
+                || line.contains("exited abnormally")
+                || line.contains("crashed");
+            let by_runningboard = line.contains("Process exited") && line.contains("domain:signal");
+            if closed {
+                None
+            } else if by_launchd && line.contains("UIKitApplication:") {
+                word("UIKitApplication:", &['[', ')', ' '])
+            } else if by_runningboard {
+                word("app<", &['(', '>', ':'])
+            } else {
+                None
+            }
+        }
+        Kind::Android => {
+            if line.contains("FATAL EXCEPTION") {
+                *fatal = true;
+                return None;
+            }
+            if *fatal && let Some(app) = word("Process:", &[',', ' ', ':']) {
+                *fatal = false;
+                return Some(app);
+            }
+            word("ANR in", &[' ', ',', '(', ':'])
+        }
+        Kind::Macos | Kind::Windows => None,
+    }
+}
+
+/// The time an Android log line starts with: `12-19 16:28:06`, which reads
+/// in order as text.
+fn stamped(line: &str) -> Option<&str> {
+    let at = line.get(..14)?;
+    let shape = at.bytes().enumerate().all(|(n, b)| match n {
+        2 => b == b'-',
+        5 => b == b' ',
+        8 | 11 => b == b':',
+        _ => b.is_ascii_digit(),
+    });
+    shape.then_some(at)
+}
+
+/// Whether a line is of now, not of the log kept before it was asked for.
+/// An iPhone's log comes as it is written.
+fn new(kind: Kind, line: &str, since: Option<&str>) -> bool {
+    match kind {
+        Kind::Android => since.is_some_and(|since| stamped(line).is_some_and(|at| at >= since)),
+        _ => true,
+    }
 }
 
 /// What `lim` said of a failure: the message of its JSON, where it said one.
@@ -764,6 +928,81 @@ mod tests {
             "00:09:59 1234  1234 D Tag: msg"
         );
         assert_eq!(short("}, with animation: true"), "}, with animation: true");
+    }
+
+    #[test]
+    fn a_crash_in_the_log_names_its_app() {
+        let mut fatal = false;
+        let mut seen = |kind, line: &str| crashed(kind, line, &mut fatal);
+        assert_eq!(
+            seen(
+                Kind::Iphone,
+                "launchd_sim[1]: (UIKitApplication:com.you.app[a1b2][rb-legacy]) Service exited due to SIGABRT"
+            )
+            .as_deref(),
+            Some("com.you.app")
+        );
+        assert_eq!(
+            seen(
+                Kind::Iphone,
+                "SpringBoard: UIKitApplication:com.you.app launched"
+            ),
+            None
+        );
+        assert_eq!(
+            seen(
+                Kind::Iphone,
+                "runningboardd: [app<com.you.app((null))>:10609] Process exited: <RBSProcessExitContext| specific, status:<RBSProcessExitStatus| domain:signal(2) code:SIGSEGV(11)>>"
+            )
+            .as_deref(),
+            Some("com.you.app")
+        );
+        // Closed by a person or by Terminate: not a crash.
+        assert_eq!(
+            seen(
+                Kind::Iphone,
+                "launchd_sim: (UIKitApplication:com.you.app[a1b2][rb-legacy]) Service exited due to SIGKILL | sent by mobile"
+            ),
+            None
+        );
+        assert_eq!(
+            seen(Kind::Android, "E AndroidRuntime: FATAL EXCEPTION: main"),
+            None
+        );
+        assert_eq!(
+            seen(
+                Kind::Android,
+                "E AndroidRuntime: Process: com.you.app:remote, PID: 4242"
+            )
+            .as_deref(),
+            Some("com.you.app")
+        );
+        assert_eq!(
+            seen(Kind::Android, "I Other: Process: com.else, PID: 1"),
+            None
+        );
+        assert_eq!(
+            seen(
+                Kind::Android,
+                "E ActivityManager: ANR in com.you.app (com.you.app/.Main)"
+            )
+            .as_deref(),
+            Some("com.you.app")
+        );
+    }
+
+    #[test]
+    fn a_crash_from_before_the_log_was_asked_for_is_old() {
+        let line = "12-19 16:28:06.591 82564 17028 E AndroidRuntime: Process: x, PID: 1";
+        assert_eq!(stamped(line), Some("12-19 16:28:06"));
+        assert_eq!(stamped("--------- beginning of main"), None);
+        assert!(
+            !new(Kind::Android, line, None),
+            "the device's time not known yet"
+        );
+        assert!(!new(Kind::Android, line, Some("12-19 16:30:00")));
+        assert!(new(Kind::Android, line, Some("12-19 16:28:06")));
+        assert!(new(Kind::Iphone, "anything", None));
     }
 
     #[test]

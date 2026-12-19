@@ -35,6 +35,11 @@ fn picture(command: &str) -> String {
     }
 }
 
+/// Sends an escape sequence to the terminal, through tmux where it runs.
+pub fn write_through(sequence: &str) -> std::io::Result<()> {
+    write(picture(sequence).as_bytes())
+}
+
 /// The picture's id inside tmux, where one placement is redrawn in place.
 const PLACED: u8 = 77;
 

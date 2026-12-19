@@ -91,6 +91,8 @@ pub struct Request {
     pub status: Option<u16>,
     pub ms: Option<f64>,
     pub bytes: Option<u64>,
+    /// All the tunnel told of it: an entry of a HAR file.
+    pub entry: Value,
 }
 
 /// The machine's tunnel, as its API tells.
@@ -319,6 +321,17 @@ impl Api {
         });
     }
 
+    /// The requests kept, as a HAR file: what browsers' tools open.
+    pub fn har(&self) -> String {
+        let entries: Vec<Value> = self
+            .kept()
+            .requests
+            .iter()
+            .map(|r| r.entry.clone())
+            .collect();
+        har(entries)
+    }
+
     /// The tunnel, and the newest requests, oldest first.
     pub fn requests(&self) -> (Tunnel, Vec<Request>) {
         let kept = self.kept();
@@ -379,7 +392,17 @@ fn request(entry: &Value) -> Option<Request> {
             .map(|s| s as u16),
         ms: entry["time"].as_f64().filter(|t| *t >= 0.0),
         bytes: size(&answer["content"]["size"]).or_else(|| size(&answer["bodySize"])),
+        entry: entry.clone(),
     })
+}
+
+fn har(entries: Vec<Value>) -> String {
+    let log = json!({ "log": {
+        "version": "1.2",
+        "creator": { "name": "limview", "version": env!("CARGO_PKG_VERSION") },
+        "entries": entries,
+    }});
+    serde_json::to_string_pretty(&log).unwrap_or_default()
 }
 
 /// The tunnel, from what `/tunnel/status` says.
@@ -640,9 +663,13 @@ mod tests {
                 url: "http://localhost:8080/a".into(),
                 status: Some(200),
                 ms: Some(12.5),
-                bytes: Some(2048)
+                bytes: Some(2048),
+                entry: entry.clone()
             })
         );
+        let file: Value = serde_json::from_str(&har(vec![entry.clone()])).unwrap();
+        assert_eq!(file["log"]["version"], "1.2");
+        assert_eq!(file["log"]["entries"][0], entry);
     }
 
     #[test]

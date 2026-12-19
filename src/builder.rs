@@ -26,6 +26,9 @@ use crate::side::plain;
 const LINES: usize = 5000;
 /// How often its state is asked for.
 const ASK: Duration = Duration::from_secs(5);
+/// A log still coming this long after it was asked for is of a build that
+/// ran; one that was over comes whole at once.
+const LIVE: Duration = Duration::from_secs(3);
 const DETAILS: u16 = 40;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -129,8 +132,12 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
                 s.following = Some(child);
             }
             let mut fresh = true;
+            let began = std::time::Instant::now();
+            // Lines still coming a while after it began: a build was running.
+            let mut live = false;
             if let Some(out) = out {
                 for line in BufReader::new(out).lines().map_while(Result::ok) {
+                    live |= began.elapsed() > LIVE;
                     let mut s = lock(&followed);
                     // A build's log comes whole each time: shown once.
                     if fresh {
@@ -147,6 +154,20 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
             let child = lock(&followed).following.take();
             if let Some(mut child) = child {
                 let _ = child.wait();
+            }
+            // A build followed as it ran has ended: told, as it may have
+            // ended while nobody looked.
+            let closing = lock(&followed).closing;
+            if live && !closing {
+                let ending = lock(&followed)
+                    .log
+                    .iter()
+                    .rev()
+                    .take(40)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let said = format!("{id_owned}: {}", outcome(&ending));
+                crate::notice::notify("Build ended", &said);
             }
             std::thread::sleep(ASK);
         }
@@ -269,6 +290,20 @@ fn finish(seen: &Mutex<Seen>) -> Result<(), String> {
         let _ = child.wait();
     }
     Ok(())
+}
+
+/// How a build ended, from the last lines of its log, newest first: what
+/// xcodebuild and Gradle print at their end.
+fn outcome(newest_first: &[String]) -> &'static str {
+    for line in newest_first {
+        if line.contains("BUILD SUCCEEDED") || line.contains("BUILD SUCCESSFUL") {
+            return "the build succeeded";
+        }
+        if line.contains("BUILD FAILED") || line.contains("FAILURE:") {
+            return "the build failed";
+        }
+    }
+    "it finished"
 }
 
 /// The machine's record, from `lim`.
@@ -510,6 +545,24 @@ fn draw(f: &mut Frame, builder: Builder, id: &str, seen: &Seen) -> Rect {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_builds_end_is_read_from_its_last_lines() {
+        let said = |lines: &[&str]| {
+            let lines: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
+            outcome(&lines)
+        };
+        assert_eq!(said(&["", "** BUILD SUCCEEDED **"]), "the build succeeded");
+        assert_eq!(said(&["BUILD SUCCESSFUL in 41s"]), "the build succeeded");
+        assert_eq!(
+            said(&[
+                "* What went wrong:",
+                "FAILURE: Build failed with an exception."
+            ]),
+            "the build failed"
+        );
+        assert_eq!(said(&["hello"]), "it finished");
+    }
 
     #[test]
     fn a_builders_id_names_it() {

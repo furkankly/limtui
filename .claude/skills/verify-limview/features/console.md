@@ -31,7 +31,8 @@ machine (`xcode_…`, `gradle_…`) shows its state and its log instead.
 - `console-events` the Events tab lists what happened in plain words; how it
   connects is in the log only.
 - `console-screenshot` Screenshot saves the framed picture as a PNG where
-  limview runs, opens it at once, and the footer says where it is.
+  limview runs, opens it at once, and the footer says where it is: a link
+  that opens it again.
 - `console-taps` a tap on the picture still reaches the device.
 - `console-close` Close ends the view.
 - `plain-fills` with `--plain` the picture has all of the terminal.
@@ -77,6 +78,22 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
 - Build machines: Limrun's console lists past builds from the account's
   API (`listBuildLogs`), which only `lim` holds a key to, and `lim … logs`
   gives the active or latest build alone; limview shows that one.
+- Terminal additions, Android, 2026-12-19: `am crash com.android.chrome`
+  gave one notification, "com.android.chrome crashed" (its sub-processes
+  folded into the app), and none for a crash from before the view opened:
+  `lim android logcat` gives its whole buffer first (250,000 lines, with no
+  pause to tell old from new), so a crash counts only from the device's
+  time when the log began (`adb-shell date`). Save on Logs wrote the file
+  where limview runs, kept writing to it, and opened `less +F` on it in a
+  tmux split below. An iPhone's syslog starts at the moment it is asked
+  for, so it needs no such gate.
+- Not seen: an iPhone app crashing (lldb in Limrun's sandbox cannot see
+  the simulator's apps, so none was made to; the words matched are
+  launchd's "exited due to SIG…" and runningboard's "Process exited …
+  domain:signal", SIGKILL and SIGTERM left out as a close), a build ending
+  with its notification, a recording opened when stopped, a HAR file saved
+  from real requests, the notification seen on the screen (sent by
+  osascript in tmux; OSC 9 or kitty's OSC 99 where the terminal shows it).
 - Not seen: Perf with numbers (it lists only apps you installed, and none
   was), an app's output with lines in it, an app installed for real.
 
