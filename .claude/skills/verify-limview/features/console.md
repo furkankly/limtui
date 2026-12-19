@@ -41,8 +41,12 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
   rotate messages: limview types pastes and turns it by its own setting.
 - Gradle build machine: its details, a command's log as it ran, and its
   state when deleted.
+- iPhone sound, 2026-12-19: a song played in Safari came out of the Mac's
+  speakers, and Stats said "playing". It needs the offer to say
+  `speakerAudio: true`, as Limrun's viewer does: without it no sound comes,
+  and Stats says "nothing comes".
 - Not seen: Perf with numbers (it lists only apps you installed, and none
-  was), sound heard, an app installed for real.
+  was), an app installed for real, Android's sound.
 
 ## How to get to it (user POV)
 

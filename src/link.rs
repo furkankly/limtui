@@ -148,7 +148,11 @@ async fn connected(
                         let config = configuration(&message["rtcConfiguration"]);
                         let new = Viewer::new(&factory, config, screen, &tx)?;
                         let offer = new.offer().await?;
-                        send(json!({ "type": "offer", "sdp": offer.to_string() })).await?;
+                        // As Limrun's viewer offers: the machine's sound comes
+                        // only to a viewer that offered to take it, muted till
+                        // speakerAudio turns it on.
+                        let offer = json!({ "type": "offer", "speakerAudio": true, "sdp": offer.to_string() });
+                        send(offer).await?;
                         viewer = Some(new);
                     }
                     ("answer", Some(v)) => {
@@ -307,4 +311,51 @@ fn escape(token: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screen::Out;
+
+    /// A machine's signalling, as far as the offer: what limview offered.
+    async fn offered() -> Value {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/", listener.local_addr().unwrap());
+        let machine = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            while let Some(Ok(Message::Text(body))) = ws.next().await {
+                let message: Value = serde_json::from_str(&body).unwrap();
+                match message["type"].as_str() {
+                    Some("requestRtcConfiguration") => {
+                        let config = json!({ "type": "rtcConfiguration", "rtcConfiguration": {} });
+                        ws.send(Message::text(config.to_string())).await.unwrap();
+                    }
+                    Some("offer") => return message,
+                    _ => {}
+                }
+            }
+            panic!("no offer came");
+        });
+        let screen = Arc::new(Screen::new(None, Out::Pipe, Some(crate::Kind::Iphone)).unwrap());
+        let (_input_tx, mut input) = unbounded_channel();
+        let (_asks_tx, mut asks) = unbounded_channel();
+        let viewing = run(&url, "t", &screen, &mut input, &mut asks, &|_| {}, |_| {});
+        tokio::select! {
+            offer = machine => offer.unwrap(),
+            _ = viewing => panic!("it ended before it offered"),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_offer_takes_the_machines_sound() {
+        let offer = offered().await;
+        // Without it Limrun's machine sends no sound, however Sound is asked.
+        assert_eq!(offer["speakerAudio"], true, "{offer}");
+        assert!(
+            offer["sdp"].as_str().unwrap().contains("m=audio"),
+            "{offer}"
+        );
+    }
 }
