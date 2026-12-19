@@ -5,7 +5,7 @@
 //! paste is put on it. What it holds when the view opens is read first, so as
 //! never to be copied: it is not new.
 //!
-//! Each is a `lim` call of a second or so, done by one worker in the order
+//! Each is a call to the machine of a moment, done by one worker in the order
 //! asked: a read asked after a paste sees the paste. Done on threads of their
 //! own, a read could overtake the paste before it and copy here what the
 //! iPhone held before. `spec/clipboard.spock` says what holds; this tells
@@ -132,7 +132,7 @@ mod tests {
 
     const CLIPBOARD: Spec<'static> = Spec::new("spec/clipboard.spock", Some("ordered"));
 
-    /// An iPhone's clipboard, slow to set as `lim` is, that can lose its
+    /// An iPhone's clipboard, slow to set as the machine is, that can lose its
     /// network.
     #[derive(Default)]
     struct Phone {
@@ -176,7 +176,7 @@ mod tests {
         }
 
         fn set(&self, text: &str) -> Result<(), String> {
-            // A second or so, through `lim`: long enough for a read to pass it.
+            // Long enough for a read to pass it.
             std::thread::sleep(Duration::from_millis(80));
             self.called()?;
             *self.holds.lock().unwrap() = text.into();

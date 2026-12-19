@@ -92,7 +92,7 @@ fn over(status: &str) -> bool {
     )
 }
 
-/// One build, as `lim … logs --json` tells it.
+/// One build, as Limrun's list or the machine's stream tells it.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Build {
     id: String,
@@ -100,7 +100,7 @@ struct Build {
     status: String,
     exit: Option<i64>,
     log: Vec<String>,
-    /// Its whole log is here, as `lim` keeps it once the build is over.
+    /// Its whole log is here, as Limrun keeps it once the build is over.
     whole: bool,
     /// When it ended, in milliseconds since 1970: as Limrun's list says,
     /// else when this view saw it end.
@@ -279,6 +279,9 @@ struct Seen {
     relist_at: Option<Instant>,
     /// The view is closing: nothing is followed after.
     closing: bool,
+    /// Builds seen to end, to notify of; and how many were.
+    notices: Vec<(String, String)>,
+    notified: usize,
     /// A search being typed, and the one made.
     typing: Option<String>,
     query: Option<String>,
@@ -335,8 +338,8 @@ enum Msg {
     },
 }
 
-/// Takes in what Limrun or `lim` says of a build; says what to notify when it is seen
-/// to end while the view is open.
+/// Takes in what Limrun's list or the machine's stream says of a build;
+/// says what to notify when it is seen to end while the view is open.
 fn land(s: &mut Seen, mut new: Build) -> Option<(String, String)> {
     let looked = s.looked;
     let followed = s.following.as_ref() == Some(&new.id);
@@ -349,7 +352,12 @@ fn land(s: &mut Seen, mut new: Build) -> Option<(String, String)> {
             if !new.log.is_empty() && fuller {
                 (old.log, old.whole) = (std::mem::take(&mut new.log), new.whole);
             }
-            (old.status, old.exit) = (new.status, new.exit.or(old.exit));
+            // An ended build stays ended: a list asked before its end can
+            // come in after it, saying it runs (spec/builds.spock).
+            if !old.over() || new.over() {
+                old.status = new.status;
+            }
+            old.exit = new.exit.or(old.exit);
             old.ended_ms = new.ended_ms.or(old.ended_ms);
             old.took_ms = new.took_ms.or(old.took_ms);
             old.download = new.download.or(old.download.take());
@@ -405,7 +413,7 @@ fn status_of(code: i64) -> &'static str {
 /// Follows the build that runs, as Limrun's page does: the machine's stream
 /// of it, from its start to its exit code; asked again a few seconds after,
 /// as the machine says 404 while none runs. One small request each time,
-/// not `lim`, nor a log fetched again.
+/// not a log fetched again.
 fn watch(tx: &Sender<Msg>, reach: &Reach, closing: &AtomicBool) {
     while !closing.load(Relaxed) {
         let answer = api::exec(reach, "active", closing, |event| {
@@ -424,7 +432,7 @@ fn watch(tx: &Sender<Msg>, reach: &Reach, closing: &AtomicBool) {
 }
 
 /// What the running build's stream tells, taken in.
-fn told(s: &mut Seen, machine: &str, event: Exec) {
+fn told(s: &mut Seen, event: Exec) {
     match event {
         Exec::Meta(id) => {
             if !s.builds.iter().any(|b| b.id == id) {
@@ -433,13 +441,14 @@ fn told(s: &mut Seen, machine: &str, event: Exec) {
                     status: "RUNNING".into(),
                     ..Build::default()
                 };
-                land(s, running);
+                take_in(s, running);
             }
             // It is told from its start.
             if let Some(b) = s.builds.iter_mut().find(|b| b.id == id) {
                 b.log.clear();
             }
             s.following = Some(id);
+            traced(s, "meta", None);
         }
         Exec::Line(line) => {
             let id = s.following.clone();
@@ -460,15 +469,16 @@ fn told(s: &mut Seen, machine: &str, event: Exec) {
             if let Some(mut build) = ended {
                 (build.status, build.exit, build.whole) =
                     (status_of(code).to_owned(), Some(code), true);
-                take_in(s, machine, build);
+                take_in(s, build);
             }
             // Its record, with how long it took, is in the list soon.
             s.relist_at = Some(Instant::now() + Duration::from_secs(2));
+            traced(s, "exit", None);
         }
     }
 }
 
-/// How its builds are asked for: the machine's API, with the token lim gave.
+/// How its builds are asked for: the machine's API, with its token.
 #[derive(Clone)]
 struct Way {
     builder: Builder,
@@ -476,12 +486,42 @@ struct Way {
     reach: Arc<Reach>,
 }
 
-/// Lands a build, and notifies of its end.
-fn take_in(s: &mut Seen, machine: &str, build: Build) {
-    if let Some((title, body)) = land(s, build) {
-        let on = format!("{body}, on {machine}");
-        crate::notice::notify(&title, &on);
+/// Lands a build; one seen to end is to be notified of.
+fn take_in(s: &mut Seen, build: Build) {
+    if let Some(notice) = land(s, build) {
+        s.notices.push(notice);
+        s.notified += 1;
     }
+}
+
+/// Tells the `spock::builds` trace a step, as `spec/builds.spock` names it,
+/// with the newest build as the one the spec follows. Nothing is made of it
+/// unless a test listens.
+fn traced(s: &Seen, action: &str, said: Option<&[api::BuildLog]>) {
+    if !tracing::enabled!(target: "spock::builds", tracing::Level::INFO) {
+        return;
+    }
+    let phase = |status: &str| if over(status) { "Done" } else { "Running" };
+    let seen = match s.builds.first() {
+        None => serde_json::json!("None"),
+        Some(b) => serde_json::json!({ "Some": phase(&b.status) }),
+    };
+    let mut state = serde_json::json!({ "seen": seen, "looked": s.looked, "notices": s.notified });
+    // What the list said of the build followed: nothing, where it had none.
+    if let Some(said) = said {
+        let id = s.builds.first().map(|b| b.id.as_str());
+        state["said"] = match said.iter().find(|l| Some(l.id.as_str()) == id) {
+            Some(l) => serde_json::json!(phase(&l.status)),
+            None => serde_json::json!("Unborn"),
+        };
+    }
+    tracing::info!(target: "spock::builds", action, state = %state);
+}
+
+/// Limrun's list is asked for: once at a time.
+fn list_asked(s: &mut Seen) {
+    (s.listing, s.relist_at) = (true, None);
+    traced(s, "ask_list", None);
 }
 
 /// Asks Limrun for the machine's builds, as its console lists them.
@@ -530,9 +570,9 @@ fn fetch(tx: &Sender<Msg>, way: &Way, id: &str, link: Option<String>) {
     });
 }
 
-/// Takes in what Limrun or the machine answered.
-fn answered(s: &mut Seen, way: &Way, tx: &Sender<Msg>, closing: &Arc<AtomicBool>, msg: Msg) {
-    let machine = way.machine.as_str();
+/// Takes in what Limrun or the machine answered. Says whether it was the
+/// first list: the running build is followed from then on.
+fn answered(s: &mut Seen, machine: &str, msg: Msg) -> bool {
     match msg {
         Msg::Input(_) => {}
         Msg::Record(Ok(Some(record))) => (s.record, s.trouble) = (Some(record), None),
@@ -540,22 +580,19 @@ fn answered(s: &mut Seen, way: &Way, tx: &Sender<Msg>, closing: &Arc<AtomicBool>
         Msg::Record(Err(e)) => s.trouble = Some(e),
         Msg::Listed(listed) => {
             (s.listing, s.listed_at) = (false, Some(Instant::now()));
-            match listed {
-                Ok(all) => {
-                    for log in &all {
-                        take_in(s, machine, Build::listed(log));
-                    }
-                }
-                Err(e) => s.trouble = Some(e),
+            let all = listed.unwrap_or_else(|e| {
+                s.trouble = Some(e);
+                vec![]
+            });
+            for log in &all {
+                take_in(s, Build::listed(log));
             }
-            // The first look is done: what ends after is told, and the
-            // running build is followed from here.
-            if !std::mem::replace(&mut s.looked, true) {
-                let (tx, reach, closing) = (tx.clone(), way.reach.clone(), closing.clone());
-                std::thread::spawn(move || watch(&tx, &reach, &closing));
-            }
+            // The first look is done: what ends after is told.
+            let first = !std::mem::replace(&mut s.looked, true);
+            traced(s, "answer_list", Some(&all));
+            return first;
         }
-        Msg::Exec(event) => told(s, machine, event),
+        Msg::Exec(event) => told(s, event),
         Msg::Streamed(answer) => {
             s.following = None;
             if let Err(e) = answer {
@@ -574,12 +611,13 @@ fn answered(s: &mut Seen, way: &Way, tx: &Sender<Msg>, closing: &Arc<AtomicBool>
                         whole: true,
                         ..b
                     };
-                    take_in(s, machine, build);
+                    take_in(s, build);
                 }
                 None => s.say(format!("error: no log of {id} could be had"), None),
             }
         }
     }
+    false
 }
 
 /// Shows a build machine till Ctrl+Q or Close.
@@ -602,10 +640,10 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
     // What is seen is the loop's alone; threads ask, and send what they got.
     let mut s = Seen {
         record: Some(first),
-        listing: true,
         ..Seen::default()
     };
     let (tx, rx) = std::sync::mpsc::channel::<Msg>();
+    list_asked(&mut s);
     ask_list(&tx, &way);
 
     // Its state, now and then, from Limrun's account API.
@@ -685,7 +723,7 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
         let due = s.relist_at.is_some_and(|at| Instant::now() >= at)
             || s.listed_at.is_some_and(|at| at.elapsed() >= RELIST);
         if due && !s.listing {
-            (s.listing, s.relist_at) = (true, None);
+            list_asked(&mut s);
             ask_list(&tx, &way);
         }
         // An older build's log, fetched when it is chosen.
@@ -710,7 +748,13 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
         for msg in std::iter::once(first).chain(rx.try_iter()) {
             changed = true;
             let Msg::Input(input) = msg else {
-                answered(&mut s, &way, &tx, &closing, msg);
+                if answered(&mut s, id, msg) {
+                    let (tx, reach, closing) = (tx.clone(), way.reach.clone(), closing.clone());
+                    std::thread::spawn(move || watch(&tx, &reach, &closing));
+                }
+                for (title, body) in s.notices.drain(..) {
+                    crate::notice::notify(&title, &format!("{body}, on {id}"));
+                }
                 continue;
             };
             let hit = match input {
@@ -1480,7 +1524,7 @@ fn activity(f: &mut Frame, s: &Seen, area: Rect, drawn: &mut Drawn) {
     }
 }
 
-/// A time as `lim` gives it, `2026-12-19T17:47:09Z`, shortly: `12-19 17:47 UTC`.
+/// A time as Limrun gives it, `2026-12-19T17:47:09Z`, shortly: `12-19 17:47 UTC`.
 fn moment(value: &str) -> Option<String> {
     let (date, time) = value.split_once('T')?;
     let ok =
@@ -2113,5 +2157,96 @@ mod tests {
         assert_eq!(gone(&json!({"status": {"state": "terminated", "terminationReason": "InactivityTimeout"}})).as_deref(),
             Some("terminated (InactivityTimeout)"));
         assert_eq!(gone(&record), None);
+    }
+
+    const BUILDS: spock_trace::Spec<'static> =
+        spock_trace::Spec::new("spec/builds.spock", Some("keeps_end"));
+    const ID: &str = "build-1797698997032745000";
+
+    fn listed(status: &str) -> Msg {
+        Msg::Listed(Ok(vec![api::BuildLog {
+            id: ID.into(),
+            status: status.into(),
+            exit: (status == "SUCCEEDED").then_some(0),
+            finished_ms: None,
+            took_ms: None,
+            error: None,
+            download: None,
+        }]))
+    }
+
+    /// Runs the view's loop's steps on what is seen, listening to its trace.
+    fn steps(take: impl FnOnce(&mut Seen)) -> (Seen, spock_trace::Trace) {
+        let trace = spock_trace::Trace::new();
+        let _listening = spock_trace::tracing::capture_to(trace.clone());
+        let state = json!({ "seen": "None", "looked": false, "notices": 0 });
+        tracing::info!(target: "spock::builds", event = "init", state = %state);
+        let mut s = Seen::default();
+        take(&mut s);
+        (s, trace)
+    }
+
+    #[test]
+    fn the_builds_spec_holds() {
+        BUILDS.assert_model_ok();
+    }
+
+    #[test]
+    fn a_list_from_before_a_build_ended_does_not_end_it_twice() {
+        let (s, trace) = steps(|s| {
+            list_asked(s);
+            assert!(answered(s, "m", Msg::Listed(Ok(vec![]))), "the first list");
+            // Asked as it runs, answered after the stream told its end.
+            list_asked(s);
+            answered(s, "m", Msg::Exec(Exec::Meta(ID.into())));
+            answered(s, "m", Msg::Exec(Exec::Line("Compiling".into())));
+            answered(s, "m", Msg::Exec(Exec::Exit(0)));
+            assert!(!answered(s, "m", listed("RUNNING")));
+            list_asked(s);
+            answered(s, "m", listed("SUCCEEDED"));
+        });
+        assert_eq!(s.notified, 1);
+        assert_eq!(s.notices[0].0, "Build succeeded");
+        assert_eq!(s.builds[0].status, "SUCCEEDED");
+        let matched = BUILDS.assert_conforms(&trace);
+        for action in ["ask_list", "answer_list", "meta", "exit"] {
+            assert!(
+                matched.actions.contains(&format!("State::{action}")),
+                "{action}"
+            );
+        }
+        // As limview first was, the late list made it run again.
+        let before = spock_trace::check("spec/builds.spock", Some("stale_list"), &trace);
+        assert!(
+            before.is_err(),
+            "the run should not match the old behaviour"
+        );
+    }
+
+    #[test]
+    fn a_build_ended_before_the_view_opened_is_not_told() {
+        let (s, trace) = steps(|s| {
+            list_asked(s);
+            answered(s, "m", listed("SUCCEEDED"));
+            list_asked(s);
+            answered(s, "m", listed("SUCCEEDED"));
+        });
+        assert_eq!(s.notified, 0);
+        BUILDS.assert_conforms(&trace);
+    }
+
+    #[test]
+    fn a_build_seen_running_then_ended_in_a_list_is_told_once() {
+        let (s, trace) = steps(|s| {
+            list_asked(s);
+            answered(s, "m", listed("RUNNING"));
+            // Too short for the stream: the list tells its end.
+            list_asked(s);
+            answered(s, "m", listed("SUCCEEDED"));
+            list_asked(s);
+            answered(s, "m", listed("SUCCEEDED"));
+        });
+        assert_eq!(s.notified, 1);
+        BUILDS.assert_conforms(&trace);
     }
 }

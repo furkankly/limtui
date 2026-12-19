@@ -1,0 +1,184 @@
+// A build machine's view: when it notifies that a build ended.
+//
+// limview learns of a build two ways. Limrun's list of the machine's builds
+// is asked when the view opens, again a few seconds after a build ends, and
+// every few seconds besides. Once the first list is in, the machine's
+// stream of the running build is followed: it tells a build's start (`meta`)
+// and its exit code (`exit`). Each answer is taken in by the view's loop,
+// one at a time, in the order they arrive.
+//
+// A list is asked before it is answered: the build can end in between, so a
+// list can arrive saying a build runs after the stream said it ended. Taken
+// as it says, as limview first did, the build runs again, and ends a second
+// time at the next list: the `stale_list` model shows it notified twice.
+//
+// What ended before the first list is in was not seen to end: it is never
+// notified. What ends after, is, once.
+//
+// Checked against limview's runs by `src/builder.rs`'s tests, from the
+// `spock::builds` tracing events the view's loop emits.
+
+// Whether an ended build stays ended, whatever a list says after.
+const KEEPS_END: Bool;
+
+type Phase = | Unborn | Running | Done
+
+struct State {
+    // The build, as the machine has it.
+    real: Phase,
+    // The build, as limview holds it: None before it is in a list or
+    // the stream.
+    seen: Option<Phase>,
+    // The first list is in.
+    looked: Bool,
+    // limview held the build as ended when the first list came in.
+    ended_unseen: Bool,
+    // A list asked and not yet answered, with what it will say.
+    asked: Option<Phase>,
+    // What the last list to come in said of the build.
+    said: Phase,
+    // The stream told of the build's start, and of its end.
+    followed: Bool,
+    exited: Bool,
+    notices: 0..=3,
+}
+
+impl State {
+    action init() -> State {
+        State {
+            real: Unborn,
+            seen: None,
+            looked: false,
+            ended_unseen: false,
+            asked: None,
+            said: Unborn,
+            followed: false,
+            exited: false,
+            notices: 0,
+        }
+    }
+
+    // The build starts on the machine, before the view opens or after.
+    // limview does not see it.
+    action start(self) -> State {
+        require self.real == Unborn;
+        Self { ..self, real: Running }
+    }
+
+    // The build ends on the machine. limview does not see it.
+    action finish(self) -> State {
+        require self.real == Running;
+        Self { ..self, real: Done }
+    }
+
+    // limview takes in what a list or the stream says of the build.
+    fn land(self, p: Phase) -> State {
+        let ends = match self.seen {
+            None => self.looked && p == Done,
+            Some(old) => old != Done && p == Done,
+        };
+        let kept = match self.seen {
+            Some(old) => if KEEPS_END && old == Done { Done } else { p },
+            None => p,
+        };
+        let notices = if ends && self.looked && self.notices < 3 {
+            self.notices + 1
+        } else {
+            self.notices
+        };
+        Self { ..self, seen: Some(kept), notices }
+    }
+
+    // limview asks for the list, first as the view opens: what the machine
+    // holds now is what it will say.
+    action ask_list(self) -> State {
+        require self.asked == None;
+        Self { ..self, asked: Some(self.real) }
+    }
+
+    // The list comes in. The first one done, the stream is followed.
+    action answer_list(self) -> State {
+        require self.asked != None;
+        let said = match self.asked {
+            Some(p) => p,
+            None => Unborn,
+        };
+        let s = if said == Unborn { self } else { self.land(said) };
+        let first = !self.looked;
+        Self {
+            ..s,
+            asked: None,
+            said,
+            looked: true,
+            ended_unseen: if first { s.seen == Some(Done) } else { s.ended_unseen },
+        }
+    }
+
+    // The stream tells the running build's start.
+    action meta(self) -> State {
+        require self.looked;
+        require self.real == Running;
+        require !self.followed;
+        Self { ..self.land(Running), followed: true }
+    }
+
+    // The stream tells the followed build's exit code.
+    action exit(self) -> State {
+        require self.followed && !self.exited;
+        require self.real == Done;
+        Self { ..self.land(Done), exited: true }
+    }
+
+    action next(self) -> State {
+        any {
+            self.start(),
+            self.finish(),
+            self.ask_list(),
+            self.answer_list(),
+            self.meta(),
+            self.exit()
+        }
+    }
+
+    // A build's end is notified once at most.
+    fn notified_once(self) -> Bool {
+        self.notices <= 1
+    }
+
+    // Never for a build that had ended when the first list came in.
+    fn never_what_ended_unseen(self) -> Bool {
+        self.ended_unseen ==> self.notices == 0
+    }
+
+    // limview never holds the build ended before it is.
+    fn never_ahead(self) -> Bool {
+        self.seen == Some(Done) ==> self.real == Done
+    }
+
+    // Once limview holds it ended, having seen it run, it has notified.
+    fn notified_when_seen_to_end(self) -> Bool {
+        (self.seen == Some(Done) && self.looked && !self.ended_unseen) ==> self.notices == 1
+    }
+}
+
+model keeps_end {
+    const KEEPS_END = true;
+    init = State::init;
+    next = State::next;
+    invariants = [
+        State::notified_once,
+        State::never_what_ended_unseen,
+        State::never_ahead,
+        State::notified_when_seen_to_end,
+    ];
+    hidden = [State::start, State::finish];
+    deadlock = false;
+}
+
+// As limview first was: a list asked while the build ran, answered after
+// the stream told its end, makes it run again; the next list ends it again.
+model stale_list {
+    ..keeps_end;
+    const KEEPS_END = false;
+    expect = invariant(State::notified_once);
+}

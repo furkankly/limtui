@@ -191,9 +191,9 @@ async fn keep_up(
 
 /// Connects, and again when the connection is lost after it showed the
 /// machine: after a wait, a second and then twice as long each time up to
-/// sixteen, to wherever `lim` says it streams now. It gives up after TRIES
+/// sixteen, to wherever Limrun says it streams now. It gives up after TRIES
 /// tries in a row that showed nothing, when it never showed the machine, and
-/// when the machine is gone; a `lim` that cannot be reached is asked again.
+/// when the machine is gone; Limrun that cannot be reached is asked again.
 /// `spec/reconnect.spock` says what holds; this tells its `spock::reconnect`
 /// trace.
 async fn retry(
@@ -977,7 +977,7 @@ mod tests {
     }
 
     /// Runs `retry` on a made-up machine: how each connection ends, and
-    /// what `lim` says each time it is asked.
+    /// what Limrun says each time it is asked.
     async fn reconnected(
         connections: Vec<Result<(), link::Ended>>,
         answers: Vec<lim::Again>,

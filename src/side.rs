@@ -1,7 +1,7 @@
 //! What the console reads beside the picture: the machine's log, an app's
 //! output, the apps' numbers, its model's name, an iPhone's clipboard,
-//! each from the machine's API as it comes. What a button does is a `lim`
-//! command, as an agent would run it: a recording, an install.
+//! each from the machine's API as it comes. A recording and an install are
+//! `lim` commands, as an agent would run them: `lim` uploads and downloads.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;

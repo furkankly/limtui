@@ -294,16 +294,15 @@ def input(run):
         run.check("quit-restores", restored)
 
 
-# What limview may ask `lim` of a machine unbidden: where it streams, what
-# it is (the console's model name), and an iPhone's clipboard, read to know
-# what was there before. Never to make, stop or change one.
-ASKS = {"get", "info", "clipboard get"}
+# What limview may ask `lim` of a machine unbidden: where it streams, with
+# its token. The rest it reads from the machine's API. Never to make, stop or
+# change one.
+ASKS = {"get"}
 
 
 def verb(asked):
-    """`ios clipboard get --id x` is "clipboard get"; `ios get x` is "get"."""
-    words = asked.split()
-    return " ".join(words[1:3]) if words[1] == "clipboard" else words[1]
+    """`ios get x` is "get"."""
+    return asked.split()[1]
 
 
 def machines(run):

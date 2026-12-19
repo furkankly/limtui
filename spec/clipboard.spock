@@ -1,12 +1,12 @@
 // An iPhone's clipboard, kept in step with this computer's.
 //
-// An iPhone says nothing when its clipboard changes, so limview asks it
-// through `lim ios clipboard get` when the terminal's window loses the
+// An iPhone says nothing when its clipboard changes, so limview reads it
+// (`simctl pbpaste` on its machine) when the terminal's window loses the
 // front, and copies what is new to this computer. A paste puts the text on
-// the iPhone with `lim ios clipboard set`. When the view opens, limview reads
-// what the iPhone holds already, so as never to copy it: that is not new.
+// the iPhone (`simctl pbcopy`). When the view opens, limview reads what the
+// iPhone holds already, so as never to copy it: that is not new.
 //
-// Each of these is a `lim` call that takes a second or so. limview asks them
+// Each of these is a call to the machine that takes a moment. limview asks them
 // in order, of one worker, and each is done when the worker is done with it.
 // Done on their own threads, as limview first did, a read can overtake a set
 // before it: the `threads` model shows what that does.
@@ -21,7 +21,7 @@ type Text;
 const FIRST: Text;
 const MAC: Text;
 
-// Whether limview's `lim` calls are done in the order they were asked.
+// Whether limview's calls are done in the order they were asked.
 const ORDERED: Bool;
 
 type Ask = | Read | Put(Text) | Look
@@ -31,7 +31,7 @@ struct State {
     mac: Text,
     // What limview last saw on the iPhone, or put there.
     known: Option<Text>,
-    // The `lim` calls asked and not yet done, oldest first.
+    // The calls asked and not yet done, oldest first.
     asked: Seq<Ask>,
     // Copied on the iPhone by the person since the view opened.
     copied_there: Set<Text>,
@@ -41,7 +41,7 @@ struct State {
     brought: Option<Text>,
     // Everything limview has copied to this computer.
     all_brought: Set<Text>,
-    // A `lim` call failed.
+    // A call failed.
     missed: Bool,
 }
 
@@ -85,7 +85,7 @@ impl State {
         Self { ..self, asked: self.asked.push(Look) }
     }
 
-    // `lim` calls asked of their own threads finish in any order.
+    // Calls asked of their own threads finish in any order.
     action overtake(self) -> State {
         require !ORDERED;
         require self.asked.len() >= 2;
@@ -136,7 +136,7 @@ impl State {
         }
     }
 
-    // A `lim` call fails, as without network: it changes nothing.
+    // A call fails, as without network: it changes nothing.
     action fails(self) -> State {
         require self.asked.len() > 0;
         Self { ..self, asked: self.asked.tail(), missed: true }

@@ -3364,7 +3364,7 @@ mod tests {
             let r = console.ui().hits.iter().find(|(_, h)| *h == hit).unwrap().0;
             (i32::from(r.x), i32::from(r.y))
         };
-        // Android turns by its own setting, through lim: nothing on the channel.
+        // Android turns by its own setting, through adbShell: nothing on the channel.
         console.mouse(0, at(Hit::Rotate), false, false, None);
         assert!(controls.try_recv().is_err());
         console.mouse(0, at(Hit::Back), false, false, None);
