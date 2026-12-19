@@ -176,7 +176,7 @@ test('another surface is told where it draws', async ($, on) => {
   world(on)
   for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...PANE, surface })
-    expect((await ui.find({ type: 'Text' }))?.text).toMatch(/Ghostty or kitty/)
+    expect((await ui.find({ type: 'Text' }))?.text).toMatch(/Ghostty, kitty or Rex/)
     await ui.unmount()
   }
 })

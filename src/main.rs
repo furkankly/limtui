@@ -61,33 +61,38 @@ Options:
               and read the pointer and keys from stdin (an agent's pane does)
   --plain     The picture alone, without Limrun's console around it
 
-It draws in the terminal it runs in, which must show pictures the way kitty
-does: Ghostty, kitty and Rex do. Inside tmux it draws through to the terminal
-tmux runs in, once tmux allows it: tmux set -g allow-passthrough on.
+It draws in a terminal that shows pictures the way kitty does: Ghostty,
+kitty and Rex do. Inside tmux it draws through to the terminal tmux runs in,
+once tmux allows it: tmux set -g allow-passthrough on.
 
-The view is Limrun's console: the device in its frame, with its model,
-buttons, numbers and events around it; the inspector hides where there is no
-room. Keys go to the machine, and a paste is typed on it (an iPhone's
-clipboard gets it too; what is copied there comes to this computer's when
-the window is left). A phone has Home, Rotate, Inspect (point at the screen
-to see its elements), Sound, Record (an mp4, saved when
-the view closes) and Open (a web address or an app to install), and Back and
-Recents on Android. The inspector has Limrun's tabs: Console (one app's
-output), Events (what is done on the device, by you or an agent), Network
-(what passes through a lim tunnel), Perf (each app's CPU and memory, with
-charts) and Stats, then the phone's whole log; Connect shows Limrun's
-commands for this machine, a click copying one. The inspector reads the
-machine's own API, as Limrun's console does, with the token lim gives as
-the view starts; it is kept in memory only. Save writes an app's output or
-the log to a file, written on as it comes and followed with less in a
-split, and Network's requests as a HAR file. Files are saved in
-~/Downloads/limview, or in LIMVIEW_SAVES where it is set. A screenshot or a
-recording opens when saved, and the footer's path opens it again; a web
-address in a log, or a request, opens with a click. A notification tells
-when a build ends and when an app on the phone crashes. An app dropped on
-the terminal installs. Ctrl+Q or Close closes the view; dragging with Alt held pinches, a second finger mirrored through the
-middle. A lost connection is made again. Closing the view leaves the machine
-running.";
+The view is Limrun's console: the device in its frame, with its buttons,
+numbers and events around it.
+  Keys      go to the machine; a paste is typed there (an iPhone's clipboard
+            gets it too, and what is copied there comes back when you leave
+            the window). Alt+drag pinches. Ctrl+Q or Close closes the view.
+  Buttons   Home, Rotate, Inspect (point at the screen to see its
+            elements), Sound, Record (an mp4, saved and opened when pressed
+            again, and saved when the view closes), Screenshot and Open (a
+            web address, or an app to install); Back and Recents on Android.
+  Inspector Console (one app's output), Events (what you or an agent did on
+            the device), Network (what passes through a lim tunnel), Perf
+            (each app's CPU and memory), Stats, the device's log, and
+            Connect (Limrun's commands for this machine; a click copies).
+            Save writes the output or log as it comes and follows it with
+            less in a split; Network saves a HAR file.
+  Notices   when a build ends, and when an app on the phone crashes.
+An app dropped on the terminal installs. A lost connection is made again.
+Closing the view leaves the machine running.
+
+The inspector reads the machine's own API, as Limrun's console does, with
+the token lim gives as the view starts; the token is kept in memory only.
+
+Environment:
+  LIMVIEW_SAVES    where files are saved (default ~/Downloads/limview)
+  LIMVIEW_LOG      a file the view writes what happens to, and how it
+                   connects
+  LIMRUN_BASE_URL  Limrun's account API, https only (default
+                   https://api.limrun.com)";
 
 fn main() -> ExitCode {
     // A split's settings, handed over in a file: read before anything else.
@@ -148,7 +153,6 @@ fn run(args: &[String]) -> Result<(), String> {
             pipe::say(says, more);
         }
     };
-    let kind_of = |id: &str| Kind::of_id(id).ok_or(format!("{id} is not a machine's id"));
 
     if let Some(to) = split {
         if out == Out::Pipe {
@@ -247,7 +251,6 @@ fn shown<T>(
 /// Opens a split beside this pane showing the machine, once the machine is
 /// known to run, and waits for the view in it to show or say why not.
 fn in_a_split(words: &[&str], to: split::Direction, plain: bool) -> Result<(), String> {
-    let kind_of = |id: &str| Kind::of_id(id).ok_or(format!("{id} is not a machine's id"));
     let (id, desktop) = match words {
         ["demo"] => ("demo".to_owned(), false),
         [] | ["here"] => {
@@ -352,4 +355,9 @@ fn in_a_split(words: &[&str], to: split::Direction, plain: bool) -> Result<(), S
         "the {} split opened, but limview did not start in it",
         terminal.name()
     ))
+}
+
+/// The kind of machine an id names.
+fn kind_of(id: &str) -> Result<Kind, String> {
+    Kind::of_id(id).ok_or(format!("{id} is not a machine's id"))
 }

@@ -91,8 +91,11 @@ const UNDER = 2
 const PHONE = { columns: 46, rows: 44 }
 const DESKTOP = { columns: 120, rows: 36 }
 
-/** How long a child told to quit has to end before it is ended. */
-const QUIT_MS = 30_000
+/**
+ * How long a child told to quit has to end before it is ended: a recording
+ * it made is saved first, which lim downloads.
+ */
+const QUIT_MS = 120_000
 
 /** A frame the terminal would not take is answered for this late, so a pane that cannot draw is not fed at full pace. */
 const DENIED_MS = 250
@@ -410,7 +413,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     if (e.surface !== 'terminal') {
       const { Text } = $.ui.resolve(e)
-      return <Text dimColor>limview draws in a terminal that shows pictures: Ghostty or kitty.</Text>
+      return <Text dimColor>limview draws in a terminal that shows pictures: Ghostty, kitty or Rex.</Text>
     }
     const { Box, Button, Client, Image, Text } = $.ui.resolve(e)
     const s = showing
