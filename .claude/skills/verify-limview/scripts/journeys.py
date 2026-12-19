@@ -830,7 +830,7 @@ def machine(run, kind, lim_kind):
     and deleted with lim after: limview leaves it running when it closes."""
     made = json.loads(run.command(
         "lim", lim_kind, "create", "--json", "--quiet", "--no-open",
-        "--inactivity-timeout", "5m", "--hard-timeout", "1h",
+        "--inactivity-timeout", "5m", "--hard-timeout", "15m",
         *(["--no-connect"] if lim_kind == "android" else []), timeout=600))
     made = made.get("instance", made)
     id = made["metadata"]["id"]
