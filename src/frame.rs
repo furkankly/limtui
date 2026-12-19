@@ -347,16 +347,21 @@ impl Framer {
             let mut row = Row::default();
             let mut start = None;
             for x in 0..=screen.width {
+                // The screen's own rounding, whatever the frame does: a frame
+                // over the picture is clear outside the phone too, where a
+                // square corner would show.
+                let rounded =
+                    (cover(x, y, screen.width, screen.height, radius * scale) * 256.0) as u32;
                 let weight = if x == screen.width {
                     0
                 } else if placement.under {
-                    (cover(x, y, screen.width, screen.height, radius * scale) * 256.0) as u32
+                    rounded
                 } else {
                     let (dx, dy) = (screen.x + x, screen.y + y);
                     if dx >= device.0 || dy >= device.1 {
                         0
                     } else {
-                        256 - u32::from(frame[at(dx, dy) + 3]) * 256 / 255
+                        (256 - u32::from(frame[at(dx, dy) + 3]) * 256 / 255).min(rounded)
                     }
                 };
                 if weight >= 256 {
@@ -510,8 +515,12 @@ mod tests {
                 + width / 2)
                 * 4) as usize;
             assert_eq!(device[mid..mid + 4], [10, 120, 200, 255], "{kind:?}");
-            // The frame's corner is not.
+            // The frame's corner is not, nor the screen's own corner.
             assert_ne!(device[..4], [10, 120, 200, 255], "{kind:?}");
+            let corner = ((look.screen.y * look.device.0 + look.screen.x) * 4) as usize;
+            if kind.is_some_and(|k| matches!(k, Kind::Iphone | Kind::Android)) {
+                assert!(device[corner..corner + 3] != [235; 3], "{kind:?} shows a square corner");
+            }
             // LIMVIEW_FRAME_PREVIEW=<folder> writes each as a PNG to look at.
             if let Some(folder) = std::env::var_os("LIMVIEW_FRAME_PREVIEW") {
                 let path = std::path::Path::new(&folder)
