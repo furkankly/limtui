@@ -1711,7 +1711,14 @@ fn footer(f: &mut Frame, ui: &Ui, area: Rect, drawn: &mut Drawing) {
         (None, Some(busy)) => Span::styled(format!(" {busy}"), fg(WAITING)),
         (None, None) => Span::styled(hint, fg(MUTED)),
     };
+    // Whose view this is, at the right, where what is said leaves room.
+    let mark = "limview ";
+    let room_for_mark = said.width() + mark.len() + 2 <= usize::from(area.width);
     f.render_widget(Paragraph::new(said), area);
+    if room_for_mark {
+        let style = fg(FAINT).add_modifier(Modifier::BOLD);
+        f.render_widget(Line::styled(mark, style).right_aligned(), area);
+    }
 }
 
 fn buttons(about: &About, ui: &Ui) -> Vec<(Hit, &'static str, String, bool, u8)> {
@@ -3140,6 +3147,7 @@ mod tests {
             "Playback stats",
             "1206×2622",
             "Ctrl+Q",
+            "limview",
         ] {
             assert!(shown.contains(words), "no {words} in\n{shown}");
         }

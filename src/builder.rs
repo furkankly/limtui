@@ -1866,7 +1866,15 @@ fn bottom(f: &mut Frame, s: &Seen, area: Rect, first: Option<usize>, drawn: &mut
         }
         None => " / finds · e next error · c copies · s saves · Ctrl+Q closes".to_owned(),
     };
+    let mark = "limview ";
+    let room_for_mark =
+        Line::raw(said.as_str()).width() + mark.len() + 2 <= usize::from(area.width);
     f.render_widget(Paragraph::new(Span::styled(said, fg(MUTED))), area);
+    // Whose view this is, at the right, where the hint leaves room.
+    if room_for_mark {
+        let style = fg(FAINT).add_modifier(Modifier::BOLD);
+        f.render_widget(Line::styled(mark, style).right_aligned(), area);
+    }
 }
 
 #[cfg(test)]
