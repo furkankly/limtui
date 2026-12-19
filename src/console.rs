@@ -3155,7 +3155,7 @@ mod tests {
 
     /// LIMVIEW_CONSOLE_PREVIEW=<file.svg> writes the console as an SVG, with
     /// LIMVIEW_CONSOLE_PICTURE=<file.png> (the device in its frame, as a
-    /// screenshot saves it) where the picture is: for the README and the site.
+    /// screenshot saves it) where the picture is: for the README.
     #[test]
     fn a_preview_of_the_console() {
         let Some(path) = std::env::var_os("LIMVIEW_CONSOLE_PREVIEW") else {

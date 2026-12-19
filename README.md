@@ -14,10 +14,6 @@
   <img src="https://img.shields.io/badge/Claude%20Code-plugin-1e9e5a?style=flat&labelColor=1b1b1b" alt="Claude Code plugin">
 </p>
 
-<p align="center">
-  <a href="https://limview.furkankly.dev"><b>limview.furkankly.dev</b></a> · docs, and <a href="https://limview.furkankly.dev/llms.txt">llms.txt</a> for agents
-</p>
-
 > [!NOTE]
 >
 > _limview_ is an OSS third-party tool and is not an official Limrun project.
