@@ -43,7 +43,8 @@ $V doctor
 ```
 
 Read-only: the binary is newer than its sources, `lim` is signed in (needed by
-paid journeys only), and no machine limview started is still running. Exit
+paid journeys only), and no iOS or Windows machine is running, which a paid
+journey would have left. Exit
 status 0 means all is well.
 
 ## Drive
@@ -68,7 +69,7 @@ proves nothing.
 ## Cost
 
 `iphone` and `windows` start a real Limrun machine with `lim`, as an agent
-does, billed by the minute from a grant that does not renew. Each takes about
+does, billed by the minute. Each takes about
 15 seconds. Run one only to prove something the free journeys cannot, never two
 at once. The journey deletes it with `lim` however it ends; check after:
 

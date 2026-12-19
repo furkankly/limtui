@@ -10,8 +10,8 @@ program are printed as `limview: <message>`.
 |---|---|---|---|
 | `/limview` menu | always | Show a cloud machine or phone live in a pane, and use it with the mouse and keys | Show a Limrun machine live beside the conversation, and use it with the mouse and keys |
 | `/limview help` | an unknown word | the help: `/limview`, `open <id>`, `demo` (a test screen made on this computer, to check that limview shows here; needs no Limrun machine), `close`, and that a split is used where Claude Code draws no pictures | (keep) |
-| `/limview …` | a split opened | the test screen opened in a split beside this conversation | (keep) |
-| `/limview …` | the split was open | the test screen is already open in the split beside this conversation | (keep) |
+| `/limview …` | a split opened | `<title>` opened in a split beside this conversation | (keep) |
+| `/limview …` | the split was open | `<title>` is already open in the split beside this conversation | (keep) |
 | `/limview …` | the pane shows something | `<name>` is shown already: /limview close first | `<name>` is already in the pane. /limview close closes it |
 | `/limview …` | the pane is closing | `<name>` is still closing; try again in a moment | (keep) |
 | `/limview …` | the window is narrow | started, and its pane opens when the terminal is wide enough for it | Started. The pane opens once the window is wider: Claude Code places it from 144 columns |
@@ -33,10 +33,10 @@ program are printed as `limview: <message>`.
 | When | Says now | Proposed |
 |---|---|---|
 | `limview` with no machine in this workspace | no machine was created in this workspace. Start one here with `lim ios create` (or android, windows, macos), or name one: limview open `<id>` | (keep) |
-| a machine lacks its video address | the ios machine has no /status/endpointWebSocketUrl, is it running? | `<id>` has no video to show yet: is it still starting? `lim ios get <id>` says its state |
+| a machine lacks its video address | the `<kind>` machine has no /status/endpointWebSocketUrl, is it running? | `<id>` has no video to show yet: is it still starting? `lim ios get <id>` says its state |
 | `lim` stopped without answering | lim broke off | lim stopped before it answered |
 | `lim` answered what limview cannot read | could not read what lim said: `<error>` | lim answered in a way limview does not understand (`<error>`). An update of lim or limview may be needed |
-| `lim` is missing | could not run lim: `<error>` | lim is not installed, or not on PATH. Limrun's docs say how to install it |
+| `lim` is missing | lim is not installed: npm install -g lim, then lim login | (keep) |
 | `lim` failed | lim ios get failed: `<lim's words>` | (keep) |
 | a word that is no id | `<word>` is not a machine's id | `<word>` is not a Limrun machine id: they look like ios_euca_01… |
 | the machine ended the connection | the machine closed the connection | (keep) |

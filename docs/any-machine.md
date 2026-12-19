@@ -65,10 +65,10 @@ stdin so that no secret is in the arguments:
 `limview open -` shows it. `drive` is told to the agent and never run.
 
 **2. A provider.** A program on the `PATH` named `limview-<name>`, as git and
-kubectl do it, in any language. Four commands: `create`, `get <id>`, `list`,
-`delete <id>`. The first two print a connection. With it `limview e2b` works
-like `limview iphone`, deletion on close included. Limrun would be the first
-one, which keeps us honest.
+kubectl do it, in any language. Two commands: `get <id>`, which prints a
+connection, and `list`. With it `limview open e2b_<id>` works as `limview
+open ios_<id>` does; the provider's own tools start and delete machines, as
+`lim` does for Limrun. Limrun would be the first one, which keeps us honest.
 
 Inside, a protocol gives frames and takes the pointer, keys and text. Drawing,
 input and the panes do not change.

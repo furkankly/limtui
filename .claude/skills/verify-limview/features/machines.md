@@ -30,7 +30,8 @@ by the agent or the person with `lim` or Limrun's MCP server.
 ## Driving it with verify
 
 Preconditions: none. `lim` is the stand-in, so nothing is billed. It answers
-`get` and refuses everything else.
+`get` and `record` (a recording the person asked for) and refuses everything
+else.
 
 - Run `$V run machines`. Proof: `stand-in/asked` holds every `lim` command of
   the last check.

@@ -99,8 +99,8 @@ Preconditions: none.
   token opens none of the API (403). Everything else is read from the
   machine's API with the token in an `Authorization: Bearer` header,
   through one HTTP client; `lim` still installs an app and saves a
-  recording (an upload and a download). No `lim` fallback: `lim` calls the
-  same API. The paths are those `@limrun/api` 0.102.0 reads: Limrun
+  recording (an upload and a download). No `lim` fallback, connecting
+  again included: `lim` calls the same API. The paths are those `@limrun/api` 0.102.0 reads: Limrun
   documents the token, `apiUrl` and the account API, not the paths.
   - The account API, `api.limrun.com/v1/<kind>_instances/<id>`: the
     machine's record (still 200 after deletion, `terminated`), and for a

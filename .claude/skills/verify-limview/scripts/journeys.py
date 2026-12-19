@@ -1,5 +1,5 @@
 """The journeys. Each takes a Run and records one line per check."""
-import contextlib, json, math, os, re, shutil, signal, socket, struct, subprocess, time
+import contextlib, json, math, os, re, shutil, signal, socket, struct, subprocess, sys, time
 from pathlib import Path
 
 from host import Host, there
@@ -759,10 +759,16 @@ def split(run):
             # A view that outlived its closed pane: registered as showing, in
             # a pane Rex no longer has. Asked again, limview ends it and opens
             # a split, where it once said "already shown" and opened none.
-            folder = tmp / "limview-shown"
-            folder.mkdir(exist_ok=True)
-            leftover = subprocess.Popen(["sleep", "120"])
+            folder = tmp / f"limview-shown-{os.getuid()}"
+            folder.mkdir(mode=0o700, exist_ok=True)
+            # A view is known by the lock it holds on `<pid>.lock`.
+            holds = ("import fcntl, os, sys, time\n"
+                     "f = open(os.path.join(sys.argv[1], f'{os.getpid()}.lock'), 'w')\n"
+                     "fcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(120)\n")
+            leftover = subprocess.Popen([sys.executable, "-I", "-c", holds, str(folder)],
+                                        stdout=subprocess.PIPE, text=True)
             try:
+                assert leftover.stdout.readline().strip() == "held"
                 (folder / f"{leftover.pid}.json").write_text(json.dumps({
                     "id": "demo", "pid": leftover.pid, "state": "showing",
                     "terminal": "rex", "pane": "block:00000000-0000-0000-0000-000000000000"}))
@@ -1018,23 +1024,23 @@ def windows(run):
         def types():
             t.click(0.5, 0.5)
             time.sleep(0.5)
-            t.send("Hello, Side_Screen 42!\rsecond lineX\x7f")
+            t.send("Hello, Lim_View 42!\rsecond lineX\x7f")
             time.sleep(1.5)
             tree = lim("ax", "tree", "--json")
             run.evidence("windows-typed.json").write_text(tree)
             t.save(run.evidence("windows-typed.png"))
-            assert "Hello, Side_Screen 42!" in tree, "the text is not in the window"
+            assert "Hello, Lim_View 42!" in tree, "the text is not in the window"
             assert "second line" in tree and "lineX" not in tree, "Enter or Backspace went missing"
 
         def shortcuts():
             before = lim("ax", "tree", "--json")
-            assert "Side_Screen" in before, "there is no text to delete"
+            assert "Lim_View" in before, "there is no text to delete"
             t.send("\x01")  # Ctrl+A
             time.sleep(0.3)
             t.send("\x1b[3~")
             time.sleep(1)
             tree = lim("ax", "tree", "--json")
-            assert "Side_Screen" not in tree, "Ctrl+A and Delete left the text there"
+            assert "Lim_View" not in tree, "Ctrl+A and Delete left the text there"
 
         notepad()  # Without it the checks below would prove nothing.
         run.check("windows-typing", types)

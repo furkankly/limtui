@@ -18,8 +18,11 @@ terminal's name: where Claude Code draws (Ghostty, kitty), the pane is used.
   `TERM_PROGRAM` (rex, tmux, WezTerm) or `TERM=xterm-kitty`. Ids left over
   from a terminal that started this one (a kitty started from Rex keeps
   `REX_BLOCK`) do not count.
-- The split gets the caller's `PATH` and `LIM…` settings: the terminal starts
-  it with its own environment, where `lim` may not be found.
+- The split gets the caller's `PATH` and `TMPDIR` in its command line, and
+  its `LIM…` settings in a file only this user reads, named by
+  `LIMVIEW_SETTINGS` and removed as the split starts: the terminal starts it
+  with its own environment, where `lim` may not be found, and a command line
+  is visible to every user of the computer.
 - The caller waits until the split shows, and prints one line:
   `{"says":"shown","id":…,"terminal":…,"pane":…,"already":false}`. A
   machine already shown in a terminal is not shown twice: `"already":true`,
