@@ -62,6 +62,17 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
   xcodebuild summary (`** BUILD FAILED **`) on stderr when followed: the
   status comes from `--json` instead. lim lists no past builds (Limrun's
   page asks the account's API), so the list is what limview saw, kept.
+- Build machines' own stream, 2026-12-19, as Limrun's page reads it, with
+  the machine's token: `/exec/active/events?encoding=json` says 404 ("no
+  builds exist") while none runs, and while one runs tells `meta` (its id),
+  `command`, `stdout`, `stderr` (the `** BUILD FAILED **` summary among
+  them) and `exitCode` (0, 65), then closes; `/exec/<id>/events` tells a
+  finished build again whole, in half a second, after later builds too.
+  The view asks `lim` once as it opens, then follows the stream: idle for
+  20 s it ran no `lim logs` at all, only `lim get` for the machine's state
+  each 10 s; both builds were told by notification, and #1 chosen after
+  reopening came from the machine, not `lim`. Not seen: a Gradle machine's
+  stream (Limrun's page reads it the same way).
 - iPhone sound, 2026-12-19: a song played in Safari came out of the Mac's
   speakers, and Stats said "playing". It needs the offer to say
   `speakerAudio: true`, as Limrun's viewer does: without it no sound comes,

@@ -6,9 +6,10 @@
 //! ends. Like a device, the machine is only looked at.
 
 use std::collections::HashSet;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -21,6 +22,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use serde_json::{Value, json};
 
+use crate::api::{self, Exec, Reach};
 use crate::console::{self, Held, Opens};
 use crate::input::{self, Input, Key};
 use crate::screen;
@@ -280,7 +282,8 @@ struct Seen {
     /// Rows and the rows' room, as last drawn.
     rows: usize,
     height: usize,
-    following: Option<(String, Child)>,
+    /// The build its live stream tells of now.
+    following: Option<String>,
     asking: HashSet<String>,
     /// The first look at its builds is done: those after are new.
     looked: bool,
@@ -328,7 +331,7 @@ fn lock(seen: &Mutex<Seen>) -> MutexGuard<'_, Seen> {
 /// to end while the view is open.
 fn land(s: &mut Seen, mut new: Build) -> Option<(String, String)> {
     let looked = s.looked;
-    let followed = s.following.as_ref().is_some_and(|(id, _)| *id == new.id);
+    let followed = s.following.as_ref() == Some(&new.id);
     let ended = match s.builds.iter_mut().find(|b| b.id == new.id) {
         Some(old) => {
             let ended = !old.over() && new.over();
@@ -400,62 +403,84 @@ fn lim_json(builder: Builder, machine: &str, build: Option<&str>) -> Result<Valu
         .map_err(|e| format!("could not read what lim said: {e}"))
 }
 
-/// Follows a running build's log as it is written: what xcodebuild says on
-/// either stream. Once it ends, its whole log, as `lim` keeps it, in order.
-fn follow(seen: &Arc<Mutex<Seen>>, builder: Builder, machine: &str, id: &str) {
-    let mut s = lock(seen);
-    if s.closing || s.following.is_some() {
-        return;
+/// How a build ended, by its exit code, as Limrun's page reads it.
+fn status_of(code: i64) -> &'static str {
+    match code {
+        0 => "SUCCEEDED",
+        c if c < 0 => "CANCELLED",
+        _ => "FAILED",
     }
-    let child = Command::new("lim")
-        .args([builder.lim(), "logs", id, "--follow", "--id", machine])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let Ok(mut child) = child else { return };
-    let (out, err) = (child.stdout.take(), child.stderr.take());
-    s.following = Some((id.to_owned(), child));
-    // It comes from its start.
-    if let Some(b) = s.builds.iter_mut().find(|b| b.id == id) {
-        b.log.clear();
-    }
-    drop(s);
-    let read = |seen: Arc<Mutex<Seen>>, id: String, stream: Box<dyn Read + Send>| {
-        std::thread::spawn(move || {
-            for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                let mut s = lock(&seen);
+}
+
+/// Follows the build that runs, as Limrun's page does: the machine's stream
+/// of it, from its start to its exit code; asked again a few seconds after,
+/// as the machine says 404 while none runs. One small request each time,
+/// not `lim`, nor a log fetched again.
+fn watch(seen: &Arc<Mutex<Seen>>, reach: &Reach, machine: &str, closing: &AtomicBool) {
+    while !closing.load(Relaxed) {
+        let mut current: Option<String> = None;
+        let answer = api::exec(reach, "active", closing, |event| match event {
+            Exec::Meta(id) => {
+                let mut s = lock(seen);
+                if !s.builds.iter().any(|b| b.id == id) {
+                    let running = Build {
+                        id: id.clone(),
+                        status: "RUNNING".into(),
+                        ..Build::default()
+                    };
+                    land(&mut s, running);
+                }
+                // It is told from its start.
                 if let Some(b) = s.builds.iter_mut().find(|b| b.id == id) {
+                    b.log.clear();
+                }
+                s.following = Some(id.clone());
+                current = Some(id);
+            }
+            Exec::Line(line) => {
+                let mut s = lock(seen);
+                let id = current.as_ref();
+                if let Some(b) = s.builds.iter_mut().find(|b| Some(&b.id) == id) {
                     if b.log.len() >= LINES {
                         b.log.remove(0);
                     }
                     b.log.push(shown(&line));
                 }
             }
-        })
-    };
-    let errors = err.map(|e| read(seen.clone(), id.to_owned(), Box::new(e)));
-    let output = out.map(|o| read(seen.clone(), id.to_owned(), Box::new(o)));
-    let (seen, id, machine) = (seen.clone(), id.to_owned(), machine.to_owned());
-    std::thread::spawn(move || {
-        for reader in [output, errors].into_iter().flatten() {
-            let _ = reader.join();
-        }
-        let child = lock(&seen).following.take();
-        if let Some((_, mut child)) = child {
-            let _ = child.wait();
-        }
-        if lock(&seen).closing {
-            return;
-        }
-        if let Some(build) = lim_json(builder, &machine, Some(&id))
-            .ok()
-            .as_ref()
-            .and_then(Build::of)
-        {
-            take_in(&seen, &machine, build);
-        }
-    });
+            Exec::Exit(code) => {
+                let ended = {
+                    let mut s = lock(seen);
+                    s.following = None;
+                    let id = current.as_ref();
+                    s.builds.iter().find(|b| Some(&b.id) == id).cloned()
+                };
+                if let Some(mut build) = ended {
+                    (build.status, build.exit, build.whole) =
+                        (status_of(code).to_owned(), Some(code), true);
+                    take_in(seen, machine, build);
+                }
+            }
+        });
+        lock(seen).following = None;
+        let wait = match answer {
+            Ok(true) => Duration::from_secs(1),
+            Ok(false) => ASK,
+            Err(e) => {
+                lock(seen).trouble = Some(e);
+                ASK_MACHINE
+            }
+        };
+        std::thread::sleep(wait);
+    }
+}
+
+/// How its builds are asked for: the machine's API where lim gave its
+/// token, else lim.
+#[derive(Clone)]
+struct Way {
+    builder: Builder,
+    machine: String,
+    reach: Option<Arc<Reach>>,
 }
 
 /// Lands a build, keeps the list, and notifies of its end.
@@ -471,15 +496,38 @@ fn take_in(seen: &Mutex<Seen>, machine: &str, build: Build) {
 }
 
 /// Fetches a build's whole log, once, when it is chosen.
-fn fetch(seen: &Arc<Mutex<Seen>>, builder: Builder, machine: &str, id: &str) {
+fn fetch(seen: &Arc<Mutex<Seen>>, way: &Way, id: &str) {
     if !lock(seen).asking.insert(id.to_owned()) {
         return;
     }
-    let (seen, machine, id) = (seen.clone(), machine.to_owned(), id.to_owned());
+    let (seen, way, id) = (seen.clone(), way.clone(), id.to_owned());
     std::thread::spawn(move || {
-        let found = lim_json(builder, &machine, Some(&id));
-        match found.ok().as_ref().and_then(Build::of) {
-            Some(build) => take_in(&seen, &machine, build),
+        let machine = way.machine.as_str();
+        // Told again by the machine, in a moment; else as lim keeps it.
+        let (mut log, mut exit) = (vec![], None);
+        let told = way.reach.as_ref().map(|reach| {
+            api::exec(reach, &id, &AtomicBool::new(false), |event| match event {
+                Exec::Line(line) => log.push(shown(&line)),
+                Exec::Exit(code) => exit = Some(code),
+                Exec::Meta(_) => {}
+            })
+        });
+        let found = match (told, exit) {
+            (Some(Ok(true)), Some(code)) => Some(Build {
+                id: id.clone(),
+                status: status_of(code).to_owned(),
+                exit: Some(code),
+                log,
+                whole: true,
+                ended_ms: None,
+            }),
+            _ => lim_json(way.builder, machine, Some(&id))
+                .ok()
+                .as_ref()
+                .and_then(Build::of),
+        };
+        match found {
+            Some(build) => take_in(&seen, machine, build),
             None => lock(&seen).say(format!("error: lim has no log for {id}"), None),
         }
         lock(&seen).asking.remove(&id);
@@ -557,6 +605,13 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
     }
     let _raw = screen::Raw::enter()?;
     let _view = screen::View::open();
+    // The machine's own API, as Limrun's page reads it; lim where it is not.
+    let way = Way {
+        builder,
+        machine: id.to_owned(),
+        reach: Reach::of_builder(&first).ok().map(Arc::new),
+    };
+    let closing = Arc::new(AtomicBool::new(false));
     let seen = Arc::new(Mutex::new(Seen {
         record: Some(first),
         builds: kept(&history_dir(), id),
@@ -578,28 +633,25 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
         }
     });
 
-    // Its latest build, now and then; followed while it runs.
+    // Its latest build, once, from lim; then the one that runs, as it runs.
     let watched = seen.clone();
-    let machine = id.to_owned();
+    let (way_there, stop) = (way.clone(), closing.clone());
     std::thread::spawn(move || {
+        let machine = way_there.machine.as_str();
         loop {
-            let latest = lim_json(builder, &machine, None);
+            let latest = lim_json(builder, machine, None);
             if let Some(build) = latest.ok().as_ref().and_then(Build::of) {
-                let running = !build.over();
-                let id = build.id.clone();
-                take_in(&watched, &machine, build);
-                if running {
-                    follow(&watched, builder, &machine, &id);
-                }
+                take_in(&watched, machine, build);
             }
-            {
-                let mut s = lock(&watched);
-                s.looked = true;
-                if s.closing {
-                    return;
-                }
+            lock(&watched).looked = true;
+            if let Some(reach) = &way_there.reach {
+                return watch(&watched, reach, machine, &stop);
             }
-            std::thread::sleep(ASK);
+            // No token from lim: lim is asked, less often.
+            std::thread::sleep(ASK_MACHINE);
+            if stop.load(Relaxed) {
+                return;
+            }
         }
     });
 
@@ -671,17 +723,17 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
             let _ = terminal.draw(|f| drawn = draw(f, builder, id, &mut s));
             drop(s);
             if let Some(build) = missing {
-                fetch(&seen, builder, id, &build);
+                fetch(&seen, &way, &build);
             }
         }
         let first = match typed.recv_timeout(Duration::from_millis(250)) {
             Ok(first) => first,
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => return finish(&seen),
+            Err(RecvTimeoutError::Disconnected) => return finish(&seen, &closing),
         };
         for input in std::iter::once(first).chain(typed.try_iter()) {
             let hit = match input {
-                Input::Quit => return finish(&seen),
+                Input::Quit => return finish(&seen, &closing),
                 Input::Pixels(on) => {
                     pixels = on;
                     None
@@ -799,7 +851,7 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
             if let Some(hit) = hit
                 && act(&seen, &drawn, hit)
             {
-                return finish(&seen);
+                return finish(&seen, &closing);
             }
         }
     }
@@ -948,13 +1000,9 @@ fn find(s: &mut Seen, onward: bool) {
     }
 }
 
-fn finish(seen: &Mutex<Seen>) -> Result<(), String> {
-    let mut s = lock(seen);
-    s.closing = true;
-    if let Some((_, mut child)) = s.following.take() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+fn finish(seen: &Mutex<Seen>, closing: &AtomicBool) -> Result<(), String> {
+    closing.store(true, Relaxed);
+    lock(seen).closing = true;
     Ok(())
 }
 
@@ -1872,8 +1920,7 @@ mod tests {
             &mut s,
             build("build-1798000000000000000", "RUNNING", &["a"]),
         );
-        let child = Command::new("true").spawn().unwrap();
-        s.following = Some(("build-1798000000000000000".into(), child));
+        s.following = Some("build-1798000000000000000".into());
         s.builds[0].log = vec!["a".into(), "b".into(), "c".into()];
         land(
             &mut s,
@@ -1889,7 +1936,6 @@ mod tests {
             build("build-1798000000000000000", "SUCCEEDED", &["whole"]),
         );
         assert_eq!(s.builds[0].log, ["whole"]);
-        let _ = s.following.take().map(|(_, mut c)| c.wait());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! What only the machine's own API tells: what is done on the device, for
-//! the Events tab, and what passes through a tunnel, for Network. Limrun's
+//! the Events tab, what passes through a tunnel, for Network, and a build
+//! machine's builds as they run. Limrun's
 //! console reads both with the machine's token, which the stream's token does
 //! not open. limview asks `lim` for it, keeps it in memory only, and never
 //! writes it to the log, the screen or an error.
@@ -65,6 +66,28 @@ impl Reach {
             token: text("token").ok_or_else(|| missing("token"))?,
             mcp: text("mcpUrl"),
             adb: text("adbWebSocketUrl"),
+        })
+    }
+
+    /// A build machine's: its API and token, and no device's socket.
+    pub fn of_builder(record: &Value) -> Result<Self, String> {
+        let record = record.get("instance").unwrap_or(record);
+        let text = |key: &str| {
+            record
+                .pointer(&format!("/status/{key}"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
+        Ok(Self {
+            api: text("apiUrl")
+                .ok_or("lim gave no API address for the machine")?
+                .trim_end_matches('/')
+                .to_owned(),
+            ws: String::new(),
+            token: text("token").ok_or("lim gave no token for the machine")?,
+            mcp: None,
+            adb: None,
         })
     }
 
@@ -513,6 +536,80 @@ fn read_sse(
     Ok(())
 }
 
+/// What a build machine tells of a build, as Limrun's Build logs page reads
+/// it from `/exec/…/events`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Exec {
+    /// The build's id: first, whether it runs or is told again.
+    Meta(String),
+    /// A line it wrote, either stream; a command it ran, as `$ command`.
+    Line(String),
+    /// How it ended: 0 succeeded, below 0 cancelled, else failed.
+    Exit(i64),
+}
+
+/// An event's data: a JSON string where it is one, as the page reads it.
+fn unquoted(data: &str) -> String {
+    match serde_json::from_str::<Value>(data) {
+        Ok(Value::String(s)) => s,
+        _ => data.to_owned(),
+    }
+}
+
+/// What one event of a build's stream says.
+fn exec_of(event: &str, data: &str) -> Vec<Exec> {
+    let data = unquoted(data);
+    match event {
+        "meta" => serde_json::from_str::<Value>(&data)
+            .ok()
+            .and_then(|m| {
+                m.get("id")?
+                    .as_str()
+                    .map(|id| vec![Exec::Meta(id.to_owned())])
+            })
+            .unwrap_or_default(),
+        "stdout" | "stderr" => data.lines().map(|l| Exec::Line(l.to_owned())).collect(),
+        "command" => vec![Exec::Line(format!("$ {data}"))],
+        "exitCode" => data
+            .trim()
+            .parse()
+            .map(|c| vec![Exec::Exit(c)])
+            .unwrap_or_default(),
+        _ => vec![],
+    }
+}
+
+/// Reads a build's stream, the running one (`active`) or one by its id,
+/// from its start to its end. Says whether there was one: the machine says
+/// 404 while none runs, or for one it no longer keeps.
+pub fn exec(
+    reach: &Reach,
+    build: &str,
+    closing: &AtomicBool,
+    mut each: impl FnMut(Exec),
+) -> Result<bool, String> {
+    let url = format!(
+        "{}&encoding=json",
+        reach.url(&format!("/exec/{build}/events"))
+    );
+    let answer = agent()
+        .get(&url)
+        .call()
+        .map_err(|e| reach.scrub(&e.to_string()))?;
+    match answer.status().as_u16() {
+        200 => {}
+        404 => return Ok(false),
+        403 | 401 => return Err("the machine refused the token lim has for it".into()),
+        code => return Err(format!("the machine answered {code}")),
+    }
+    let reader = BufReader::new(answer.into_body().into_reader());
+    read_sse(reader, closing, |event, _, data| {
+        exec_of(event, data).into_iter().for_each(&mut each);
+    })
+    .map_err(|e| reach.scrub(&e.to_string()))?;
+    Ok(true)
+}
+
 /// Asks the machine to tell what is done on it, as Limrun's console does
 /// when it opens.
 fn start_events(reach: &Reach) -> Result<(), String> {
@@ -693,5 +790,32 @@ mod tests {
             "could not reach https://x/v1/i/p?token=…"
         );
         assert_eq!(reach.scrub("bad se/cret"), "bad …");
+    }
+
+    #[test]
+    fn a_builds_stream_reads_as_limruns_page_reads_it() {
+        let meta = r#""{\"id\":\"build-1\",\"status\":\"RUNNING\"}""#;
+        assert_eq!(exec_of("meta", meta), [Exec::Meta("build-1".into())]);
+        assert_eq!(
+            exec_of("stdout", r#""Generating\nWriting\n""#),
+            [
+                Exec::Line("Generating".into()),
+                Exec::Line("Writing".into())
+            ]
+        );
+        assert_eq!(
+            exec_of("stderr", r#""** BUILD FAILED **""#),
+            [Exec::Line("** BUILD FAILED **".into())]
+        );
+        assert_eq!(
+            exec_of("command", r#""xcodegen generate""#),
+            [Exec::Line("$ xcodegen generate".into())]
+        );
+        assert_eq!(exec_of("exitCode", r#""65""#), [Exec::Exit(65)]);
+        assert!(exec_of("ping", "x").is_empty());
+        let reach = Reach::of_builder(&json!({"status": {"apiUrl": "https://m/", "token": "t0k"}}))
+            .unwrap();
+        assert_eq!((reach.api.as_str(), reach.ws.as_str()), ("https://m", ""));
+        assert!(Reach::of_builder(&json!({"status": {"apiUrl": "https://m"}})).is_err());
     }
 }
