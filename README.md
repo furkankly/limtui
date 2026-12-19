@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://limview.furkankly.dev"><b>limview.furkankly.dev</b></a> · how an agent installs limview and shows you its machine
+  <a href="https://limview.furkankly.dev"><b>limview.furkankly.dev</b></a> · instructions for agents: how to install limview and show you the instance they use
 </p>
 
 > [!NOTE]
