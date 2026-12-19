@@ -17,7 +17,7 @@ by the agent or the person with `lim` or Limrun's MCP server.
   an iPhone's `clipboard get`.
 - `saves-its-recording-on-quit`, `saves-its-recording-on-terminate` a
   recording the view started is stopped by its own id, never another's, and
-  saved where limview runs when the view closes, by Ctrl+Q or by
+  saved in `~/Downloads/limview` when the view closes, by Ctrl+Q or by
   `limview close`.
 - `token-not-in-arguments` other programs cannot read the token.
 

@@ -615,7 +615,7 @@ impl Console {
         saved
     }
 
-    /// Stops this view's recording, and saves it where limview runs.
+    /// Stops this view's recording, and saves it in the saves folder.
     fn save(&self, side: &Side, id: &str) -> (String, Option<PathBuf>) {
         let name = format!("limview-{}-{}.mp4", self.about.id, journal::stamp());
         let path = place(&name);
@@ -1217,11 +1217,11 @@ impl Console {
         }
     }
 
-    /// Saves the tab shown to a file where limview runs: an app's output or
-    /// the device's log, written on as it comes and followed in a split
-    /// where the terminal makes one; the requests as a HAR file.
+    /// Saves the tab shown to the saves folder: an app's output or the
+    /// device's log, written on as it comes and followed in a split where
+    /// the terminal makes one; the requests as a HAR file.
     fn save_tab(self: &Arc<Self>, tab: Tab) {
-        let here = place("");
+        let here = saves();
         let stamp = journal::stamp();
         let (Some(side), id) = (&self.side, &self.about.id) else {
             return;
@@ -1502,9 +1502,25 @@ pub(crate) fn open_here(opens: &Opens) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Where the files limview saves go, made when first needed:
+/// `~/Downloads/limview`, or `LIMVIEW_SAVES` where it is set.
+pub(crate) fn saves() -> PathBuf {
+    let folder = std::env::var_os("LIMVIEW_SAVES")
+        .filter(|f| !f.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+            Some(PathBuf::from(home).join("Downloads").join("limview"))
+        })
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    // Should it not be made, saving there says why.
+    let _ = std::fs::create_dir_all(&folder);
+    folder
+}
+
 /// Where a file limview saves goes: a screenshot, a recording, a log.
 pub(crate) fn place(name: &str) -> PathBuf {
-    std::env::current_dir().unwrap_or_default().join(name)
+    saves().join(name)
 }
 
 /// A path as people write it: the home folder as ~.

@@ -69,17 +69,18 @@ buttons, numbers and events around it; the inspector hides where there is no
 room. Keys go to the machine, and a paste is typed on it (an iPhone's
 clipboard gets it too; what is copied there comes to this computer's when
 the window is left). A phone has Home, Rotate, Inspect (point at the screen
-to see its elements), Sound, Record (an mp4 where limview runs, saved when
+to see its elements), Sound, Record (an mp4, saved when
 the view closes) and Open (a web address or an app to install), and Back and
 Recents on Android. The inspector has Limrun's tabs: Console (one app's
 output), Events (what is done on the device, by you or an agent), Network
 (what passes through a lim tunnel), Perf (each app's CPU and memory, with
 charts) and Stats, then the phone's whole log; Connect shows Limrun's
-commands for this machine, a click copying one. For Events, Network and the
-list of apps limview asks lim for the machine's token, as Limrun's console
-uses it; it is kept in memory only. Save writes an app's output or the log
-to a file where limview runs, written on as it comes and followed with
-less in a split, and Network's requests as a HAR file. A screenshot or a
+commands for this machine, a click copying one. The inspector reads the
+machine's own API, as Limrun's console does, with the token lim gives as
+the view starts; it is kept in memory only. Save writes an app's output or
+the log to a file, written on as it comes and followed with less in a
+split, and Network's requests as a HAR file. Files are saved in
+~/Downloads/limview, or in LIMVIEW_SAVES where it is set. A screenshot or a
 recording opens when saved, and the footer's path opens it again; a web
 address in a log, or a request, opens with a click. A notification tells
 when a build ends and when an app on the phone crashes. An app dropped on

@@ -103,7 +103,7 @@ def picture(run):
 def console(run):
     """Limrun's console around the picture: its panels, and its buttons."""
     # `open` is a stand-in: a screenshot opens nothing on the person's screen.
-    env = {"PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}"}
+    env = {"PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}", "LIMVIEW_SAVES": str(run.folder)}
     with run.view("demo", name="console", cwd=run.folder, env=env) as t:
         t.picture()
         t.screen_in = screen_in("ios", PHONE)
@@ -326,7 +326,8 @@ def machines(run):
             # A machine named with --id is never replaced.
             assert "--no-create" in a or "--id" in a.split(), f"lim may make a machine in its place: {a}"
 
-    env = {"STAND_IN": str(run.stand_in), "PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}"}
+    env = {"STAND_IN": str(run.stand_in), "PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}",
+           "LIMVIEW_SAVES": str(run.folder)}
     ID = "ios_standin_01"
 
     # Takes the connection and says nothing, as a machine that hangs.
@@ -405,6 +406,7 @@ def machines(run):
             name = started[0].split()[3]
             assert name.startswith("limview-") and stopped[0].split()[3] == name, asked()
             saved = Path(stopped[0].split(" -o ")[1].split()[0])
+            assert saved.parent == run.folder, f"saved in {saved.parent}, not the saves folder"
             assert saved.read_text() == "mp4", f"not saved: {saved}"
             saved.unlink()
         return check

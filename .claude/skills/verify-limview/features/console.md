@@ -181,3 +181,14 @@ Preconditions: none.
     polled, Terminated shown once deleted). Switching apps first failed:
     the old reader cleared the record of its capture before its stop was
     done; start and stop now hold the lock throughout.
+- Saves and the build view's loop, 2026-12-19: screenshots, recordings,
+  saved logs and HAR files go to `~/Downloads/limview` (made when first
+  needed), or to `LIMVIEW_SAVES`, which the free journeys set to their own
+  folder; `console-screenshot` and `saves-its-recording-*` check the file
+  lands there. A build log's source path still opens from the folder
+  limview runs in. The build view holds its state in its loop alone:
+  threads ask Limrun or the machine and send what they got (`Msg`), as
+  the device view's do, so no lock is shared and the relist after a build is a
+  time the loop keeps. Xcode, 23:36–23:37: a build before opening listed,
+  #2 failing told by the stream with its notice, #1 fetched when chosen and
+  saved to `~/Downloads/limview`, and #3, made while open, told too.
