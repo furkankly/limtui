@@ -48,6 +48,20 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
   rotate messages: limview types pastes and turns it by its own setting.
 - Gradle build machine: its details, a command's log as it ran, and its
   state when deleted.
+- Xcode build machine, 2026-12-19, as Limrun's Build logs page: a passing
+  build of a small XcodeGen app, then a failing one, each told by one
+  notification ("Build succeeded #1 took 4s", "Build failed #2 took 1s
+  (exit 65)"); Build activity listed ✗ #2 (exit 65) over ✓ #1, with their
+  times; reopening the view kept the list, from `~/.limview/builds/`, and
+  told nothing. The errors button went to the first error; a click on the
+  path in `[x] …/workspaces/tiny/Tiny/TinyApp.swift:6:28` opened this
+  computer's copy in vim, in a tmux split beside, at line 6. Choosing #1
+  fetched its log by id; Copy took its 238 lines; Save wrote the file and
+  opened less below; `/missing` found 1 of 4, n the next; the wheel stopped
+  at line 1 however far it went up. `lim xcode logs` gives a build's
+  xcodebuild summary (`** BUILD FAILED **`) on stderr when followed: the
+  status comes from `--json` instead. lim lists no past builds (Limrun's
+  page asks the account's API), so the list is what limview saw, kept.
 - iPhone sound, 2026-12-19: a song played in Safari came out of the Mac's
   speakers, and Stats said "playing". It needs the offer to say
   `speakerAudio: true`, as Limrun's viewer does: without it no sound comes,

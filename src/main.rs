@@ -38,7 +38,10 @@ Usage:
   limview              Show the machine lim last started in this workspace:
                        the one an agent here uses
   limview open <id>    Show a machine by its id. A build machine's (xcode_…,
-                       gradle_…) shows its state and its build's log
+                       gradle_…) lists its builds, each with how it ended, and
+                       shows the chosen one's log: / finds, e goes to the
+                       next error, a click on an error opens its file at its
+                       line in $EDITOR, c copies, s saves and opens it in less
   limview demo         A test screen made on this computer, to check that this
                        terminal can show limview. Needs no Limrun machine
   limview close [<id>] Close the views of a machine, or all; it runs on

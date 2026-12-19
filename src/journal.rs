@@ -93,7 +93,7 @@ fn clock() -> String {
 }
 
 /// The time of day here at seconds since 1970.
-fn clock_of(seconds: i64) -> String {
+pub fn clock_of(seconds: i64) -> String {
     let tm = local(seconds as libc::time_t);
     format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
 }

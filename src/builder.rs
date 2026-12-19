@@ -1,35 +1,47 @@
-//! A build machine in the console: Xcode's or Gradle's sandbox. It has no
-//! screen, so the stage shows its build's log, and the inspector its state,
-//! as `lim` reports them. Like a device, it is only looked at.
+//! A build machine in the console: Xcode's or Gradle's sandbox. As on
+//! Limrun's page, its builds are listed, each with how it ended, and the one
+//! chosen shows its output, to copy or save. The terminal adds the rest: a
+//! search, the next error a key away, an error's file opened in the editor
+//! at its line, the log in less beside, and a notification when a build
+//! ends. Like a device, the machine is only looked at.
 
-use std::collections::VecDeque;
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ratatui::backend::CrosstermBackend;
-use ratatui::layout::{Constraint, Layout, Margin, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::console::{self, Held};
-use crate::input::{self, Input};
+use crate::console::{self, Held, Opens};
+use crate::input::{self, Input, Key};
 use crate::screen;
 use crate::side::plain;
+use crate::split;
 
-/// The most log lines kept.
-const LINES: usize = 5000;
-/// How often its state is asked for.
-const ASK: Duration = Duration::from_secs(5);
-/// A log still coming this long after it was asked for is of a build that
-/// ran; one that was over comes whole at once.
-const LIVE: Duration = Duration::from_secs(3);
-const DETAILS: u16 = 40;
+/// The most lines of a build's log kept.
+const LINES: usize = 20_000;
+/// How often its builds are asked for.
+const ASK: Duration = Duration::from_secs(3);
+/// How often the machine's state is asked for.
+const ASK_MACHINE: Duration = Duration::from_secs(10);
+/// The list of builds' width.
+const LIST: u16 = 32;
+const FLASH: Duration = Duration::from_secs(5);
+/// A machine's builds are forgotten this long after it was last looked at.
+const KEPT: Duration = Duration::from_secs(14 * 24 * 3600);
+/// Limrun's blue, for a build that runs.
+const BUSY: Color = Color::Rgb(0x2F, 0x6F, 0xD6);
+/// A line found, marked.
+const FOUND: Color = Color::Rgb(0xFF, 0xE5, 0x8F);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Builder {
@@ -63,21 +75,477 @@ impl Builder {
     }
 }
 
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Whether a build's status is its last: Limrun's words.
+fn over(status: &str) -> bool {
+    matches!(
+        status,
+        "SUCCEEDED" | "FAILED" | "CANCELLED" | "CANCELED" | "INCOMPLETE"
+    )
+}
+
+/// One build, as `lim … logs --json` tells it.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Build {
+    id: String,
+    /// Limrun's word, in capitals: RUNNING, SUCCEEDED, FAILED…
+    status: String,
+    exit: Option<i64>,
+    log: Vec<String>,
+    /// Its whole log is here, as `lim` keeps it once the build is over.
+    whole: bool,
+    /// When this view saw it end, in milliseconds since 1970.
+    ended_ms: Option<i64>,
+}
+
+impl Build {
+    fn of(v: &Value) -> Option<Self> {
+        let id = v
+            .get("execId")
+            .or_else(|| v.get("id"))
+            .and_then(Value::as_str)?
+            .to_owned();
+        let log: Vec<String> = v
+            .get("logs")
+            .and_then(Value::as_str)
+            .map(|l| l.lines().map(shown).collect())
+            .unwrap_or_default();
+        let mut status = v
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        if status.is_empty() {
+            // Where `lim` gives no word, its log's end says it.
+            let newest: Vec<String> = log.iter().rev().take(40).cloned().collect();
+            status = match outcome(&newest) {
+                "the build succeeded" => "SUCCEEDED",
+                "the build failed" => "FAILED",
+                _ => "",
+            }
+            .to_owned();
+        }
+        let whole = over(&status);
+        Some(Self {
+            id,
+            status,
+            exit: v.get("exitCode").and_then(Value::as_i64),
+            log,
+            whole,
+            ended_ms: None,
+        })
+    }
+
+    fn over(&self) -> bool {
+        over(&self.status)
+    }
+
+    /// When it began: its id is `build-` and that time in nanoseconds.
+    fn started_ms(&self) -> Option<i64> {
+        let ns: i64 = self.id.rsplit('-').next()?.parse().ok()?;
+        (ns > 1_000_000_000_000_000_000).then_some(ns / 1_000_000)
+    }
+
+    /// How long it took, in seconds: as the build says at its end, else as
+    /// seen from here.
+    fn took(&self) -> Option<f64> {
+        for line in self.log.iter().rev().take(80) {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("Build completed in ")
+                && let Some(s) = span(rest)
+            {
+                return Some(s);
+            }
+            let gradle = line.starts_with("BUILD SUCCESSFUL") || line.starts_with("BUILD FAILED");
+            if gradle
+                && let Some((_, rest)) = line.split_once(" in ")
+                && let Some(s) = span(rest)
+            {
+                return Some(s);
+            }
+        }
+        let start = self.started_ms()?;
+        let end = if self.over() {
+            self.ended_ms?
+        } else {
+            now_ms()
+        };
+        Some((end - start).max(0) as f64 / 1000.0)
+    }
+
+    /// Its badge: a mark, a word and their colour.
+    fn badge(&self) -> (&'static str, &'static str, Color) {
+        match self.status.as_str() {
+            "SUCCEEDED" => ("✓", "Succeeded", console::RUNNING),
+            "FAILED" => ("✗", "Failed", console::STOPPED),
+            "CANCELLED" | "CANCELED" => ("⊘", "Cancelled", console::MUTED),
+            "INCOMPLETE" => ("◌", "Incomplete", console::WAITING),
+            "" => ("·", "Ended", console::MUTED),
+            _ => {
+                let turn = ["◐", "◓", "◑", "◒"][(now_ms() / 250 % 4) as usize];
+                (turn, "Running", BUSY)
+            }
+        }
+    }
+}
+
+/// A log line as drawn: its colours taken out, and the emoji variation
+/// selector (`⚙️`), which terminals measure apart, so the line keeps its place.
+fn shown(line: &str) -> String {
+    plain(line).replace('\u{fe0f}', "")
+}
+
+/// "5.08s", "1m 3s", "2 mins 4.5 secs": in seconds.
+fn span(text: &str) -> Option<f64> {
+    let mut total = None;
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let digits: String = word
+            .chars()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect();
+        let Ok(n) = digits.parse::<f64>() else {
+            break;
+        };
+        let mut unit = word[digits.len()..].to_owned();
+        if unit.is_empty() {
+            unit = words.next().unwrap_or_default().to_owned();
+        }
+        let unit = unit.trim_end_matches(['.', ',']);
+        let by = match unit {
+            "ms" => 0.001,
+            "s" | "sec" | "secs" | "second" | "seconds" => 1.0,
+            "m" | "min" | "mins" | "minute" | "minutes" => 60.0,
+            "h" | "hr" | "hrs" | "hour" | "hours" => 3600.0,
+            _ => break,
+        };
+        total = Some(total.unwrap_or(0.0) + n * by);
+    }
+    total
+}
+
+/// Seconds as Limrun's page says them: 5s, 1m 3s.
+fn length(seconds: f64) -> String {
+    let s = seconds.round() as i64;
+    if s < 60 {
+        format!("{s}s")
+    } else {
+        format!("{}m {}s", s / 60, s % 60)
+    }
+}
+
+/// What can be clicked.
+#[derive(Clone, Debug, PartialEq)]
+enum Hit {
+    Close,
+    /// Limrun's page for this machine.
+    Console,
+    Build(String),
+    Copy,
+    Save,
+    Errors,
+    Find,
+    Link(usize),
+}
+
+/// What a link opens.
+#[derive(Clone, Debug, PartialEq)]
+enum Target {
+    Here(Opens),
+    /// A file of the build, at a line, where the machine keeps it: opened
+    /// from this computer's copy.
+    Spot(String, u32),
+}
+
 #[derive(Default)]
 struct Seen {
     record: Option<Value>,
     /// Why it could not be asked, last time.
     trouble: Option<String>,
-    log: VecDeque<String>,
-    /// Lines up from the newest, when scrolled back.
-    back: usize,
-    following: Option<Child>,
-    /// The view is closing: no log is followed after.
+    /// Newest first.
+    builds: Vec<Build>,
+    /// The build shown; none, the newest.
+    chosen: Option<String>,
+    /// The first row shown, scrolled back; none, the newest rows.
+    top: Option<usize>,
+    /// A line to bring into view at the next draw.
+    jump: Option<usize>,
+    /// The line found, by a search or as the next error.
+    mark: Option<usize>,
+    /// Rows and the rows' room, as last drawn.
+    rows: usize,
+    height: usize,
+    following: Option<(String, Child)>,
+    asking: HashSet<String>,
+    /// The first look at its builds is done: those after are new.
+    looked: bool,
+    /// The view is closing: nothing is followed after.
     closing: bool,
+    /// A search being typed, and the one made.
+    typing: Option<String>,
+    query: Option<String>,
+    flash: Option<(String, Instant, Option<Opens>)>,
+}
+
+impl Seen {
+    fn shown(&self) -> Option<&Build> {
+        match &self.chosen {
+            Some(id) => self.builds.iter().find(|b| &b.id == id),
+            None => self.builds.first(),
+        }
+    }
+
+    fn say(&mut self, said: impl Into<String>, opens: Option<Opens>) {
+        self.flash = Some((said.into(), Instant::now(), opens));
+    }
+
+    /// Scrolls by rows: up is less. Never past either end.
+    fn scroll(&mut self, by: isize) {
+        let max = self.rows.saturating_sub(self.height);
+        let now = self.top.unwrap_or(max).min(max);
+        let next = (now as isize + by).clamp(0, max as isize) as usize;
+        self.top = (next < max).then_some(next);
+    }
+
+    /// Chooses a build, its log shown from its end.
+    fn choose(&mut self, id: Option<String>) {
+        let newest = self.builds.first().map(|b| &b.id);
+        self.chosen = id.filter(|id| Some(id) != newest);
+        (self.top, self.mark, self.jump) = (None, None, None);
+    }
 }
 
 fn lock(seen: &Mutex<Seen>) -> MutexGuard<'_, Seen> {
     seen.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Takes in what `lim` says of a build; says what to notify when it is seen
+/// to end while the view is open.
+fn land(s: &mut Seen, mut new: Build) -> Option<(String, String)> {
+    let looked = s.looked;
+    let followed = s.following.as_ref().is_some_and(|(id, _)| *id == new.id);
+    let ended = match s.builds.iter_mut().find(|b| b.id == new.id) {
+        Some(old) => {
+            let ended = !old.over() && new.over();
+            // A running build's snapshot is not put over the lines followed.
+            if new.over() || (!followed && new.log.len() >= old.log.len()) {
+                (old.log, old.whole) = (std::mem::take(&mut new.log), new.whole);
+            }
+            (old.status, old.exit) = (new.status, new.exit);
+            if ended {
+                old.ended_ms.get_or_insert(now_ms());
+            }
+            ended.then(|| old.id.clone())
+        }
+        None => {
+            // A build that began and ended between two looks.
+            let ended = looked && new.over();
+            if ended {
+                new.ended_ms = Some(now_ms());
+            }
+            let id = new.id.clone();
+            let at = s
+                .builds
+                .iter()
+                .position(|b| b.started_ms() < new.started_ms())
+                .unwrap_or(s.builds.len());
+            s.builds.insert(at, new);
+            ended.then_some(id)
+        }
+    };
+    let id = ended.filter(|_| looked)?;
+    let n = s.builds.len();
+    let (at, build) = s.builds.iter().enumerate().find(|(_, b)| b.id == id)?;
+    let title = match build.status.as_str() {
+        "SUCCEEDED" => "Build succeeded",
+        "FAILED" => "Build failed",
+        "CANCELLED" | "CANCELED" => "Build cancelled",
+        _ => "Build ended",
+    };
+    let mut body = format!("#{}", n - at);
+    if let Some(took) = build.took() {
+        body += &format!(" took {}", length(took));
+    }
+    if let Some(exit) = build.exit.filter(|e| *e != 0) {
+        body += &format!(" (exit {exit})");
+    }
+    Some((title.to_owned(), body))
+}
+
+/// What `lim … logs --json` says: the latest build, or the one named.
+fn lim_json(builder: Builder, machine: &str, build: Option<&str>) -> Result<Value, String> {
+    let mut args = vec![builder.lim(), "logs"];
+    args.extend(build);
+    args.extend(["--json", "--id", machine]);
+    let out = Command::new("lim")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("could not run lim: {e}"))?;
+    if !out.status.success() {
+        return Err("no build".into());
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    serde_json::from_str(&text)
+        .or_else(|_| {
+            let last = text.lines().rev().find(|l| !l.trim().is_empty());
+            serde_json::from_str(last.unwrap_or_default())
+        })
+        .map_err(|e| format!("could not read what lim said: {e}"))
+}
+
+/// Follows a running build's log as it is written: what xcodebuild says on
+/// either stream. Once it ends, its whole log, as `lim` keeps it, in order.
+fn follow(seen: &Arc<Mutex<Seen>>, builder: Builder, machine: &str, id: &str) {
+    let mut s = lock(seen);
+    if s.closing || s.following.is_some() {
+        return;
+    }
+    let child = Command::new("lim")
+        .args([builder.lim(), "logs", id, "--follow", "--id", machine])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    let Ok(mut child) = child else { return };
+    let (out, err) = (child.stdout.take(), child.stderr.take());
+    s.following = Some((id.to_owned(), child));
+    // It comes from its start.
+    if let Some(b) = s.builds.iter_mut().find(|b| b.id == id) {
+        b.log.clear();
+    }
+    drop(s);
+    let read = |seen: Arc<Mutex<Seen>>, id: String, stream: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                let mut s = lock(&seen);
+                if let Some(b) = s.builds.iter_mut().find(|b| b.id == id) {
+                    if b.log.len() >= LINES {
+                        b.log.remove(0);
+                    }
+                    b.log.push(shown(&line));
+                }
+            }
+        })
+    };
+    let errors = err.map(|e| read(seen.clone(), id.to_owned(), Box::new(e)));
+    let output = out.map(|o| read(seen.clone(), id.to_owned(), Box::new(o)));
+    let (seen, id, machine) = (seen.clone(), id.to_owned(), machine.to_owned());
+    std::thread::spawn(move || {
+        for reader in [output, errors].into_iter().flatten() {
+            let _ = reader.join();
+        }
+        let child = lock(&seen).following.take();
+        if let Some((_, mut child)) = child {
+            let _ = child.wait();
+        }
+        if lock(&seen).closing {
+            return;
+        }
+        if let Some(build) = lim_json(builder, &machine, Some(&id))
+            .ok()
+            .as_ref()
+            .and_then(Build::of)
+        {
+            take_in(&seen, &machine, build);
+        }
+    });
+}
+
+/// Lands a build, keeps the list, and notifies of its end.
+fn take_in(seen: &Mutex<Seen>, machine: &str, build: Build) {
+    let mut s = lock(seen);
+    let told = land(&mut s, build);
+    keep(&history_dir(), machine, &s.builds);
+    drop(s);
+    if let Some((title, body)) = told {
+        let on = format!("{body}, on {machine}");
+        crate::notice::notify(&title, &on);
+    }
+}
+
+/// Fetches a build's whole log, once, when it is chosen.
+fn fetch(seen: &Arc<Mutex<Seen>>, builder: Builder, machine: &str, id: &str) {
+    if !lock(seen).asking.insert(id.to_owned()) {
+        return;
+    }
+    let (seen, machine, id) = (seen.clone(), machine.to_owned(), id.to_owned());
+    std::thread::spawn(move || {
+        let found = lim_json(builder, &machine, Some(&id));
+        match found.ok().as_ref().and_then(Build::of) {
+            Some(build) => take_in(&seen, &machine, build),
+            None => lock(&seen).say(format!("error: lim has no log for {id}"), None),
+        }
+        lock(&seen).asking.remove(&id);
+    });
+}
+
+/// Where the builds seen of each machine are kept: Limrun's page lists them
+/// from the account, which only `lim` reaches, so limview keeps its own.
+fn history_dir() -> PathBuf {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    PathBuf::from(home.unwrap_or_default())
+        .join(".limview")
+        .join("builds")
+}
+
+/// Keeps a machine's builds: their ids and how they ended, not their logs,
+/// which `lim` keeps.
+fn keep(dir: &Path, machine: &str, builds: &[Build]) {
+    let all: Vec<Value> = builds
+        .iter()
+        .map(|b| json!({"id": b.id, "status": b.status, "exit": b.exit, "endedMs": b.ended_ms}))
+        .collect();
+    let text = serde_json::to_string_pretty(&json!({ "builds": all })).unwrap_or_default();
+    if std::fs::create_dir_all(dir).is_ok() {
+        let _ = std::fs::write(dir.join(format!("{machine}.json")), text);
+    }
+}
+
+/// The builds kept of a machine; those of machines not looked at for long
+/// are forgotten.
+fn kept(dir: &Path, machine: &str) -> Vec<Build> {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > KEPT);
+        if old {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join(format!("{machine}.json"))) else {
+        return vec![];
+    };
+    let v: Value = serde_json::from_str(&text).unwrap_or_default();
+    let all = v
+        .get("builds")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    all.iter()
+        .filter_map(|b| {
+            Some(Build {
+                id: b.get("id")?.as_str()?.to_owned(),
+                status: b
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                exit: b.get("exit").and_then(Value::as_i64),
+                ended_ms: b.get("endedMs").and_then(Value::as_i64),
+                ..Build::default()
+            })
+        })
+        .collect()
 }
 
 /// Shows a build machine till Ctrl+Q or Close.
@@ -91,16 +559,17 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
     let _view = screen::View::open();
     let seen = Arc::new(Mutex::new(Seen {
         record: Some(first),
+        builds: kept(&history_dir(), id),
         ..Seen::default()
     }));
 
     // Its state, now and then.
     let asked = seen.clone();
-    let id_owned = id.to_owned();
+    let machine = id.to_owned();
     std::thread::spawn(move || {
         loop {
-            std::thread::sleep(ASK);
-            let answer = ask(builder, &id_owned);
+            std::thread::sleep(ASK_MACHINE);
+            let answer = ask(builder, &machine);
             let mut s = lock(&asked);
             match answer {
                 Ok(record) => (s.record, s.trouble) = (Some(record), None),
@@ -109,65 +578,26 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
         }
     });
 
-    // Its build's log, followed; asked again once a build ends, for the next.
-    let followed = seen.clone();
-    let id_owned = id.to_owned();
+    // Its latest build, now and then; followed while it runs.
+    let watched = seen.clone();
+    let machine = id.to_owned();
     std::thread::spawn(move || {
         loop {
-            let child = Command::new("lim")
-                .args([builder.lim(), "logs", "--follow", "--id", id_owned.as_str()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn();
-            let Ok(mut child) = child else { return };
-            let out = child.stdout.take();
+            let latest = lim_json(builder, &machine, None);
+            if let Some(build) = latest.ok().as_ref().and_then(Build::of) {
+                let running = !build.over();
+                let id = build.id.clone();
+                take_in(&watched, &machine, build);
+                if running {
+                    follow(&watched, builder, &machine, &id);
+                }
+            }
             {
-                let mut s = lock(&followed);
+                let mut s = lock(&watched);
+                s.looked = true;
                 if s.closing {
-                    let _ = child.kill();
-                    let _ = child.wait();
                     return;
                 }
-                s.following = Some(child);
-            }
-            let mut fresh = true;
-            let began = std::time::Instant::now();
-            // Lines still coming a while after it began: a build was running.
-            let mut live = false;
-            if let Some(out) = out {
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    live |= began.elapsed() > LIVE;
-                    let mut s = lock(&followed);
-                    // A build's log comes whole each time: shown once.
-                    if fresh {
-                        s.log.clear();
-                        fresh = false;
-                    }
-                    if s.log.len() == LINES {
-                        s.log.pop_front();
-                    }
-                    s.log.push_back(plain(&line));
-                }
-            }
-            // Waited for without the lock: the view draws meanwhile.
-            let child = lock(&followed).following.take();
-            if let Some(mut child) = child {
-                let _ = child.wait();
-            }
-            // A build followed as it ran has ended: told, as it may have
-            // ended while nobody looked.
-            let closing = lock(&followed).closing;
-            if live && !closing {
-                let ending = lock(&followed)
-                    .log
-                    .iter()
-                    .rev()
-                    .take(40)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let said = format!("{id_owned}: {}", outcome(&ending));
-                crate::notice::notify("Build ended", &said);
             }
             std::thread::sleep(ASK);
         }
@@ -217,7 +647,7 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     let mut size = size;
-    let mut close = Rect::default();
+    let mut drawn = Drawn::default();
     let mut pixels = false;
     let cell = || screen::cell_pixels();
     loop {
@@ -226,8 +656,23 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
             let _ = terminal.resize(Rect::new(0, 0, size.0, size.1));
         }
         {
-            let s = lock(&seen);
-            let _ = terminal.draw(|f| close = draw(f, builder, id, &s));
+            let mut s = lock(&seen);
+            if s.flash
+                .as_ref()
+                .is_some_and(|(_, at, _)| at.elapsed() > FLASH)
+            {
+                s.flash = None;
+            }
+            // An older build's log, fetched when it is chosen.
+            let missing = s
+                .shown()
+                .filter(|b| b.over() && !b.whole)
+                .map(|b| b.id.clone());
+            let _ = terminal.draw(|f| drawn = draw(f, builder, id, &mut s));
+            drop(s);
+            if let Some(build) = missing {
+                fetch(&seen, builder, id, &build);
+            }
         }
         let first = match typed.recv_timeout(Duration::from_millis(250)) {
             Ok(first) => first,
@@ -235,9 +680,12 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
             Err(RecvTimeoutError::Disconnected) => return finish(&seen),
         };
         for input in std::iter::once(first).chain(typed.try_iter()) {
-            match input {
+            let hit = match input {
                 Input::Quit => return finish(&seen),
-                Input::Pixels(on) => pixels = on,
+                Input::Pixels(on) => {
+                    pixels = on;
+                    None
+                }
                 Input::Mouse {
                     code,
                     x,
@@ -250,56 +698,447 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
                     } else {
                         (x, y)
                     };
-                    let mut s = lock(&seen);
                     match code {
-                        64 => s.back = (s.back + 3).min(s.log.len()),
-                        65 => s.back = s.back.saturating_sub(3),
-                        0 if !released => {
-                            let on = |r: Rect| {
-                                (i32::from(r.x)..i32::from(r.right())).contains(&x)
-                                    && (i32::from(r.y)..i32::from(r.bottom())).contains(&y)
-                            };
-                            if on(close) {
-                                drop(s);
-                                return finish(&seen);
+                        64 => lock(&seen).scroll(-3),
+                        65 => lock(&seen).scroll(3),
+                        0 if !released => {}
+                        _ => continue,
+                    }
+                    let on = |r: &Rect| {
+                        (i32::from(r.x)..i32::from(r.right())).contains(&x)
+                            && (i32::from(r.y)..i32::from(r.bottom())).contains(&y)
+                    };
+                    (code == 0)
+                        .then(|| {
+                            drawn
+                                .hits
+                                .iter()
+                                .rev()
+                                .find(|(r, _)| on(r))
+                                .map(|(_, h)| h.clone())
+                        })
+                        .flatten()
+                }
+                Input::Key(key) => {
+                    let mut s = lock(&seen);
+                    if let Some(typing) = s.typing.as_mut() {
+                        match key {
+                            Key::Backspace => {
+                                typing.pop();
                             }
+                            Key::Escape => s.typing = None,
+                            Key::Enter => {
+                                let query = s.typing.take().filter(|q| !q.is_empty());
+                                s.query = query;
+                                s.mark = None;
+                                find(&mut s, true);
+                            }
+                            _ => {}
                         }
+                        continue;
+                    }
+                    let page = s.height.max(2) as isize - 1;
+                    match key {
+                        Key::Up => s.scroll(-1),
+                        Key::Down => s.scroll(1),
+                        Key::PageUp => s.scroll(-page),
+                        Key::PageDown => s.scroll(page),
+                        Key::Home => s.top = Some(0),
+                        Key::End => s.top = None,
+                        Key::Escape => (s.query, s.mark) = (None, None),
                         _ => {}
                     }
+                    None
                 }
-                Input::Key(input::Key::PageUp) => {
+                Input::Text(text) | Input::Paste(text) => {
                     let mut s = lock(&seen);
-                    s.back = (s.back + 20).min(s.log.len());
+                    if let Some(typing) = s.typing.as_mut() {
+                        typing.push_str(&text.replace(['\n', '\r'], " "));
+                        continue;
+                    }
+                    let mut hit = None;
+                    for c in text.chars() {
+                        // What follows `/` in the same keys is the search.
+                        if let Some(typing) = s.typing.as_mut() {
+                            if !matches!(c, '\n' | '\r') {
+                                typing.push(c);
+                            }
+                            continue;
+                        }
+                        match c {
+                            '/' => s.typing = Some(String::new()),
+                            'n' => find(&mut s, true),
+                            'N' => find(&mut s, false),
+                            'e' => hit = Some(Hit::Errors),
+                            'c' => hit = Some(Hit::Copy),
+                            's' => hit = Some(Hit::Save),
+                            'g' => s.top = Some(0),
+                            'G' => s.top = None,
+                            '[' | ']' => {
+                                let at = s
+                                    .shown()
+                                    .and_then(|b| s.builds.iter().position(|o| o.id == b.id))
+                                    .unwrap_or(0);
+                                let next = if c == '[' {
+                                    at + 1
+                                } else {
+                                    at.saturating_sub(1)
+                                };
+                                let id = s.builds.get(next).map(|b| b.id.clone());
+                                if id.is_some() {
+                                    s.choose(id);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    hit
                 }
-                Input::Key(input::Key::PageDown) => {
-                    let mut s = lock(&seen);
-                    s.back = s.back.saturating_sub(20);
-                }
-                Input::Key(input::Key::End) => lock(&seen).back = 0,
-                _ => {}
+                _ => None,
+            };
+            if let Some(hit) = hit
+                && act(&seen, &drawn, hit)
+            {
+                return finish(&seen);
             }
         }
     }
 }
 
+/// Does what a click or a key asks; says whether the view closes.
+fn act(seen: &Arc<Mutex<Seen>>, drawn: &Drawn, hit: Hit) -> bool {
+    let mut s = lock(seen);
+    match hit {
+        Hit::Close => return true,
+        Hit::Console => {
+            let machine = drawn.machine.clone();
+            let url = format!("https://console.limrun.com/builds/{machine}");
+            if let Err(e) = console::open_here(&Opens::Url(url)) {
+                s.say(format!("error: could not open Limrun's page: {e}"), None);
+            }
+        }
+        Hit::Build(id) => s.choose(Some(id)),
+        Hit::Find => s.typing = Some(String::new()),
+        Hit::Errors => {
+            let Some(build) = s.shown() else {
+                return false;
+            };
+            let errors: Vec<usize> = (0..build.log.len())
+                .filter(|&i| failing(&build.log[i]))
+                .collect();
+            let from = s.mark;
+            let next = errors
+                .iter()
+                .find(|&&i| from.is_none_or(|m| i > m))
+                .or(errors.first())
+                .copied();
+            match next {
+                Some(line) => (s.mark, s.jump) = (Some(line), Some(line)),
+                None => s.say("No errors in this log", None),
+            }
+        }
+        Hit::Copy => {
+            let Some((n, build)) = numbered(&s) else {
+                return false;
+            };
+            if build.log.is_empty() {
+                s.say("Nothing to copy yet", None);
+                return false;
+            }
+            let text = build.log.join("\n");
+            let lines = build.log.len();
+            let said = if screen::copy(&text) {
+                format!("Copied the log of #{n}: {lines} lines")
+            } else {
+                "error: could not copy the log".to_owned()
+            };
+            s.say(said, None);
+        }
+        Hit::Save => {
+            let Some((n, build)) = numbered(&s) else {
+                return false;
+            };
+            let path = console::place(&format!("limview-{}-{}.log", drawn.machine, build.id));
+            let mut text = build.log.join("\n");
+            text.push('\n');
+            if let Err(e) = std::fs::write(&path, text) {
+                s.say(format!("error: could not save the log: {e}"), None);
+                return false;
+            }
+            // Beside, in less, where it can be searched as a terminal does.
+            let terminal = split::detect(&|name: &str| std::env::var(name).ok());
+            let program = [
+                "less".to_owned(),
+                "+G".to_owned(),
+                path.to_string_lossy().into(),
+            ];
+            let cwd = console::place("");
+            let opened = terminal.ok().is_some_and(|t| {
+                t.open(split::Direction::Down, 40, &cwd.to_string_lossy(), &program)
+                    .is_ok()
+            });
+            let shown = console::homely(&path);
+            let said = if opened {
+                format!("Saved the log of #{n}, open below in less: {shown}")
+            } else {
+                format!("Saved the log of #{n}: {shown}")
+            };
+            s.say(said, Some(Opens::File(path)));
+        }
+        Hit::Link(n) => {
+            let Some(target) = drawn.links.get(n).cloned() else {
+                return false;
+            };
+            drop(s);
+            let said = match target {
+                Target::Here(opens) => console::open_here(&opens)
+                    .err()
+                    .map(|e| format!("error: could not open it: {e}")),
+                Target::Spot(remote, line) => {
+                    let here = console::place("");
+                    Some(match local_of(Path::new(&remote), &here) {
+                        Some(path) => edit(&path, line),
+                        None => {
+                            let name = remote.rsplit('/').next().unwrap_or(&remote);
+                            format!("error: {name} is not under {}", console::homely(&here))
+                        }
+                    })
+                }
+            };
+            if let Some(said) = said {
+                lock(seen).say(said, None);
+            }
+        }
+    }
+    false
+}
+
+/// The build shown and its number, as Limrun's page numbers them.
+fn numbered(s: &Seen) -> Option<(usize, Build)> {
+    let build = s.shown()?;
+    let at = s.builds.iter().position(|b| b.id == build.id)?;
+    Some((s.builds.len() - at, build.clone()))
+}
+
+/// Moves to the next line with what was searched, or the one before.
+fn find(s: &mut Seen, onward: bool) {
+    let Some(query) = s.query.clone().map(|q| q.to_lowercase()) else {
+        return;
+    };
+    let Some(build) = s.shown() else {
+        return;
+    };
+    let found: Vec<usize> = (0..build.log.len())
+        .filter(|&i| build.log[i].to_lowercase().contains(&query))
+        .collect();
+    let next = match (onward, s.mark) {
+        (true, Some(m)) => found.iter().find(|&&i| i > m).or(found.first()),
+        (false, Some(m)) => found.iter().rev().find(|&&i| i < m).or(found.last()),
+        (true, None) => found.first(),
+        (false, None) => found.last(),
+    }
+    .copied();
+    match next {
+        Some(line) => {
+            let at = found.iter().position(|&i| i == line).unwrap_or(0) + 1;
+            (s.mark, s.jump) = (Some(line), Some(line));
+            s.say(format!("“{query}”: {at} of {}", found.len()), None);
+        }
+        None => s.say(format!("No “{query}” in this log"), None),
+    }
+}
+
 fn finish(seen: &Mutex<Seen>) -> Result<(), String> {
-    let mut s = seen.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = lock(seen);
     s.closing = true;
-    if let Some(mut child) = s.following.take() {
+    if let Some((_, mut child)) = s.following.take() {
         let _ = child.kill();
         let _ = child.wait();
     }
     Ok(())
 }
 
+/// A line that tells of an error: the compiler's, Kotlin's, the build's end.
+/// Limrun's formatter marks them `[x]`, or `❌` in colour.
+fn failing(line: &str) -> bool {
+    let start = line.trim_start();
+    line.contains("error:")
+        || start.starts_with("[x]")
+        || start.starts_with('❌')
+        || line.starts_with("e: ")
+        || line.contains("BUILD FAILED")
+}
+
+/// A line that warns: the compiler's, Kotlin's, the formatter's `[!]`.
+fn warning(line: &str) -> bool {
+    let start = line.trim_start();
+    line.contains("warning:")
+        || start.starts_with("[!]")
+        || start.starts_with("⚠️")
+        || line.starts_with("w: ")
+}
+
+/// How a line reads: errors red, warnings amber, the end green.
+fn class(line: &str) -> Style {
+    let lower = line.to_ascii_lowercase();
+    if failing(line) || lower.contains("build failed") {
+        Style::new().fg(console::STOPPED)
+    } else if warning(line) {
+        Style::new().fg(console::WAITING)
+    } else if lower.contains("build succeeded") || lower.contains("build successful") {
+        Style::new()
+            .fg(console::RUNNING)
+            .add_modifier(Modifier::BOLD)
+    } else if line.starts_with("$ ") {
+        Style::new().fg(console::MUTED)
+    } else {
+        Style::new().fg(console::TEXT)
+    }
+}
+
+/// Where a line names a file at a line, as compilers do: `/a/b.swift:6:35:`
+/// or Kotlin's `file:///a/b.kt:6:3`. In characters, with the path and line.
+fn spots(line: &str) -> Vec<(usize, usize, String, u32)> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut found = vec![];
+    let mut at = 0;
+    while at < chars.len() {
+        let kotlin = at >= 7 && chars[at - 7..at].iter().collect::<String>() == "file://";
+        let starts = chars[at] == '/' && (at == 0 || kotlin || " \t('\"`".contains(chars[at - 1]));
+        if !starts {
+            at += 1;
+            continue;
+        }
+        let mut end = at;
+        while end < chars.len() && !" \t:'\"()<>,`".contains(chars[end]) {
+            end += 1;
+        }
+        let path: String = chars[at..end].iter().collect();
+        let mut digits = String::new();
+        if chars.get(end) == Some(&':') {
+            digits = chars[end + 1..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+        }
+        let named = path.rsplit('/').next().is_some_and(|n| n.contains('.'));
+        let start = if at >= 7 && chars[at - 7..at].iter().collect::<String>() == "file://" {
+            at - 7
+        } else {
+            at
+        };
+        match digits.parse::<u32>() {
+            Ok(n) if named => {
+                let stop = end + 1 + digits.len();
+                found.push((start, stop, path, n));
+                at = stop;
+            }
+            _ => at = end.max(at + 1),
+        }
+    }
+    found
+}
+
+/// This computer's copy of a file the build names: where the build machine
+/// synced it from. lim syncs the folder it runs in to `…/workspaces/<its
+/// name>/`; else the deepest end of the path found here.
+fn local_of(remote: &Path, here: &Path) -> Option<PathBuf> {
+    if remote.is_file() {
+        return Some(remote.to_owned());
+    }
+    let text = remote.to_string_lossy();
+    if let Some(at) = text.find("/workspaces/") {
+        let rest = &text[at + "/workspaces/".len()..];
+        if let Some((name, inside)) = rest.split_once('/') {
+            let ours = here.file_name().is_some_and(|n| n == name);
+            let tries = [
+                ours.then(|| here.join(inside)),
+                Some(here.join(name).join(inside)),
+            ];
+            if let Some(found) = tries.into_iter().flatten().find(|p| p.is_file()) {
+                return Some(found);
+            }
+        }
+    }
+    let parts: Vec<_> = remote
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .collect();
+    (1..parts.len())
+        .map(|from| parts[from..].iter().fold(here.to_owned(), |p, c| p.join(c)))
+        .find(|p| p.is_file())
+}
+
+/// Opens a file at a line: in the editor `$VISUAL` or `$EDITOR` names, a
+/// terminal one in a split beside; else as a double click does. Says what
+/// it did.
+fn edit(path: &Path, line: u32) -> String {
+    let shown = console::homely(path);
+    let editor = ["VISUAL", "EDITOR"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|e| !e.trim().is_empty());
+    let spawn = |words: Vec<String>| {
+        let mut child = Command::new(&words[0])
+            .args(&words[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        std::thread::spawn(move || child.wait());
+        Some(())
+    };
+    if let Some(editor) = editor {
+        let mut words: Vec<String> = editor.split_whitespace().map(str::to_owned).collect();
+        let name = Path::new(&words[0])
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let at = format!("{}:{line}", path.display());
+        let window = match name.as_str() {
+            "code" | "code-insiders" | "codium" | "cursor" | "windsurf" => {
+                words.extend(["-g".to_owned(), at]);
+                true
+            }
+            "zed" | "subl" => {
+                words.push(at);
+                true
+            }
+            _ => false,
+        };
+        if window {
+            if spawn(words).is_some() {
+                return format!("Opened {shown} at line {line} in {name}");
+            }
+        } else {
+            words.extend([format!("+{line}"), path.to_string_lossy().into_owned()]);
+            let terminal = split::detect(&|name: &str| std::env::var(name).ok());
+            let cwd = console::place("");
+            let opened = terminal.ok().is_some_and(|t| {
+                t.open(split::Direction::Right, 50, &cwd.to_string_lossy(), &words)
+                    .is_ok()
+            });
+            if opened {
+                return format!("Opened {shown} at line {line} in {name}, beside");
+            }
+        }
+    }
+    match console::open_here(&Opens::File(path.to_owned())) {
+        Ok(()) => format!("Opened {shown} (set $EDITOR to open it at line {line})"),
+        Err(e) => format!("error: could not open {shown}: {e}"),
+    }
+}
 /// How a build ended, from the last lines of its log, newest first: what
 /// xcodebuild and Gradle print at their end.
 fn outcome(newest_first: &[String]) -> &'static str {
     for line in newest_first {
-        if line.contains("BUILD SUCCEEDED") || line.contains("BUILD SUCCESSFUL") {
+        // xcodebuild shouts it; Limrun's formatter says it in title case.
+        let line = line.to_ascii_lowercase();
+        if line.contains("build succeeded") || line.contains("build successful") {
             return "the build succeeded";
         }
-        if line.contains("BUILD FAILED") || line.contains("FAILURE:") {
+        if line.contains("build failed") || line.contains("failure:") {
             return "the build failed";
         }
     }
@@ -408,9 +1247,54 @@ fn details(record: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Draws it, and says where Close is.
-fn draw(f: &mut Frame, builder: Builder, id: &str, seen: &Seen) -> Rect {
-    use console::{FAINT, LINE, MUTED, PAGE, PANEL, RUNNING, STOPPED, TEXT, WAITING};
+/// What was drawn that can be clicked.
+#[derive(Default)]
+struct Drawn {
+    hits: Vec<(Rect, Hit)>,
+    links: Vec<Target>,
+    machine: String,
+}
+
+impl Drawn {
+    fn link(&mut self, at: Rect, target: Target) {
+        self.hits.push((at, Hit::Link(self.links.len())));
+        self.links.push(target);
+    }
+}
+
+/// The machine's state, as a word with its colour.
+fn state_of(s: &Seen) -> (String, Color) {
+    let state = s
+        .record
+        .as_ref()
+        .and_then(|r| r.pointer("/status/state")?.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".into());
+    let dot = match state.as_str() {
+        "ready" | "running" => console::RUNNING,
+        "terminated" | "terminating" | "stopped" => console::STOPPED,
+        _ => console::WAITING,
+    };
+    let mut word = state;
+    if let Some(c) = word.get_mut(..1) {
+        c.make_ascii_uppercase();
+    }
+    (word, dot)
+}
+
+/// A button's words, as the console draws them.
+fn button(text: &str) -> Span<'static> {
+    Span::styled(
+        format!(" {text} "),
+        Style::new().fg(console::TEXT).bg(console::SELECTED),
+    )
+}
+
+fn draw(f: &mut Frame, builder: Builder, id: &str, s: &mut Seen) -> Drawn {
+    use console::{LINE, PAGE, TEXT};
+    let mut drawn = Drawn {
+        machine: id.to_owned(),
+        ..Drawn::default()
+    };
     let fg = |c| Style::new().fg(c);
     let area = f.area();
     f.render_widget(Block::new().style(Style::new().bg(PAGE)), area);
@@ -420,125 +1304,461 @@ fn draw(f: &mut Frame, builder: Builder, id: &str, seen: &Seen) -> Rect {
         Constraint::Length(1),
     ])
     .areas(area);
-    let side = if area.width >= 90 { DETAILS } else { 0 };
-    let [log, panel] =
-        Layout::horizontal([Constraint::Min(0), Constraint::Length(side)]).areas(body);
+    let listed = if area.width >= 80 { LIST } else { 0 };
+    let [list, output] =
+        Layout::horizontal([Constraint::Length(listed), Constraint::Min(0)]).areas(body);
 
+    // Its name and state; Limrun's page for it, and Close.
     f.render_widget(
         Block::new().borders(Borders::BOTTOM).border_style(fg(LINE)),
         header,
     );
-    let line = Rect {
-        x: header.x + 2,
-        y: header.y + 1,
-        width: header.width.saturating_sub(3),
-        height: 1,
-    };
-    let state = seen
-        .record
-        .as_ref()
-        .and_then(|r| r.pointer("/status/state")?.as_str().map(str::to_owned))
-        .unwrap_or_else(|| "unknown".into());
-    let dot = match state.as_str() {
-        "ready" | "running" => RUNNING,
-        "terminated" | "terminating" | "stopped" => STOPPED,
-        _ => WAITING,
-    };
-    let mut word = state.clone();
-    if let Some(c) = word.get_mut(..1) {
-        c.make_ascii_uppercase();
-    }
+    let line = Rect::new(
+        header.x + 2,
+        header.y + 1,
+        header.width.saturating_sub(3),
+        1,
+    );
+    let (word, dot) = state_of(s);
     f.render_widget(
         Line::from(vec![
             Span::styled(builder.name(), fg(TEXT).add_modifier(Modifier::BOLD)),
             Span::styled("  ● ", fg(dot)),
-            Span::styled(word, fg(MUTED)),
+            Span::styled(word, fg(console::MUTED)),
         ]),
         line,
     );
-    let close = Rect {
-        x: line.right().saturating_sub(9),
-        y: line.y,
-        width: 9,
-        height: 1,
-    };
-    f.render_widget(Span::styled(" ✕ Close ", fg(TEXT)), close);
-
-    // The build's log, newest at the bottom.
-    let room = log.inner(Margin::new(2, 1));
-    f.render_widget(
-        Block::new().style(Style::new().bg(console::color(console::STAGE))),
-        log,
-    );
-    let height = usize::from(room.height);
-    let end = seen.log.len().saturating_sub(seen.back);
-    let start = end.saturating_sub(height);
-    let mut lines: Vec<Line> = seen
-        .log
-        .range(start..end)
-        .map(|l| Line::styled(l.as_str(), fg(TEXT)))
-        .collect();
-    if seen.log.is_empty() {
-        let b = builder.lim();
-        lines.push(Line::styled(
-            format!(
-                "Nothing has run here yet. What lim {b} build or lim {b} run does here shows as it runs."
-            ),
-            fg(FAINT),
-        ));
+    let close = Rect::new(line.right().saturating_sub(9), line.y, 9, 1);
+    f.render_widget(button("✕ Close"), close);
+    drawn.hits.push((close, Hit::Close));
+    if line.width > 60 {
+        let page = Rect::new(close.x.saturating_sub(18), line.y, 17, 1);
+        f.render_widget(button("↗ Limrun's page"), page);
+        drawn.hits.push((page, Hit::Console));
     }
-    f.render_widget(Paragraph::new(lines), room);
 
-    if side > 0 {
-        let block = Block::new()
-            .borders(Borders::LEFT)
-            .border_style(fg(LINE))
-            .style(Style::new().bg(PANEL));
-        let inner = block.inner(panel).inner(Margin::new(1, 1));
-        f.render_widget(block, panel);
-        let mut lines = vec![
-            Line::styled("Machine", fg(TEXT).add_modifier(Modifier::BOLD)),
-            Line::raw(""),
-            Line::styled("Id", fg(MUTED)),
-            Line::styled(id.to_owned(), fg(TEXT)),
-        ];
-        for (name, value) in seen.record.as_ref().map(details).unwrap_or_default() {
-            if name == "Id" || name == "Display name" {
-                continue;
-            }
-            lines.push(Line::raw(""));
-            lines.push(Line::styled(name, fg(MUTED)));
-            lines.push(Line::styled(value, fg(TEXT)));
+    activity(f, s, list, &mut drawn);
+    let first = log(f, builder, s, output, listed == 0, &mut drawn);
+    bottom(f, s, footer, first, &mut drawn);
+    drawn
+}
+
+/// The builds, newest first, as Limrun's Build activity; the machine below.
+fn activity(f: &mut Frame, s: &Seen, area: Rect, drawn: &mut Drawn) {
+    use console::{FAINT, LINE, MUTED, PANEL, SELECTED, STOPPED, TEXT};
+    if area.width == 0 || area.height < 4 {
+        return;
+    }
+    let fg = |c| Style::new().fg(c);
+    let block = Block::new()
+        .borders(Borders::RIGHT)
+        .border_style(fg(LINE))
+        .style(Style::new().bg(PANEL));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let mut facts = vec![("State".to_owned(), state_of(s).0)];
+    for (name, value) in s.record.as_ref().map(details).unwrap_or_default() {
+        if !matches!(name.as_str(), "Id" | "Display name" | "State") {
+            facts.push((name, value));
         }
-        if let Some(trouble) = &seen.trouble {
-            lines.push(Line::raw(""));
+    }
+    let below = (facts.len() as u16 + 3).min(inner.height / 2);
+    let [builds, machine] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(below)]).areas(inner);
+
+    let title = Rect::new(
+        builds.x + 1,
+        builds.y + 1,
+        builds.width.saturating_sub(2),
+        1,
+    );
+    f.render_widget(
+        Span::styled("Build activity", fg(TEXT).add_modifier(Modifier::BOLD)),
+        title,
+    );
+    if !s.builds.is_empty() {
+        f.render_widget(
+            Line::styled(s.builds.len().to_string(), fg(MUTED)).right_aligned(),
+            title,
+        );
+    }
+    if s.builds.is_empty() {
+        let at = Rect {
+            y: title.y + 2,
+            ..title
+        };
+        f.render_widget(Span::styled("No builds yet.", fg(FAINT)), at);
+    }
+    let shown = s.shown().map(|b| b.id.clone());
+    let mut y = title.y + 2;
+    let count = s.builds.len();
+    for (i, b) in s.builds.iter().enumerate() {
+        if y + 2 > builds.bottom() {
+            break;
+        }
+        let rows = Rect::new(builds.x, y, builds.width, 2);
+        if shown.as_ref() == Some(&b.id) {
+            f.render_widget(Block::new().style(Style::new().bg(SELECTED)), rows);
+        }
+        let (mark, word, color) = b.badge();
+        let first = Rect::new(builds.x + 1, y, builds.width.saturating_sub(2), 1);
+        f.render_widget(
+            Line::from(vec![
+                Span::styled(format!("{mark} "), fg(color).add_modifier(Modifier::BOLD)),
+                Span::styled(word, fg(TEXT)),
+            ]),
+            first,
+        );
+        if let Some(ms) = b.started_ms() {
+            let clock = crate::journal::clock_of(ms / 1000);
+            f.render_widget(Line::styled(clock, fg(MUTED)).right_aligned(), first);
+        }
+        let mut second = format!("  #{}", count - i);
+        if let Some(took) = b.took() {
+            second += &format!(" · {}", length(took));
+        }
+        if let Some(exit) = b.exit.filter(|e| *e != 0) {
+            second += &format!(" · exit {exit}");
+        }
+        let colour = if b.status == "FAILED" { STOPPED } else { MUTED };
+        f.render_widget(Span::styled(second, fg(colour)), Rect { y: y + 1, ..first });
+        drawn.hits.push((rows, Hit::Build(b.id.clone())));
+        y += 3;
+    }
+
+    if machine.height >= 3 {
+        f.render_widget(
+            Span::styled("─".repeat(machine.width.into()), fg(LINE)),
+            Rect {
+                height: 1,
+                ..machine
+            },
+        );
+        let mut lines = vec![Line::styled(
+            "Machine",
+            fg(TEXT).add_modifier(Modifier::BOLD),
+        )];
+        let name_width = facts
+            .iter()
+            .map(|(n, _)| n.chars().count() + 1)
+            .max()
+            .unwrap_or(8)
+            .min(15);
+        for (name, value) in facts {
+            let value = moment(&value).unwrap_or(value);
+            let mut name: String = name.chars().take(name_width - 1).collect();
+            name = format!("{name:<name_width$}");
+            lines.push(Line::from(vec![
+                Span::styled(name, fg(MUTED)),
+                Span::styled(value, fg(TEXT)),
+            ]));
+        }
+        if let Some(trouble) = &s.trouble {
             lines.push(Line::styled(
                 format!("Could not ask lim: {trouble}"),
                 fg(STOPPED),
             ));
         }
-        f.render_widget(
-            Paragraph::new(lines).wrap(ratatui::widgets::Wrap { trim: false }),
-            inner,
+        let room = Rect::new(
+            machine.x + 1,
+            machine.y + 1,
+            machine.width.saturating_sub(2),
+            machine.height - 1,
         );
+        f.render_widget(Paragraph::new(lines), room);
+    }
+}
+
+/// A time as `lim` gives it, `2026-12-19T17:47:09Z`, shortly: `12-19 17:47 UTC`.
+fn moment(value: &str) -> Option<String> {
+    let (date, time) = value.split_once('T')?;
+    let ok =
+        date.len() == 10 && date.as_bytes()[4] == b'-' && time.ends_with('Z') && time.len() >= 6;
+    ok.then(|| format!("{} {} UTC", &date[5..], &time[..5]))
+}
+
+/// Characters lowered one for one, so places in them are places in the line.
+fn lowered(text: &str) -> Vec<char> {
+    text.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
+}
+
+/// The build's output, as Limrun's Output: its badge, Copy and Save, and
+/// its lines, numbered and wrapped, the newest at the bottom unless
+/// scrolled back. Says the first line shown when scrolled back.
+fn log(
+    f: &mut Frame,
+    builder: Builder,
+    s: &mut Seen,
+    area: Rect,
+    narrow: bool,
+    drawn: &mut Drawn,
+) -> Option<usize> {
+    use console::{ACCENT, FAINT, LINE, MUTED, SELECTED, STOPPED, TEXT, WAITING};
+    if area.width < 16 || area.height < 4 {
+        return None;
+    }
+    let fg = |c| Style::new().fg(c);
+    let bar = Rect::new(area.x + 2, area.y + 1, area.width.saturating_sub(4), 1);
+    let rule = Rect::new(area.x, area.y + 2, area.width, 1);
+    let room = Rect::new(
+        area.x + 1,
+        area.y + 3,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(3),
+    );
+    f.render_widget(Span::styled("─".repeat(rule.width.into()), fg(LINE)), rule);
+
+    let Some(at) = s
+        .shown()
+        .and_then(|b| s.builds.iter().position(|o| o.id == b.id))
+    else {
+        f.render_widget(
+            Span::styled("Output", fg(TEXT).add_modifier(Modifier::BOLD)),
+            bar,
+        );
+        let b = builder.lim();
+        let said = format!(
+            "Nothing has run here yet. What lim {b} build or lim {b} run does here shows as it runs."
+        );
+        f.render_widget(
+            Paragraph::new(Line::styled(said, fg(FAINT)))
+                .wrap(ratatui::widgets::Wrap { trim: false }),
+            room,
+        );
+        (s.rows, s.height) = (0, room.height.into());
+        return None;
+    };
+    let build = &s.builds[at];
+    let lines = &build.log;
+
+    // Its badge, and what can be done with its log.
+    let (mark, word, color) = build.badge();
+    let mut left = vec![
+        Span::styled(
+            format!("#{}  ", s.builds.len() - at),
+            fg(TEXT).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(format!("{mark} {word}"), fg(color)),
+    ];
+    if let Some(ms) = build.started_ms() {
+        left.push(Span::styled(
+            format!(" · {}", crate::journal::clock_of(ms / 1000)),
+            fg(MUTED),
+        ));
+    }
+    if let Some(took) = build.took() {
+        left.push(Span::styled(format!(" · {}", length(took)), fg(MUTED)));
+    }
+    if narrow && s.builds.len() > 1 {
+        left.push(Span::styled("  [ ] builds", fg(FAINT)));
+    }
+    f.render_widget(Line::from(left), bar);
+    let errors = lines.iter().filter(|l| failing(l)).count();
+    let warnings = lines.iter().filter(|l| warning(l)).count();
+    let mut buttons: Vec<(String, Option<Hit>, Style)> = vec![];
+    if errors > 0 {
+        let plural = if errors == 1 { "error" } else { "errors" };
+        buttons.push((
+            format!(" ✗ {errors} {plural} "),
+            Some(Hit::Errors),
+            fg(STOPPED).bg(SELECTED),
+        ));
+    }
+    if warnings > 0 {
+        buttons.push((format!(" ⚠ {warnings} "), None, fg(WAITING)));
+    }
+    for (text, hit) in [
+        ("⌕ Find", Hit::Find),
+        ("⧉ Copy", Hit::Copy),
+        ("⇩ Save", Hit::Save),
+    ] {
+        buttons.push((format!(" {text} "), Some(hit), fg(TEXT).bg(SELECTED)));
+    }
+    let mut x = bar.right();
+    for (text, hit, style) in buttons.into_iter().rev() {
+        let width = Line::raw(text.as_str()).width() as u16;
+        if x < bar.x + width + 30 {
+            break;
+        }
+        x -= width;
+        let at = Rect::new(x, bar.y, width, 1);
+        f.render_widget(Span::styled(text, style), at);
+        if let Some(hit) = hit {
+            drawn.hits.push((at, hit));
+        }
+        x -= 1;
     }
 
-    f.render_widget(Block::new().style(Style::new().bg(PANEL)), footer);
-    let said = match () {
-        () if seen.back > 0 => Span::styled(
-            format!(
-                " {} lines back · End for the newest · Ctrl+Q closes",
-                seen.back
-            ),
-            fg(MUTED),
-        ),
-        () => Span::styled(
-            " The wheel scrolls the log · Ctrl+Q closes · the machine runs on",
-            fg(MUTED),
-        ),
+    // Each line cut to the room, numbered at its start.
+    let gutter = lines.len().max(1).to_string().len() + 1;
+    let width = usize::from(room.width).saturating_sub(gutter + 1).max(8);
+    let mut layout: Vec<(usize, usize)> = Vec::with_capacity(lines.len());
+    for (i, line) in lines.iter().enumerate() {
+        let pieces = line.chars().count().div_ceil(width).max(1);
+        layout.extend((0..pieces).map(|p| (i, p * width)));
+    }
+    let height = usize::from(room.height);
+    let max = layout.len().saturating_sub(height);
+    let mut top = s.top;
+    if let Some(line) = s.jump.take()
+        && let Some(row) = layout.iter().position(|(l, _)| *l == line)
+    {
+        let wanted = row.saturating_sub(height / 3).min(max);
+        top = (wanted < max).then_some(wanted);
+    }
+    let first = top.unwrap_or(max).min(max);
+    let query = s.query.as_deref().map(lowered);
+    let marked = s.mark;
+    let build = &s.builds[at];
+    let lines = &build.log;
+
+    if lines.is_empty() {
+        let said = if build.over() {
+            "Getting its log from lim…"
+        } else {
+            "Starting…"
+        };
+        f.render_widget(Span::styled(said, fg(FAINT)), room);
+    }
+    for (k, &(i, start)) in layout.iter().skip(first).take(height).enumerate() {
+        let y = room.y + k as u16;
+        let line = &lines[i];
+        let number = if start == 0 {
+            format!("{:>w$} ", i + 1, w = gutter - 1)
+        } else {
+            " ".repeat(gutter)
+        };
+        let numbered = if marked == Some(i) {
+            fg(ACCENT).add_modifier(Modifier::BOLD)
+        } else {
+            fg(FAINT)
+        };
+        f.render_widget(
+            Span::styled(number, numbered),
+            Rect::new(room.x, y, gutter as u16, 1),
+        );
+
+        let chars: Vec<char> = line.chars().collect();
+        let end = (start + width).min(chars.len());
+        let base = if marked == Some(i) {
+            class(line).bg(SELECTED)
+        } else {
+            class(line)
+        };
+        let mut styles = vec![base; end - start];
+        let mut links: Vec<Option<usize>> = vec![None; end - start];
+        let mut targets: Vec<Target> = vec![];
+        let mut places: Vec<(usize, usize, Target)> = console::urls(line)
+            .into_iter()
+            .map(|(a, b, url)| (a, b, Target::Here(Opens::Url(url))))
+            .collect();
+        places.extend(
+            spots(line)
+                .into_iter()
+                .map(|(a, b, path, n)| (a, b, Target::Spot(path, n))),
+        );
+        for (a, b, target) in places {
+            let (a, b) = (a.max(start), b.min(end));
+            if a >= b {
+                continue;
+            }
+            targets.push(target);
+            for c in a..b {
+                styles[c - start] = styles[c - start].add_modifier(Modifier::UNDERLINED);
+                links[c - start] = Some(targets.len() - 1);
+            }
+        }
+        if let Some(query) = query.as_ref().filter(|q| !q.is_empty()) {
+            let low = lowered(line);
+            let mut from = 0;
+            while from + query.len() <= low.len() {
+                if low[from..from + query.len()] == query[..] {
+                    for c in from.max(start)..(from + query.len()).min(end) {
+                        styles[c - start] = styles[c - start].bg(FOUND);
+                    }
+                    from += query.len();
+                } else {
+                    from += 1;
+                }
+            }
+        }
+        // Runs of one style and one link, each a span.
+        let mut spans = vec![];
+        let mut x = room.x + gutter as u16;
+        let mut c = start;
+        while c < end {
+            let (style, link) = (styles[c - start], links[c - start]);
+            let mut stop = c + 1;
+            while stop < end && styles[stop - start] == style && links[stop - start] == link {
+                stop += 1;
+            }
+            let text: String = chars[c..stop].iter().collect();
+            let cells = Line::raw(text.as_str()).width() as u16;
+            if let Some(link) = link {
+                drawn.link(Rect::new(x, y, cells, 1), targets[link].clone());
+            }
+            x += cells;
+            spans.push(Span::styled(text, style));
+            c = stop;
+        }
+        let text_at = Rect::new(
+            room.x + gutter as u16,
+            y,
+            room.width.saturating_sub(gutter as u16),
+            1,
+        );
+        f.render_widget(Line::from(spans), text_at);
+    }
+    (s.top, s.rows, s.height) = (top, layout.len(), height);
+    top.map(|row| layout.get(row).map_or(0, |(l, _)| l + 1))
+}
+
+/// The footer: a search being typed, what was just done, or the keys.
+fn bottom(f: &mut Frame, s: &Seen, area: Rect, first: Option<usize>, drawn: &mut Drawn) {
+    use console::{ACCENT, FAINT, MUTED, PANEL, STOPPED, TEXT};
+    let fg = |c| Style::new().fg(c);
+    f.render_widget(Block::new().style(Style::new().bg(PANEL)), area);
+    if let Some(typed) = &s.typing {
+        f.render_widget(
+            Line::from(vec![
+                Span::styled(" Find › ", fg(ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled(typed.as_str(), fg(TEXT)),
+                Span::styled("▏", fg(ACCENT)),
+            ]),
+            area,
+        );
+        f.render_widget(
+            Line::styled("Enter finds · Esc ", fg(FAINT)).right_aligned(),
+            area,
+        );
+        return;
+    }
+    if let Some((said, _, opens)) = &s.flash {
+        let span = match (said.strip_prefix("error: "), opens) {
+            (Some(error), _) => Span::styled(format!(" {error}"), fg(STOPPED)),
+            (None, Some(opens)) => {
+                let text = format!(" {said}");
+                let width = (Line::raw(text.as_str()).width() as u16).min(area.width);
+                drawn.link(Rect { width, ..area }, Target::Here(opens.clone()));
+                Span::styled(text, fg(ACCENT).add_modifier(Modifier::UNDERLINED))
+            }
+            (None, None) => Span::styled(format!(" {said}"), fg(ACCENT)),
+        };
+        f.render_widget(Paragraph::new(Line::from(span)), area);
+        return;
+    }
+    let total = s.shown().map_or(0, |b| b.log.len());
+    let said = match first {
+        Some(line) => format!(" Line {line} of {total} · End for the newest · / finds · e the next error"),
+        None if area.width > 110 => {
+            " Wheel scrolls · / finds · e the next error · c copies · s saves · [ ] builds · an error's file opens in $EDITOR · Ctrl+Q closes".to_owned()
+        }
+        None => " / finds · e next error · c copies · s saves · Ctrl+Q closes".to_owned(),
     };
-    f.render_widget(Paragraph::new(said), footer);
-    close
+    f.render_widget(Paragraph::new(Span::styled(said, fg(MUTED))), area);
 }
 
 #[cfg(test)]
@@ -561,7 +1781,290 @@ mod tests {
             ]),
             "the build failed"
         );
+        assert_eq!(
+            said(&["Build completed in 5.08s", "  Build Succeeded"]),
+            "the build succeeded"
+        );
         assert_eq!(said(&["hello"]), "it finished");
+    }
+
+    fn build(id: &str, status: &str, log: &[&str]) -> Build {
+        Build::of(&json!({
+            "execId": id, "status": status, "exitCode": if status.eq_ignore_ascii_case("FAILED") { 65 } else { 0 },
+            "logs": log.join("\n"),
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_build_reads_as_lim_tells_it() {
+        let b = build(
+            "build-1797698997032745000",
+            "failed",
+            &["x", "Build completed in 1.416928s"],
+        );
+        assert_eq!(
+            (b.status.as_str(), b.exit, b.whole),
+            ("FAILED", Some(65), true)
+        );
+        assert_eq!(b.started_ms(), Some(1_797_698_997_032));
+        assert_eq!(b.took().map(length).as_deref(), Some("1s"));
+        assert_eq!(b.badge().1, "Failed");
+        let g = build(
+            "build-1797698997032745000",
+            "",
+            &["BUILD SUCCESSFUL in 1m 3s"],
+        );
+        assert_eq!((g.status.as_str(), g.took()), ("SUCCEEDED", Some(63.0)));
+        assert_eq!(span("2 mins 4.5 secs"), Some(124.5));
+        assert!(!build("build-1", "RUNNING", &[]).over());
+    }
+
+    #[test]
+    fn a_build_is_told_once_when_seen_to_end_and_never_before_the_first_look() {
+        let mut s = Seen::default();
+        // What ended before the view opened is not told.
+        assert_eq!(
+            land(
+                &mut s,
+                build("build-1797000000000000000", "SUCCEEDED", &["a"])
+            ),
+            None
+        );
+        s.looked = true;
+        assert_eq!(
+            land(
+                &mut s,
+                build("build-1798000000000000000", "RUNNING", &["b"])
+            ),
+            None
+        );
+        let told = land(
+            &mut s,
+            build(
+                "build-1798000000000000000",
+                "FAILED",
+                &["b", "Build completed in 5s"],
+            ),
+        );
+        assert_eq!(
+            told,
+            Some(("Build failed".to_owned(), "#2 took 5s (exit 65)".to_owned()))
+        );
+        assert_eq!(
+            land(&mut s, build("build-1798000000000000000", "FAILED", &["b"])),
+            None
+        );
+        // One that ran between two looks, and the list newest first.
+        let told = land(
+            &mut s,
+            build("build-1799000000000000000", "SUCCEEDED", &["c"]),
+        );
+        assert_eq!(told.map(|t| t.0).as_deref(), Some("Build succeeded"));
+        let ids: Vec<&str> = s.builds.iter().map(|b| &b.id[6..10]).collect();
+        assert_eq!(ids, ["1799", "1798", "1797"]);
+    }
+
+    #[test]
+    fn a_running_builds_snapshot_leaves_the_lines_followed() {
+        let mut s = Seen::default();
+        land(
+            &mut s,
+            build("build-1798000000000000000", "RUNNING", &["a"]),
+        );
+        let child = Command::new("true").spawn().unwrap();
+        s.following = Some(("build-1798000000000000000".into(), child));
+        s.builds[0].log = vec!["a".into(), "b".into(), "c".into()];
+        land(
+            &mut s,
+            build(
+                "build-1798000000000000000",
+                "RUNNING",
+                &["a", "b", "c", "d"],
+            ),
+        );
+        assert_eq!(s.builds[0].log.len(), 3, "followed lines kept");
+        land(
+            &mut s,
+            build("build-1798000000000000000", "SUCCEEDED", &["whole"]),
+        );
+        assert_eq!(s.builds[0].log, ["whole"]);
+        let _ = s.following.take().map(|(_, mut c)| c.wait());
+    }
+
+    #[test]
+    fn scrolling_up_stops_at_the_top_and_down_follows_again() {
+        let mut s = Seen {
+            rows: 100,
+            height: 20,
+            ..Seen::default()
+        };
+        s.scroll(-3);
+        assert_eq!(s.top, Some(77));
+        s.scroll(-1000);
+        assert_eq!(s.top, Some(0), "never past the first line");
+        s.scroll(1000);
+        assert_eq!(s.top, None, "back at the newest, following");
+        let mut short = Seen {
+            rows: 5,
+            height: 20,
+            ..Seen::default()
+        };
+        short.scroll(-3);
+        assert_eq!(short.top, None, "a log that fits does not scroll");
+    }
+
+    #[test]
+    fn an_errors_file_is_found_here_from_where_the_machine_built_it() {
+        let line = "/Users/limrun/work/_eph/a2/main/state/workspaces/tiny/Tiny/TinyApp.swift:6:35: error: cannot find 'missing'";
+        let found = spots(line);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].0, found[0].3), (0, 6));
+        assert!(found[0].2.ends_with("tiny/Tiny/TinyApp.swift"));
+        assert_eq!(spots("e: file:///a/b/Main.kt:12:3 Unresolved")[0].3, 12);
+        assert!(spots("Created project at /a/Tiny.xcodeproj").is_empty());
+
+        let root = std::env::temp_dir().join(format!("limview-spot-{}", std::process::id()));
+        let here = root.join("tiny");
+        std::fs::create_dir_all(here.join("Tiny")).unwrap();
+        std::fs::write(here.join("Tiny/TinyApp.swift"), "").unwrap();
+        assert_eq!(
+            local_of(Path::new(&found[0].2), &here),
+            Some(here.join("Tiny/TinyApp.swift"))
+        );
+        // Run from the folder above, or from another machine's path.
+        assert_eq!(
+            local_of(Path::new(&found[0].2), &root),
+            Some(here.join("Tiny/TinyApp.swift"))
+        );
+        assert_eq!(
+            local_of(Path::new("/home/limrun/x/Tiny/TinyApp.swift"), &here),
+            Some(here.join("Tiny/TinyApp.swift"))
+        );
+        assert_eq!(local_of(Path::new("/nowhere/Else.swift"), &here), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_builds_seen_are_kept_without_their_logs() {
+        let dir = std::env::temp_dir().join(format!("limview-kept-{}", std::process::id()));
+        let mut b = build("build-1798000000000000000", "FAILED", &["secret-ish log"]);
+        b.ended_ms = Some(5);
+        keep(&dir, "xcode_1", &[b]);
+        let text = std::fs::read_to_string(dir.join("xcode_1.json")).unwrap();
+        assert!(!text.contains("secret-ish"), "{text}");
+        let back = kept(&dir, "xcode_1");
+        assert_eq!(
+            (
+                back[0].status.as_str(),
+                back[0].exit,
+                back[0].ended_ms,
+                back[0].whole
+            ),
+            ("FAILED", Some(65), Some(5), false)
+        );
+        assert!(kept(&dir, "xcode_2").is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn it_shows_its_builds_and_the_chosen_ones_output_as_limruns_page() {
+        use ratatui::backend::TestBackend;
+        let mut s = Seen::default();
+        land(
+            &mut s,
+            build(
+                "build-1797000000000000000",
+                "SUCCEEDED",
+                &["ok", "Build Succeeded"],
+            ),
+        );
+        land(
+            &mut s,
+            build(
+                "build-1798000000000000000",
+                "FAILED",
+                &[
+                    "/w/workspaces/tiny/Tiny/A.swift:6:35: error: cannot find 'missing'",
+                    "see https://example.com/help",
+                    "** BUILD FAILED **",
+                ],
+            ),
+        );
+        let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+        let mut drawn = Drawn::default();
+        terminal
+            .draw(|f| drawn = draw(f, Builder::Xcode, "xcode_1", &mut s))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        for words in [
+            "Build activity",
+            "✗ Failed",
+            "✓ Succeeded",
+            "#2",
+            "#1",
+            "exit 65",
+            "✗ 2 errors",
+            "⧉ Copy",
+            "⇩ Save",
+            "Limrun's page",
+            "1 /w/workspaces",
+        ] {
+            assert!(text.contains(words), "{words} not in the view");
+        }
+        let links: Vec<&Target> = drawn.links.iter().collect();
+        assert!(links.contains(&&Target::Spot("/w/workspaces/tiny/Tiny/A.swift".into(), 6)));
+        assert!(links.contains(&&Target::Here(Opens::Url(
+            "https://example.com/help".into()
+        ))));
+        assert!(
+            drawn
+                .hits
+                .iter()
+                .any(|(_, h)| *h == Hit::Build("build-1797000000000000000".into()))
+        );
+        // The next error, then the older build chosen.
+        act(&Arc::new(Mutex::new(Seen::default())), &drawn, Hit::Errors);
+        s.choose(Some("build-1797000000000000000".into()));
+        terminal
+            .draw(|f| drawn = draw(f, Builder::Xcode, "xcode_1", &mut s))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(
+            text.contains("#1  ✓ Succeeded") && !text.contains("errors"),
+            "the older build shown"
+        );
+    }
+
+    #[test]
+    fn errors_and_warnings_read_in_either_form() {
+        assert!(failing(
+            "[x] /w/A.swift:6:28: cannot find 'missing' in scope"
+        ));
+        assert!(failing("/w/A.swift:6:28: error: cannot find"));
+        assert!(warning("[!] /w/A.swift:2:1: unused"));
+        assert!(!failing("Building with Xcode 27.2"));
+    }
+
+    #[test]
+    fn a_time_reads_shortly() {
+        assert_eq!(
+            moment("2026-12-19T17:47:09Z").as_deref(),
+            Some("12-19 17:47 UTC")
+        );
+        assert_eq!(moment("eu-central1"), None);
     }
 
     #[test]

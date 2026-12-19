@@ -49,7 +49,7 @@ pub(crate) const ACCENT: Color = Color::Rgb(0xF0, 0x59, 0x2A);
 pub(crate) const RUNNING: Color = Color::Rgb(0x1E, 0x9E, 0x5A);
 pub(crate) const WAITING: Color = Color::Rgb(0xC9, 0x8A, 0x12);
 pub(crate) const STOPPED: Color = Color::Rgb(0xC0, 0x39, 0x2B);
-const SELECTED: Color = Color::Rgb(0xE9, 0xE6, 0xDF);
+pub(crate) const SELECTED: Color = Color::Rgb(0xE9, 0xE6, 0xDF);
 /// The inspector's chosen element, beside the accent of the one pointed at.
 const CHOSEN: (u8, u8, u8) = (0x2F, 0x6F, 0xEB);
 
@@ -184,7 +184,7 @@ enum Hit {
 
 /// What a click on a link opens, on this computer.
 #[derive(Clone, Debug, PartialEq)]
-enum Opens {
+pub(crate) enum Opens {
     File(PathBuf),
     /// Shown in its folder: a file with no app to open it.
     Folder(PathBuf),
@@ -612,7 +612,7 @@ impl Console {
     /// Stops this view's recording, and saves it where limview runs.
     fn save(&self, side: &Side, id: &str) -> (String, Option<PathBuf>) {
         let name = format!("limview-{}-{}.mp4", self.about.id, journal::stamp());
-        let path = std::env::current_dir().unwrap_or_default().join(&name);
+        let path = place(&name);
         let file = path.to_string_lossy();
         // Its own, by id: never a recording an agent started on the machine.
         match side.run(&["record", "stop", id, "-o", file.as_ref()]) {
@@ -1215,7 +1215,7 @@ impl Console {
     /// the device's log, written on as it comes and followed in a split
     /// where the terminal makes one; the requests as a HAR file.
     fn save_tab(self: &Arc<Self>, tab: Tab) {
-        let here = std::env::current_dir().unwrap_or_default();
+        let here = place("");
         let stamp = journal::stamp();
         let (Some(side), id) = (&self.side, &self.about.id) else {
             return;
@@ -1436,7 +1436,7 @@ impl Console {
             }
             if let Some(Ask::Screenshot) = ask {
                 let name = format!("limview-{}-{}.png", self.about.id, journal::stamp());
-                let path = std::env::current_dir().unwrap_or_default().join(name);
+                let path = place(&name);
                 screen.screenshot(path.clone());
                 screen.again();
                 // Saved, and opened at once, as the person asked for it.
@@ -1469,7 +1469,7 @@ fn show(path: &Path) -> std::io::Result<()> {
 }
 
 /// Opens a file, a folder or a web address on this computer.
-fn open_here(opens: &Opens) -> std::io::Result<()> {
+pub(crate) fn open_here(opens: &Opens) -> std::io::Result<()> {
     let mut opener = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {
@@ -1496,8 +1496,13 @@ fn open_here(opens: &Opens) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Where a file limview saves goes: a screenshot, a recording, a log.
+pub(crate) fn place(name: &str) -> PathBuf {
+    std::env::current_dir().unwrap_or_default().join(name)
+}
+
 /// A path as people write it: the home folder as ~.
-fn homely(path: &Path) -> String {
+pub(crate) fn homely(path: &Path) -> String {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     match home
         .as_deref()
@@ -2037,7 +2042,7 @@ fn lines_of(text: &str, room: usize) -> Vec<String> {
 
 /// The web addresses in `text`: where each starts and ends, in characters,
 /// and the address.
-fn urls(text: &str) -> Vec<(usize, usize, String)> {
+pub(crate) fn urls(text: &str) -> Vec<(usize, usize, String)> {
     let chars: Vec<char> = text.chars().collect();
     let mut found = vec![];
     let mut at = 0;
