@@ -1,6 +1,6 @@
 //! Limrun's console around the picture, as its web page lays it out: a
-//! sidebar, a header with the machine's name and buttons, an inspector with
-//! its numbers and events, and a footer. Drawn with ratatui, each draw
+//! header with the machine's name, its id and buttons, an inspector with its
+//! numbers and events, and a footer. Drawn with ratatui, each draw
 //! written in one go beside the picture, which is drawn in the stage.
 //!
 //! Keys all go to the machine, but for the footer's prompt when it is open;
@@ -50,12 +50,10 @@ const SELECTED: Color = Color::Rgb(0xE9, 0xE6, 0xDF);
 /// The inspector's chosen element, beside the accent of the one pointed at.
 const CHOSEN: (u8, u8, u8) = (0x2F, 0x6F, 0xEB);
 
-const SIDEBAR: u16 = 24;
 const INSPECTOR: u16 = 38;
 const HEADER: u16 = 3;
 const FOOTER: u16 = 1;
-/// From these widths the sidebar and the inspector fit beside a picture.
-const SIDEBAR_FROM: u16 = 110;
+/// From this width the inspector fits beside a picture.
 const INSPECTOR_FROM: u16 = 90;
 /// Below these there is no console, only the picture.
 const SMALLEST: (u16, u16) = (40, 14);
@@ -153,7 +151,6 @@ enum Hit {
     Record,
     Open,
     Screenshot,
-    Sidebar,
     Inspector,
     Close,
     Tab(Tab),
@@ -191,7 +188,6 @@ pub enum Chrome {
 /// empty.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 struct Parts {
-    sidebar: Rect,
     header: Rect,
     stage: Rect,
     /// The stage less a margin: the room the picture is fitted in.
@@ -201,7 +197,7 @@ struct Parts {
 }
 
 /// `inspector`: its width, or 0 for none.
-fn parts(area: Rect, sidebar: bool, inspector: u16) -> Parts {
+fn parts(area: Rect, inspector: u16) -> Parts {
     if area.width < SMALLEST.0 || area.height < SMALLEST.1 {
         return Parts {
             stage: area,
@@ -209,11 +205,6 @@ fn parts(area: Rect, sidebar: bool, inspector: u16) -> Parts {
             ..Parts::default()
         };
     }
-    let side = if sidebar && area.width >= SIDEBAR_FROM {
-        SIDEBAR
-    } else {
-        0
-    };
     let inspect = if inspector > 0 && area.width >= INSPECTOR_FROM {
         inspector.min(area.width / 2)
     } else {
@@ -221,14 +212,11 @@ fn parts(area: Rect, sidebar: bool, inspector: u16) -> Parts {
     };
     let [body, footer] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(FOOTER)]).areas(area);
-    let [sidebar, main] =
-        Layout::horizontal([Constraint::Length(side), Constraint::Min(0)]).areas(body);
     let [header, below] =
-        Layout::vertical([Constraint::Length(HEADER), Constraint::Min(0)]).areas(main);
+        Layout::vertical([Constraint::Length(HEADER), Constraint::Min(0)]).areas(body);
     let [stage, inspector] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(inspect)]).areas(below);
     Parts {
-        sidebar,
         header,
         stage,
         picture: stage.inner(Margin::new(2, 1)),
@@ -263,23 +251,15 @@ impl Fit {
 /// in a narrow pane would rather be large.
 const GIVEN_UP: f64 = 0.1;
 
-/// The parts, with each panel shown as asked or, where not asked, where the
-/// picture stays nearly as large beside it. The inspector is wanted first.
-fn arrange(
-    area: Rect,
-    sidebar: Option<bool>,
-    inspector: Option<bool>,
-    width: u16,
-    fit: Option<Fit>,
-) -> Parts {
-    let largest = parts(area, false, 0).picture;
+/// The parts, with the inspector shown as asked or, where not asked, where
+/// the picture stays nearly as large beside it.
+fn arrange(area: Rect, inspector: Option<bool>, width: u16, fit: Option<Fit>) -> Parts {
+    let largest = parts(area, 0).picture;
     let keeps = |p: Parts| {
         fit.is_none_or(|fit| fit.scale(p.picture) >= (1.0 - GIVEN_UP) * fit.scale(largest))
     };
-    let inspector = inspector.unwrap_or_else(|| keeps(parts(area, false, width)));
-    let width = if inspector { width } else { 0 };
-    let sidebar = sidebar.unwrap_or_else(|| keeps(parts(area, true, width)));
-    parts(area, sidebar, width)
+    let inspector = inspector.unwrap_or_else(|| keeps(parts(area, width)));
+    parts(area, if inspector { width } else { 0 })
 }
 
 /// A second's numbers.
@@ -294,7 +274,6 @@ struct Second {
 struct Ui {
     size: (u16, u16),
     /// Shown or hidden by a click; until then, as there is room.
-    sidebar: Option<bool>,
     inspector: Option<bool>,
     fit: Option<Fit>,
     tab: Tab,
@@ -494,7 +473,6 @@ impl Console {
             clipboard: OnceLock::new(),
             ui: Mutex::new(Ui {
                 size,
-                sidebar: None,
                 inspector: None,
                 fit: None,
                 tab: Tab::Stats,
@@ -503,7 +481,7 @@ impl Console {
                 seconds: VecDeque::new(),
                 flash: None,
                 busy: None,
-                parts: parts(area, true, INSPECTOR),
+                parts: parts(area, INSPECTOR),
                 hits: vec![],
                 inspector_width: INSPECTOR,
                 sizing: false,
@@ -959,7 +937,6 @@ impl Console {
                 let _ = self.asks.send(Ask::Screenshot);
                 return Chrome::Used;
             }
-            Some(Hit::Sidebar) => ui.sidebar = Some(ui.parts.sidebar.width == 0),
             Some(Hit::Inspector) => ui.inspector = Some(ui.parts.inspector.width == 0),
             Some(Hit::Tab(tab)) => {
                 ui.tab = tab;
@@ -1104,7 +1081,7 @@ impl Console {
                 (ui.fit, redraw) = (fit, true);
             }
             let area = Rect::new(0, 0, ui.size.0, ui.size.1);
-            ui.parts = arrange(area, ui.sidebar, ui.inspector, ui.inspector_width, ui.fit);
+            ui.parts = arrange(area, ui.inspector, ui.inspector_width, ui.fit);
             let reading = ui.inspect.on
                 && ui.asking
                 && ui
@@ -1164,12 +1141,15 @@ impl Console {
                 let path = std::env::current_dir().unwrap_or_default().join(name);
                 screen.screenshot(path.clone());
                 screen.again();
+                // Saved, and opened at once, as the person asked for it.
                 let said = if path.exists() {
                     journal.note(&format!("screenshot saved: {}", path.display()));
-                    format!(
-                        "Screenshot saved: {name}",
-                        name = path.file_name().unwrap_or_default().to_string_lossy()
-                    )
+                    match show(&path) {
+                        Ok(()) => format!("Screenshot saved: {}", homely(&path)),
+                        Err(e) => {
+                            format!("error: saved {}, but could not open it: {e}", homely(&path))
+                        }
+                    }
                 } else {
                     journal.note("error: no picture to save yet");
                     "No picture to save yet".to_owned()
@@ -1178,6 +1158,40 @@ impl Console {
                 let _ = self.asks.send(Ask::Redraw);
             }
         }
+    }
+}
+
+/// Opens a file as a double click on it would, in the app that shows it.
+fn show(path: &Path) -> std::io::Result<()> {
+    let mut opener = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else if cfg!(windows) {
+        let mut start = std::process::Command::new("cmd");
+        start.args(["/C", "start", ""]);
+        start
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    let mut child = opener
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    // Waited for apart, so it leaves no zombie and the console waits for nothing.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// A path as people write it: the home folder as ~.
+fn homely(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match home
+        .as_deref()
+        .and_then(|home| path.strip_prefix(home).ok())
+    {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
     }
 }
 
@@ -1194,7 +1208,6 @@ fn draw(
     let fg = |c: Color| Style::new().fg(c);
     if p.header.height > 0 {
         f.render_widget(Block::new().style(Style::new().bg(PAGE)), f.area());
-        sidebar(f, about, ui, p.sidebar);
         header(f, about, ui, &mut hits);
         f.render_widget(Block::new().style(Style::new().bg(color(STAGE))), p.stage);
         if p.inspector.width > 0 {
@@ -1243,10 +1256,20 @@ fn footer(f: &mut Frame, ui: &Ui, area: Rect) {
     } else {
         " Keys go to the machine · Ctrl+Q closes"
     };
+    // What is said keeps its end, where a path's name is, and the fps.
+    let room = usize::from(area.width).saturating_sub(10);
+    let fitted = |said: &str| {
+        let n = said.chars().count();
+        if n <= room {
+            format!(" {said}")
+        } else {
+            format!(" …{}", said.chars().skip(n + 1 - room).collect::<String>())
+        }
+    };
     let said = match (&ui.flash, &ui.busy) {
         (Some((said, _)), _) => match said.strip_prefix("error: ") {
-            Some(error) => Span::styled(format!(" {error}"), fg(STOPPED)),
-            None => Span::styled(format!(" {said}"), fg(ACCENT)),
+            Some(error) => Span::styled(fitted(error), fg(STOPPED)),
+            None => Span::styled(fitted(said), fg(ACCENT)),
         },
         (None, Some(busy)) => Span::styled(format!(" {busy}"), fg(WAITING)),
         (None, None) => Span::styled(hint, fg(MUTED)),
@@ -1259,47 +1282,6 @@ fn footer(f: &mut Frame, ui: &Ui, area: Rect) {
     f.render_widget(Line::styled(latest, fg(FAINT)).right_aligned(), area);
 }
 
-fn sidebar(f: &mut Frame, about: &About, ui: &Ui, area: Rect) {
-    if area.width == 0 {
-        return;
-    }
-    let block = Block::new()
-        .borders(Borders::RIGHT)
-        .border_style(Style::new().fg(LINE));
-    let inner = block.inner(area).inner(Margin::new(1, 0));
-    f.render_widget(block, area);
-    let row = |n: u16, height: u16| Rect {
-        y: inner.y + n,
-        height: height.min(inner.height.saturating_sub(n)),
-        ..inner
-    };
-    let logo = Line::from(vec![
-        Span::styled("⬡ ", Style::new().fg(ACCENT)),
-        Span::styled("Limrun", Style::new().fg(TEXT).add_modifier(Modifier::BOLD)),
-    ]);
-    f.render_widget(logo, row(1, 1));
-    f.render_widget(Span::styled("VIEWING", Style::new().fg(FAINT)), row(3, 1));
-    let chosen = row(5, 1);
-    f.render_widget(Block::new().style(Style::new().bg(SELECTED)), chosen);
-    let name = Line::from(vec![
-        Span::styled("▌ ", Style::new().fg(ACCENT)),
-        Span::styled(
-            ui.model.as_deref().unwrap_or(about.name),
-            Style::new().fg(TEXT),
-        ),
-    ]);
-    f.render_widget(name, chosen);
-    let id = Paragraph::new(Span::styled(about.id.as_str(), Style::new().fg(MUTED)))
-        .wrap(Wrap { trim: false });
-    f.render_widget(id, row(6, 3).inner(Margin::new(1, 0)));
-    if inner.height > 10 {
-        let last = row(inner.height - 1, 1);
-        f.render_widget(Span::styled("limview", Style::new().fg(FAINT)), last);
-    }
-}
-
-/// The header's buttons for a machine: what it is, its glyph, its name,
-/// whether it is lit, and how much it is wanted where there is no room.
 fn buttons(about: &About, ui: &Ui) -> Vec<(Hit, &'static str, String, bool, u8)> {
     let mut all = vec![];
     let mut add =
@@ -1331,9 +1313,6 @@ fn buttons(about: &About, ui: &Ui) -> Vec<(Hit, &'static str, String, bool, u8)>
         add(Hit::Open, "⇪", "Open", ui.prompt.is_some(), 2);
     }
     add(Hit::Screenshot, "◉", "Screenshot", false, 8);
-    if ui.size.0 >= SIDEBAR_FROM {
-        add(Hit::Sidebar, "▤", "Sidebar", ui.parts.sidebar.width > 0, 1);
-    }
     if ui.size.0 >= INSPECTOR_FROM {
         add(
             Hit::Inspector,
@@ -1374,8 +1353,12 @@ fn header(f: &mut Frame, about: &About, ui: &Ui, hits: &mut Vec<(Rect, Hit)>) {
         Span::styled("  ● ", Style::new().fg(dot)),
         Span::styled(word, Style::new().fg(MUTED)),
     ]);
+    let named_to = line.x + name.width() as u16;
     let room = line.width.saturating_sub(name.width() as u16 + 2);
     f.render_widget(name, line);
+    // The machine's id after its name, where the buttons leave it room.
+    let id = Span::styled(about.id.as_str(), Style::new().fg(FAINT));
+    let id_to = named_to + 3 + id.width() as u16;
 
     let mut icons = buttons(about, ui);
     // With their names where they all fit; a glyph alone where not; and the
@@ -1413,6 +1396,9 @@ fn header(f: &mut Frame, about: &About, ui: &Ui, hits: &mut Vec<(Rect, Hit)>) {
         f.render_widget(Span::styled(text, style), at);
         hits.push((at, hit));
         x -= 1;
+    }
+    if id_to < x {
+        f.render_widget(id, Rect::new(named_to + 3, line.y, id_to - named_to - 3, 1));
     }
 }
 
@@ -1870,7 +1856,7 @@ mod tests {
     fn laid(console: &Console) {
         let mut ui = console.ui();
         let area = Rect::new(0, 0, ui.size.0, ui.size.1);
-        ui.parts = arrange(area, ui.sidebar, ui.inspector, ui.inspector_width, ui.fit);
+        ui.parts = arrange(area, ui.inspector, ui.inspector_width, ui.fit);
     }
 
     fn drawn(console: &Console, seen: &Seen) -> ratatui::buffer::Buffer {
@@ -1913,29 +1899,21 @@ mod tests {
 
     #[test]
     fn panels_hide_where_there_is_no_room_for_them() {
-        let wide = parts(Rect::new(0, 0, 140, 80), true, INSPECTOR);
-        assert_eq!(
-            (wide.sidebar.width, wide.inspector.width),
-            (SIDEBAR, INSPECTOR)
-        );
+        let wide = parts(Rect::new(0, 0, 140, 80), INSPECTOR);
+        assert_eq!(wide.inspector.width, INSPECTOR);
         assert_eq!(
             wide.picture,
-            Rect::new(
-                SIDEBAR + 2,
-                HEADER + 1,
-                140 - SIDEBAR - INSPECTOR - 4,
-                80 - HEADER - FOOTER - 2
-            )
+            Rect::new(2, HEADER + 1, 140 - INSPECTOR - 4, 80 - HEADER - FOOTER - 2)
         );
-        let split = parts(Rect::new(0, 0, 70, 50), true, INSPECTOR);
-        assert_eq!((split.sidebar.width, split.inspector.width), (0, 0));
+        let split = parts(Rect::new(0, 0, 70, 50), INSPECTOR);
+        assert_eq!(split.inspector.width, 0);
         assert_eq!(
             split.picture,
             Rect::new(2, HEADER + 1, 66, 50 - HEADER - FOOTER - 2)
         );
-        let hidden = parts(Rect::new(0, 0, 140, 80), false, 0);
+        let hidden = parts(Rect::new(0, 0, 140, 80), 0);
         assert_eq!(hidden.picture.width, 136);
-        let tiny = parts(Rect::new(0, 0, 30, 10), true, INSPECTOR);
+        let tiny = parts(Rect::new(0, 0, 30, 10), INSPECTOR);
         assert_eq!(tiny.picture, Rect::new(0, 0, 30, 10));
         assert_eq!(tiny.header.height, 0);
     }
@@ -1947,34 +1925,18 @@ mod tests {
             shape: (1308, 2710),
             cell: (7, 14),
         });
-        let shown = |p: Parts| (p.sidebar.width > 0, p.inspector.width > 0);
-        // Tall and narrow: the inspector costs it 5%, the sidebar much more.
+        let shown = |p: Parts| p.inspector.width > 0;
+        // Tall and narrow: the inspector costs it 5%.
         let pane = Rect::new(0, 0, 117, 88);
-        assert_eq!(
-            shown(arrange(pane, None, None, INSPECTOR, phone)),
-            (false, true)
-        );
-        // Wide: room for both.
-        assert_eq!(
-            shown(arrange(
-                Rect::new(0, 0, 220, 60),
-                None,
-                None,
-                INSPECTOR,
-                phone
-            )),
-            (true, true)
-        );
+        assert!(shown(arrange(pane, None, INSPECTOR, phone)));
+        // Narrower: it would cost the phone a third.
+        let narrow = Rect::new(0, 0, 95, 88);
+        assert!(!shown(arrange(narrow, None, INSPECTOR, phone)));
         // A click has the last word.
-        assert_eq!(
-            shown(arrange(pane, Some(true), Some(false), INSPECTOR, phone)),
-            (true, false)
-        );
+        assert!(!shown(arrange(pane, Some(false), INSPECTOR, phone)));
+        assert!(shown(arrange(narrow, Some(true), INSPECTOR, phone)));
         // Before a picture, as wide as allows.
-        assert_eq!(
-            shown(arrange(pane, None, None, INSPECTOR, None)),
-            (true, true)
-        );
+        assert!(shown(arrange(narrow, None, INSPECTOR, None)));
     }
 
     #[test]
@@ -1982,8 +1944,6 @@ mod tests {
         let (console, _asked) = console((200, 40));
         let shown = text(&drawn(&console, &seen()));
         for words in [
-            "Limrun",
-            "VIEWING",
             "iPhone",
             "ios_euca_01example",
             "Connecting",
@@ -2090,8 +2050,8 @@ mod tests {
         assert_eq!(
             names(&phone),
             [
-                Back, Home, Recents, Rotate, Inspect, Sound, Record, Open, Screenshot, Sidebar,
-                Inspector, Close
+                Back, Home, Recents, Rotate, Inspect, Sound, Record, Open, Screenshot, Inspector,
+                Close
             ]
         );
         let (iphone, _) = of(Some(Kind::Iphone), (200, 60), None);
@@ -2099,10 +2059,10 @@ mod tests {
         let (desktop, _) = of(Some(Kind::Windows), (200, 60), None);
         assert_eq!(
             names(&desktop),
-            [Sound, Record, Open, Screenshot, Sidebar, Inspector, Close]
+            [Sound, Record, Open, Screenshot, Inspector, Close]
         );
         let (demo, _) = of(None, (200, 60), None);
-        assert_eq!(names(&demo), [Home, Screenshot, Sidebar, Inspector, Close]);
+        assert_eq!(names(&demo), [Home, Screenshot, Inspector, Close]);
     }
 
     #[test]
@@ -2218,7 +2178,7 @@ mod tests {
         let width = console.ui().inspector_width;
         assert_eq!(width, 50);
         let area = Rect::new(0, 0, 200, 60);
-        assert_eq!(arrange(area, None, None, width, None).inspector.width, 50);
+        assert_eq!(arrange(area, None, width, None).inspector.width, 50);
         // The terminal made narrow mid-drag: the inspector keeps its least.
         // Its own statement: the guard is let go before `mouse` locks.
         let edge = i32::from(console.ui().parts.inspector.x);

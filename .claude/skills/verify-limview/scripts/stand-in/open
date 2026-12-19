@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for macOS's `open`: writes down what limview would have opened, in
+# the folder it runs in, and opens nothing on the person's screen.
+echo "$*" >>opened

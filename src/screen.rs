@@ -700,7 +700,14 @@ impl Screen {
                 let (columns, rows) = (place.width / cw, place.height / ch);
                 format!(
                     "{clear}{}",
-                    placeholder::cells(PLACED, column, row, columns, rows)
+                    placeholder::cells(
+                        PLACED,
+                        column,
+                        row,
+                        columns,
+                        rows,
+                        stage.map(|s| s.background)
+                    )
                 )
             } else {
                 String::new()

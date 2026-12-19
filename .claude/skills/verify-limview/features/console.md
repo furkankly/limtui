@@ -1,15 +1,16 @@
 # The console
 
-Limrun's console around the picture, as its web page lays it out: a sidebar
-naming the machine and its model, a header with its name, whether it runs,
-and buttons (on a phone Back and Recents on Android, Home, Rotate, Inspect,
-Sound, Record, Open; then Screenshot, Sidebar, Inspector, Close), an
+Limrun's console around the picture, as its web page lays it out, less its
+list of machines (a view shows one): a header with the machine's name or
+model, whether it runs, its id where there is room, and buttons (on a phone
+Back and Recents on Android, Home, Rotate, Inspect, Sound, Record, Open;
+then Screenshot, Inspector, Close), an
 inspector (dragged wider by its edge) with the element under the pointer,
 the numbers of each second, the events, the phone's log and its apps' CPU
 and memory, and a footer that takes a web address or an app's path after
 Open. Keys all go to the machine, and a paste is typed on it; the console
-takes the mouse outside the picture. A panel shows only where the picture
-stays nearly as large beside it, until a click shows or hides it. A build
+takes the mouse outside the picture. The inspector shows only where the
+picture stays nearly as large beside it, until a click shows or hides it. A build
 machine (`xcode_…`, `gradle_…`) shows its state and its log instead.
 `--plain` draws the picture alone.
 
@@ -20,7 +21,7 @@ machine (`xcode_…`, `gradle_…`) shows its state and its log instead.
   showing it gives it back.
 - `console-events` the Events tab lists what happened.
 - `console-screenshot` Screenshot saves the framed picture as a PNG where
-  limview runs, and the footer names it.
+  limview runs, opens it at once, and the footer says where it is.
 - `console-taps` a tap on the picture still reaches the device.
 - `console-close` Close ends the view.
 - `plain-fills` with `--plain` the picture has all of the terminal.

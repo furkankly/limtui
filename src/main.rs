@@ -60,16 +60,17 @@ does: Ghostty, kitty and Rex do. Inside tmux it draws through to the terminal
 tmux runs in, once tmux allows it: tmux set -g allow-passthrough on.
 
 The view is Limrun's console: the device in its frame, with its model,
-buttons, numbers and events around it; panels hide where there is no room.
-Keys go to the machine, and a paste is typed on it (an iPhone's clipboard
-gets it too; what is copied there comes to this computer's when the window
-is left). A phone has Home, Rotate, Inspect (point at the screen to see its
-elements), Sound, Record (an mp4 where limview runs, saved when the view
-closes) and Open (a web address or an app to install), and Back and Recents
-on Android; the inspector has the phone's log and its apps' CPU and memory.
-An app dropped on the terminal installs. Ctrl+Q or Close closes the view; dragging with Alt held
-pinches, a second finger mirrored through the middle. A lost connection is
-made again. Closing the view leaves the machine running.";
+buttons, numbers and events around it; the inspector hides where there is no
+room. Keys go to the machine, and a paste is typed on it (an iPhone's
+clipboard gets it too; what is copied there comes to this computer's when
+the window is left). A phone has Home, Rotate, Inspect (point at the screen
+to see its elements), Sound, Record (an mp4 where limview runs, saved when
+the view closes) and Open (a web address or an app to install), and Back and
+Recents on Android; the inspector has the phone's log and its apps' CPU and
+memory. An app dropped on the terminal installs. Ctrl+Q or Close closes the
+view; dragging with Alt held pinches, a second finger mirrored through the
+middle. A lost connection is made again. Closing the view leaves the machine
+running.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

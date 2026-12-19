@@ -35,9 +35,9 @@ def screen_in(kind, device):
 
 # The console in the terminal of 140 by 80 cells of 10 by 20 pixels the
 # journeys use: a header of 3 rows, a footer of 1 and a margin of 1 around
-# the stage leave the picture 74 rows; the sidebar (24) and the inspector (38)
-# fit beside a phone, and a margin of 2 each side leaves it columns 26 to 100.
-STAGE = (26, 4, 74, 74)
+# the stage leave the picture 74 rows; the inspector (38) fits beside a phone,
+# and a margin of 2 each side leaves it columns 2 to 100.
+STAGE = (2, 4, 98, 74)
 
 
 def framed_shape(kind):
@@ -102,12 +102,14 @@ def picture(run):
 
 def console(run):
     """Limrun's console around the picture: its panels, and its buttons."""
-    with run.view("demo", name="console", cwd=run.folder) as t:
+    # `open` is a stand-in: a screenshot opens nothing on the person's screen.
+    env = {"PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}"}
+    with run.view("demo", name="console", cwd=run.folder, env=env) as t:
         t.picture()
         t.screen_in = screen_in("ios", PHONE)
 
         def reads():
-            words = ["Limrun", "Test screen", "Running", "Screenshot", "Close", "Stats", "Events", "Playback stats", "Ctrl+Q"]
+            words = ["Test screen", "demo", "Running", "Screenshot", "Close", "Stats", "Events", "Playback stats", "Ctrl+Q"]
             t.wait(lambda: all(w in t.text() for w in words), 5, "the console's words")
             t.wait(lambda: re.search(r"Last second\s+Dropped.*\n.*\b(5\d|6\d) fps", t.text()), 3, "the frames a second")
 
@@ -132,7 +134,12 @@ def console(run):
                 head = file.read(24)
             w, h = struct.unpack(">II", head[16:24])
             assert (w, h) == t.frame[1:], f"it saved {w}x{h}, the picture is {t.frame[1]}x{t.frame[2]}"
-            t.wait(lambda: f"Screenshot saved: {saved[0].name}" in t.text(), 3, "the footer saying so")
+            # Where it is, the folder too: it ends with the folder's last part and its name.
+            where = f"{saved[0].parent.name}/{saved[0].name}"
+            t.wait(lambda: "Screenshot saved: " in t.text() and where in t.text(), 3, "the footer saying where")
+            # And opened at once, with nothing more to click.
+            opened = run.folder / "opened"
+            t.wait(lambda: opened.exists() and str(saved[0]) in opened.read_text(), 3, "the screenshot opened")
             return saved[0].name
 
         def tap_still_reaches_it():
@@ -160,7 +167,7 @@ def console(run):
         def plain():
             (_, w, h), (tw, th) = t.frame, t.size
             assert th - 2 <= h <= th, f"{h} pixels high in a terminal of {th}"
-            assert "Limrun" not in t.text(), "the console is drawn"
+            assert "Screenshot" not in t.text(), "the console is drawn"
 
         run.check("plain-fills", plain)
 

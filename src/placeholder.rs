@@ -309,9 +309,20 @@ pub const MARKS: [char; 297] = [
 pub const CELL: char = '\u{10EEEE}';
 
 /// The text that lays out a picture of `id` (below 256) over `columns` by
-/// `rows` cells from the 1-based `column` and `row`.
-pub fn cells(id: u8, column: u32, row: u32, columns: u32, rows: u32) -> String {
+/// `rows` cells from the 1-based `column` and `row`, on `background`: the
+/// terminal draws it through where the picture is clear, as round a phone.
+pub fn cells(
+    id: u8,
+    column: u32,
+    row: u32,
+    columns: u32,
+    rows: u32,
+    background: Option<(u8, u8, u8)>,
+) -> String {
     let mut text = format!("\x1b[38;5;{id}m");
+    if let Some((r, g, b)) = background {
+        text += &format!("\x1b[48;2;{r};{g};{b}m");
+    }
     for r in 0..rows.min(MARKS.len() as u32) {
         text += &format!("\x1b[{};{column}H", row + r);
         text.push(CELL);
@@ -321,7 +332,7 @@ pub fn cells(id: u8, column: u32, row: u32, columns: u32, rows: u32) -> String {
             text.push(CELL);
         }
     }
-    text + "\x1b[39m"
+    text + "\x1b[39;49m"
 }
 
 #[cfg(test)]
@@ -330,10 +341,15 @@ mod tests {
 
     #[test]
     fn a_row_is_marked_once_and_continues() {
-        let text = cells(7, 3, 2, 2, 2);
+        let text = cells(7, 3, 2, 2, 2, None);
         assert_eq!(
             text,
-            "\x1b[38;5;7m\x1b[2;3H\u{10EEEE}\u{305}\u{305}\u{10EEEE}\x1b[3;3H\u{10EEEE}\u{30D}\u{305}\u{10EEEE}\x1b[39m"
+            "\x1b[38;5;7m\x1b[2;3H\u{10EEEE}\u{305}\u{305}\u{10EEEE}\x1b[3;3H\u{10EEEE}\u{30D}\u{305}\u{10EEEE}\x1b[39;49m"
+        );
+        // On the console's stage, the stage's colour shows round the picture.
+        assert!(
+            cells(7, 3, 2, 2, 2, Some((1, 2, 3)))
+                .starts_with("\x1b[38;5;7m\x1b[48;2;1;2;3m\x1b[2;3H")
         );
         assert_eq!(MARKS[2], '\u{30E}');
     }
