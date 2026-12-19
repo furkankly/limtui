@@ -548,6 +548,121 @@ pub enum Exec {
     Exit(i64),
 }
 
+/// A build a build machine keeps, as Limrun's account API lists it for its
+/// Build activity.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BuildLog {
+    pub id: String,
+    pub status: String,
+    pub exit: Option<i64>,
+    pub finished_ms: Option<i64>,
+    /// How long the build tool ran.
+    pub took_ms: Option<i64>,
+    pub error: Option<String>,
+    /// Where its whole log is, for a while: no token in it.
+    pub download: Option<String>,
+}
+
+/// The largest build log read whole.
+const LOG_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Limrun's account API, where `lim` and the console list builds; the
+/// machine's token opens a machine's own there.
+fn account() -> String {
+    std::env::var("LIMRUN_BASE_URL")
+        .ok()
+        .filter(|u| !u.trim().is_empty())
+        .unwrap_or_else(|| "https://api.limrun.com".into())
+        .trim_end_matches('/')
+        .to_owned()
+}
+
+/// `2026-12-19T18:14:47.112561Z` in milliseconds since 1970.
+fn epoch_ms(text: &str) -> Option<i64> {
+    let (date, time) = text.trim_end_matches('Z').split_once('T')?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>());
+    let (y, m, day) = (d.next()?.ok()?, d.next()?.ok()?, d.next()?.ok()?);
+    let (clock, frac) = time.split_once('.').unwrap_or((time, ""));
+    let mut c = clock.split(':').map(|p| p.parse::<i64>());
+    let (h, min, sec) = (c.next()?.ok()?, c.next()?.ok()?, c.next()?.ok()?);
+    let ms: i64 = format!("{frac:0<3}")[..3].parse().ok()?;
+    // Days from 1970 to the date, by its civil calendar.
+    let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * m + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(((days * 24 + h) * 60 + min) * 60_000 + sec * 1000 + ms)
+}
+
+fn build_logs_of(answer: &Value) -> Vec<BuildLog> {
+    let text = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
+    answer
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            Some(BuildLog {
+                id: text(v, "id")?,
+                status: text(v, "status").unwrap_or_default().to_ascii_uppercase(),
+                exit: v.get("exitCode").and_then(Value::as_i64),
+                finished_ms: text(v, "finishedAt").as_deref().and_then(epoch_ms),
+                took_ms: v.get("buildDurationMs").and_then(Value::as_i64),
+                error: text(v, "error"),
+                download: text(v, "downloadUrl"),
+            })
+        })
+        .collect()
+}
+
+/// The builds a build machine keeps (`xcode` or `gradle`), as Limrun's
+/// console lists them: asked with the machine's token, in a header.
+pub fn build_logs(reach: &Reach, kind: &str, machine: &str) -> Result<Vec<BuildLog>, String> {
+    let url = format!(
+        "{}/v1/{kind}_instances/{}/build_logs",
+        account(),
+        escape(machine)
+    );
+    let mut answer = agent()
+        .get(&url)
+        .header("Authorization", &format!("Bearer {}", reach.token))
+        .call()
+        .map_err(|e| reach.scrub(&e.to_string()))?;
+    match answer.status().as_u16() {
+        200 => {}
+        403 | 401 => return Err("Limrun refused the token lim has for the machine".into()),
+        code => return Err(format!("Limrun answered {code} for its builds")),
+    }
+    let text = answer
+        .body_mut()
+        .read_to_string()
+        .map_err(|e| reach.scrub(&e.to_string()))?;
+    let answer: Value =
+        serde_json::from_str(&text).map_err(|_| "Limrun's list of builds is unclear")?;
+    Ok(build_logs_of(&answer))
+}
+
+/// A build's whole log, from where the list says it is.
+pub fn download(url: &str) -> Result<String, String> {
+    let mut answer = agent().get(url).call().map_err(|e| e.to_string())?;
+    match answer.status().as_u16() {
+        200 => answer
+            .body_mut()
+            .with_config()
+            .limit(LOG_BYTES)
+            .read_to_string()
+            .map_err(|e| e.to_string()),
+        // Its link lasts a while: the list gives a new one.
+        code => Err(format!("its log answered {code}")),
+    }
+}
+
 /// An event's data: a JSON string where it is one, as the page reads it.
 fn unquoted(data: &str) -> String {
     match serde_json::from_str::<Value>(data) {
@@ -817,5 +932,25 @@ mod tests {
             .unwrap();
         assert_eq!((reach.api.as_str(), reach.ws.as_str()), ("https://m", ""));
         assert!(Reach::of_builder(&json!({"status": {"apiUrl": "https://m"}})).is_err());
+    }
+
+    #[test]
+    fn limruns_list_of_builds_reads_whole() {
+        let answer = json!([{
+            "id": "build-1797704082769959000", "status": "SUCCEEDED", "exitCode": 0,
+            "startedAt": "2026-12-19T18:14:42.78621Z", "finishedAt": "2026-12-19T18:14:47.112561Z",
+            "buildDurationMs": 4326, "downloadUrl": "https://logs.example/b?sig=1"
+        }, {"status": "FAILED"}]);
+        let all = build_logs_of(&answer);
+        assert_eq!(all.len(), 1, "one with no id is left out");
+        assert_eq!(all[0].finished_ms, Some(1_797_704_087_112));
+        assert_eq!((all[0].exit, all[0].took_ms), (Some(0), Some(4326)));
+        assert_eq!(
+            all[0].download.as_deref(),
+            Some("https://logs.example/b?sig=1")
+        );
+        assert_eq!(epoch_ms("1970-01-01T00:00:01Z"), Some(1000));
+        assert_eq!(epoch_ms("2000-03-01T00:00:00.5Z"), Some(951_868_800_500));
+        assert_eq!(epoch_ms("soon"), None);
     }
 }

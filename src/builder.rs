@@ -20,7 +20,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::api::{self, Exec, Reach};
 use crate::console::{self, Held, Opens};
@@ -33,13 +33,13 @@ use crate::split;
 const LINES: usize = 20_000;
 /// How often its builds are asked for.
 const ASK: Duration = Duration::from_secs(3);
+/// How often Limrun's list of builds is asked for again.
+const RELIST: Duration = Duration::from_secs(5);
 /// How often the machine's state is asked for.
 const ASK_MACHINE: Duration = Duration::from_secs(10);
 /// The list of builds' width.
 const LIST: u16 = 32;
 const FLASH: Duration = Duration::from_secs(5);
-/// A machine's builds are forgotten this long after it was last looked at.
-const KEPT: Duration = Duration::from_secs(14 * 24 * 3600);
 /// Limrun's blue, for a build that runs.
 const BUSY: Color = Color::Rgb(0x2F, 0x6F, 0xD6);
 /// A line found, marked.
@@ -101,8 +101,13 @@ struct Build {
     log: Vec<String>,
     /// Its whole log is here, as `lim` keeps it once the build is over.
     whole: bool,
-    /// When this view saw it end, in milliseconds since 1970.
+    /// When it ended, in milliseconds since 1970: as Limrun's list says,
+    /// else when this view saw it end.
     ended_ms: Option<i64>,
+    /// How long the build tool ran, as Limrun's list says.
+    took_ms: Option<i64>,
+    /// Where its whole log is, for a while, as Limrun's list says.
+    download: Option<String>,
 }
 
 impl Build {
@@ -139,12 +144,25 @@ impl Build {
             exit: v.get("exitCode").and_then(Value::as_i64),
             log,
             whole,
-            ended_ms: None,
+            ..Self::default()
         })
     }
 
     fn over(&self) -> bool {
         over(&self.status)
+    }
+
+    /// One of Limrun's list: its log fetched when it is chosen.
+    fn listed(l: &api::BuildLog) -> Self {
+        Self {
+            id: l.id.clone(),
+            status: l.status.clone(),
+            exit: l.exit,
+            ended_ms: l.finished_ms,
+            took_ms: l.took_ms,
+            download: l.download.clone(),
+            ..Self::default()
+        }
     }
 
     /// When it began: its id is `build-` and that time in nanoseconds.
@@ -156,6 +174,9 @@ impl Build {
     /// How long it took, in seconds: as the build says at its end, else as
     /// seen from here.
     fn took(&self) -> Option<f64> {
+        if let Some(ms) = self.took_ms {
+            return Some(ms as f64 / 1000.0);
+        }
         for line in self.log.iter().rev().take(80) {
             let line = line.trim();
             if let Some(rest) = line.strip_prefix("Build completed in ")
@@ -287,6 +308,8 @@ struct Seen {
     asking: HashSet<String>,
     /// The first look at its builds is done: those after are new.
     looked: bool,
+    /// Limrun's list is to be asked again: a build has ended.
+    relist: bool,
     /// The view is closing: nothing is followed after.
     closing: bool,
     /// A search being typed, and the one made.
@@ -327,7 +350,7 @@ fn lock(seen: &Mutex<Seen>) -> MutexGuard<'_, Seen> {
     seen.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Takes in what `lim` says of a build; says what to notify when it is seen
+/// Takes in what Limrun or `lim` says of a build; says what to notify when it is seen
 /// to end while the view is open.
 fn land(s: &mut Seen, mut new: Build) -> Option<(String, String)> {
     let looked = s.looked;
@@ -335,11 +358,16 @@ fn land(s: &mut Seen, mut new: Build) -> Option<(String, String)> {
     let ended = match s.builds.iter_mut().find(|b| b.id == new.id) {
         Some(old) => {
             let ended = !old.over() && new.over();
-            // A running build's snapshot is not put over the lines followed.
-            if new.over() || (!followed && new.log.len() >= old.log.len()) {
+            // A running build's snapshot is not put over the lines followed;
+            // a list's entry, with no log, over none.
+            let fuller = new.over() || (!followed && new.log.len() >= old.log.len());
+            if !new.log.is_empty() && fuller {
                 (old.log, old.whole) = (std::mem::take(&mut new.log), new.whole);
             }
-            (old.status, old.exit) = (new.status, new.exit);
+            (old.status, old.exit) = (new.status, new.exit.or(old.exit));
+            old.ended_ms = new.ended_ms.or(old.ended_ms);
+            old.took_ms = new.took_ms.or(old.took_ms);
+            old.download = new.download.or(old.download.take());
             if ended {
                 old.ended_ms.get_or_insert(now_ms());
             }
@@ -349,7 +377,7 @@ fn land(s: &mut Seen, mut new: Build) -> Option<(String, String)> {
             // A build that began and ended between two looks.
             let ended = looked && new.over();
             if ended {
-                new.ended_ms = Some(now_ms());
+                new.ended_ms.get_or_insert(now_ms());
             }
             let id = new.id.clone();
             let at = s
@@ -459,6 +487,8 @@ fn watch(seen: &Arc<Mutex<Seen>>, reach: &Reach, machine: &str, closing: &Atomic
                         (status_of(code).to_owned(), Some(code), true);
                     take_in(seen, machine, build);
                 }
+                // Its record, with how long it took, is in the list soon.
+                lock(seen).relist = true;
             }
         });
         lock(seen).following = None;
@@ -483,11 +513,10 @@ struct Way {
     reach: Option<Arc<Reach>>,
 }
 
-/// Lands a build, keeps the list, and notifies of its end.
+/// Lands a build, and notifies of its end.
 fn take_in(seen: &Mutex<Seen>, machine: &str, build: Build) {
     let mut s = lock(seen);
     let told = land(&mut s, build);
-    keep(&history_dir(), machine, &s.builds);
     drop(s);
     if let Some((title, body)) = told {
         let on = format!("{body}, on {machine}");
@@ -495,7 +524,47 @@ fn take_in(seen: &Mutex<Seen>, machine: &str, build: Build) {
     }
 }
 
-/// Fetches a build's whole log, once, when it is chosen.
+/// Takes in Limrun's list of the machine's builds, as its console lists
+/// them. Says whether Limrun answered.
+fn list(seen: &Mutex<Seen>, way: &Way) -> bool {
+    let Some(reach) = &way.reach else {
+        return false;
+    };
+    match api::build_logs(reach, way.builder.lim(), &way.machine) {
+        Ok(all) => {
+            for log in &all {
+                take_in(seen, &way.machine, Build::listed(log));
+            }
+            true
+        }
+        Err(e) => {
+            lock(seen).trouble = Some(e);
+            false
+        }
+    }
+}
+
+/// A build's whole log, from where Limrun's list says it is; the list asked
+/// again for a new link once one has run out.
+fn downloaded(seen: &Mutex<Seen>, way: &Way, id: &str) -> Option<Vec<String>> {
+    for again in [false, true] {
+        if again && !list(seen, way) {
+            return None;
+        }
+        let link = lock(seen)
+            .builds
+            .iter()
+            .find(|b| b.id == id)
+            .and_then(|b| b.download.clone());
+        if let Some(text) = link.and_then(|url| api::download(&url).ok()) {
+            return Some(text.lines().map(shown).collect());
+        }
+    }
+    None
+}
+
+/// Fetches a build's whole log, once, when it is chosen: told again by the
+/// machine, else from Limrun's storage, else as lim keeps it.
 fn fetch(seen: &Arc<Mutex<Seen>>, way: &Way, id: &str) {
     if !lock(seen).asking.insert(id.to_owned()) {
         return;
@@ -503,7 +572,6 @@ fn fetch(seen: &Arc<Mutex<Seen>>, way: &Way, id: &str) {
     let (seen, way, id) = (seen.clone(), way.clone(), id.to_owned());
     std::thread::spawn(move || {
         let machine = way.machine.as_str();
-        // Told again by the machine, in a moment; else as lim keeps it.
         let (mut log, mut exit) = (vec![], None);
         let told = way.reach.as_ref().map(|reach| {
             api::exec(reach, &id, &AtomicBool::new(false), |event| match event {
@@ -512,88 +580,34 @@ fn fetch(seen: &Arc<Mutex<Seen>>, way: &Way, id: &str) {
                 Exec::Meta(_) => {}
             })
         });
-        let found = match (told, exit) {
-            (Some(Ok(true)), Some(code)) => Some(Build {
+        let found = if let (Some(Ok(true)), Some(code)) = (told, exit) {
+            Some(Build {
                 id: id.clone(),
                 status: status_of(code).to_owned(),
                 exit: Some(code),
                 log,
                 whole: true,
-                ended_ms: None,
-            }),
-            _ => lim_json(way.builder, machine, Some(&id))
+                ..Build::default()
+            })
+        } else if let Some(log) = downloaded(&seen, &way, &id) {
+            let known = lock(&seen).builds.iter().find(|b| b.id == id).cloned();
+            known.map(|b| Build {
+                log,
+                whole: true,
+                ..b
+            })
+        } else {
+            lim_json(way.builder, machine, Some(&id))
                 .ok()
                 .as_ref()
-                .and_then(Build::of),
+                .and_then(Build::of)
         };
         match found {
             Some(build) => take_in(&seen, machine, build),
-            None => lock(&seen).say(format!("error: lim has no log for {id}"), None),
+            None => lock(&seen).say(format!("error: no log of {id} could be had"), None),
         }
         lock(&seen).asking.remove(&id);
     });
-}
-
-/// Where the builds seen of each machine are kept: Limrun's page lists them
-/// from the account, which only `lim` reaches, so limview keeps its own.
-fn history_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    PathBuf::from(home.unwrap_or_default())
-        .join(".limview")
-        .join("builds")
-}
-
-/// Keeps a machine's builds: their ids and how they ended, not their logs,
-/// which `lim` keeps.
-fn keep(dir: &Path, machine: &str, builds: &[Build]) {
-    let all: Vec<Value> = builds
-        .iter()
-        .map(|b| json!({"id": b.id, "status": b.status, "exit": b.exit, "endedMs": b.ended_ms}))
-        .collect();
-    let text = serde_json::to_string_pretty(&json!({ "builds": all })).unwrap_or_default();
-    if std::fs::create_dir_all(dir).is_ok() {
-        let _ = std::fs::write(dir.join(format!("{machine}.json")), text);
-    }
-}
-
-/// The builds kept of a machine; those of machines not looked at for long
-/// are forgotten.
-fn kept(dir: &Path, machine: &str) -> Vec<Build> {
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age > KEPT);
-        if old {
-            let _ = std::fs::remove_file(entry.path());
-        }
-    }
-    let Ok(text) = std::fs::read_to_string(dir.join(format!("{machine}.json"))) else {
-        return vec![];
-    };
-    let v: Value = serde_json::from_str(&text).unwrap_or_default();
-    let all = v
-        .get("builds")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    all.iter()
-        .filter_map(|b| {
-            Some(Build {
-                id: b.get("id")?.as_str()?.to_owned(),
-                status: b
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned(),
-                exit: b.get("exit").and_then(Value::as_i64),
-                ended_ms: b.get("endedMs").and_then(Value::as_i64),
-                ..Build::default()
-            })
-        })
-        .collect()
 }
 
 /// Shows a build machine till Ctrl+Q or Close.
@@ -614,7 +628,6 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
     let closing = Arc::new(AtomicBool::new(false));
     let seen = Arc::new(Mutex::new(Seen {
         record: Some(first),
-        builds: kept(&history_dir(), id),
         ..Seen::default()
     }));
 
@@ -633,18 +646,38 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
         }
     });
 
-    // Its latest build, once, from lim; then the one that runs, as it runs.
+    // Its builds, as Limrun lists them; then the one that runs, as it runs.
     let watched = seen.clone();
     let (way_there, stop) = (way.clone(), closing.clone());
     std::thread::spawn(move || {
         let machine = way_there.machine.as_str();
         loop {
-            let latest = lim_json(builder, machine, None);
-            if let Some(build) = latest.ok().as_ref().and_then(Build::of) {
-                take_in(&watched, machine, build);
+            if !list(&watched, &way_there) {
+                let latest = lim_json(builder, machine, None);
+                if let Some(build) = latest.ok().as_ref().and_then(Build::of) {
+                    take_in(&watched, machine, build);
+                }
             }
             lock(&watched).looked = true;
             if let Some(reach) = &way_there.reach {
+                // The list again soon after a build ends, and now and then
+                // for one too short for the stream to have seen.
+                let (listed, way_again, stop_again) =
+                    (watched.clone(), way_there.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut since = Instant::now();
+                    while !stop_again.load(Relaxed) {
+                        std::thread::sleep(Duration::from_secs(1));
+                        let asked = std::mem::take(&mut lock(&listed).relist);
+                        if asked {
+                            std::thread::sleep(Duration::from_secs(2));
+                        }
+                        if asked || since.elapsed() >= RELIST {
+                            list(&listed, &way_again);
+                            since = Instant::now();
+                        }
+                    }
+                });
                 return watch(&watched, reach, machine, &stop);
             }
             // No token from lim: lim is asked, less often.
@@ -1939,6 +1972,55 @@ mod tests {
     }
 
     #[test]
+    fn limruns_list_fills_in_and_never_wipes_a_log() {
+        let listed = |id: &str, status: &str| {
+            Build::listed(&api::BuildLog {
+                id: id.into(),
+                status: status.into(),
+                exit: Some(0),
+                finished_ms: Some(1_797_704_087_112),
+                took_ms: Some(4326),
+                download: Some("https://logs/x".into()),
+                ..api::BuildLog::default()
+            })
+        };
+        let mut s = Seen::default();
+        // The first look: listed, nothing told, no log yet.
+        assert_eq!(
+            land(&mut s, listed("build-1797000000000000000", "SUCCEEDED")),
+            None
+        );
+        assert!(s.builds[0].log.is_empty() && !s.builds[0].whole);
+        s.looked = true;
+        // Followed as it ran, told at its end; then listed: its lines stay,
+        // its time comes from the list.
+        land(
+            &mut s,
+            build("build-1798000000000000000", "RUNNING", &["a", "b"]),
+        );
+        assert!(
+            land(
+                &mut s,
+                build("build-1798000000000000000", "SUCCEEDED", &["a", "b"])
+            )
+            .is_some()
+        );
+        assert_eq!(
+            land(&mut s, listed("build-1798000000000000000", "SUCCEEDED")),
+            None
+        );
+        let b = &s.builds[0];
+        assert_eq!(
+            (b.log.len(), b.took().map(length).as_deref()),
+            (2, Some("4s"))
+        );
+        assert_eq!(b.download.as_deref(), Some("https://logs/x"));
+        // Too short for the stream: the list tells it.
+        let told = land(&mut s, listed("build-1799000000000000000", "SUCCEEDED"));
+        assert_eq!(told.map(|t| t.1).as_deref(), Some("#3 took 4s"));
+    }
+
+    #[test]
     fn scrolling_up_stops_at_the_top_and_down_follows_again() {
         let mut s = Seen {
             rows: 100,
@@ -1989,28 +2071,6 @@ mod tests {
         );
         assert_eq!(local_of(Path::new("/nowhere/Else.swift"), &here), None);
         std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn the_builds_seen_are_kept_without_their_logs() {
-        let dir = std::env::temp_dir().join(format!("limview-kept-{}", std::process::id()));
-        let mut b = build("build-1798000000000000000", "FAILED", &["secret-ish log"]);
-        b.ended_ms = Some(5);
-        keep(&dir, "xcode_1", &[b]);
-        let text = std::fs::read_to_string(dir.join("xcode_1.json")).unwrap();
-        assert!(!text.contains("secret-ish"), "{text}");
-        let back = kept(&dir, "xcode_1");
-        assert_eq!(
-            (
-                back[0].status.as_str(),
-                back[0].exit,
-                back[0].ended_ms,
-                back[0].whole
-            ),
-            ("FAILED", Some(65), Some(5), false)
-        );
-        assert!(kept(&dir, "xcode_2").is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

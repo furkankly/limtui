@@ -52,16 +52,14 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
   build of a small XcodeGen app, then a failing one, each told by one
   notification ("Build succeeded #1 took 4s", "Build failed #2 took 1s
   (exit 65)"); Build activity listed ✗ #2 (exit 65) over ✓ #1, with their
-  times; reopening the view kept the list, from `~/.limview/builds/`, and
-  told nothing. The errors button went to the first error; a click on the
+  times; reopening the view told nothing. The errors button went to the first error; a click on the
   path in `[x] …/workspaces/tiny/Tiny/TinyApp.swift:6:28` opened this
   computer's copy in vim, in a tmux split beside, at line 6. Choosing #1
   fetched its log by id; Copy took its 238 lines; Save wrote the file and
   opened less below; `/missing` found 1 of 4, n the next; the wheel stopped
   at line 1 however far it went up. `lim xcode logs` gives a build's
   xcodebuild summary (`** BUILD FAILED **`) on stderr when followed: the
-  status comes from `--json` instead. lim lists no past builds (Limrun's
-  page asks the account's API), so the list is what limview saw, kept.
+  status comes from `--json` instead.
 - Build machines' own stream, 2026-12-19, as Limrun's page reads it, with
   the machine's token: `/exec/active/events?encoding=json` says 404 ("no
   builds exist") while none runs, and while one runs tells `meta` (its id),
@@ -73,6 +71,16 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
   each 10 s; both builds were told by notification, and #1 chosen after
   reopening came from the machine, not `lim`. Not seen: a Gradle machine's
   stream (Limrun's page reads it the same way).
+- Limrun's list of builds, 2026-12-19: the console lists them from the
+  account API, `GET https://api.limrun.com/v1/xcode_instances/<id>/build_logs`
+  (Gradle: `gradle_instances`), which `lim xcode logs` also asks; the
+  machine's own token opens it (as a Bearer header or `?token=`). Each
+  build: id, status, exit code, start and end, build time, error, and a
+  short-lived link to its whole log in Limrun's storage (no token in it).
+  Two builds made before the view opened were listed, ✗ #2 and ✓ #1, with
+  no `lim` call and no notification; a 2 s build, too short for the live
+  stream (asked each 3 s), came from the list, asked again each 5 s: told
+  5 s after it ended. limview keeps no file of builds.
 - iPhone sound, 2026-12-19: a song played in Safari came out of the Mac's
   speakers, and Stats said "playing". It needs the offer to say
   `speakerAudio: true`, as Limrun's viewer does: without it no sound comes,
