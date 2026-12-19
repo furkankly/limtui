@@ -44,6 +44,20 @@ impl Journal {
         });
     }
 
+    /// An event the machine tells, at its own time: milliseconds since 1970.
+    pub fn note_at(&self, ms: i64, line: &str) {
+        self.quiet(line);
+        let mut events = self.events.lock().unwrap_or_else(|e| e.into_inner());
+        if events.len() == KEPT {
+            events.pop_front();
+        }
+        events.push_back(Event {
+            at: if ms > 0 { clock_of(ms / 1000) } else { clock() },
+            text: line.to_owned(),
+            error: false,
+        });
+    }
+
     /// In the log only: numbers, and what comes too often to read.
     pub fn quiet(&self, line: &str) {
         if let Some(file) = self.file.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
@@ -63,15 +77,24 @@ impl Journal {
 }
 
 fn now() -> libc::tm {
-    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    local(unsafe { libc::time(std::ptr::null_mut()) })
+}
+
+fn local(seconds: libc::time_t) -> libc::tm {
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::localtime_r(&now, &mut tm) };
+    unsafe { libc::localtime_r(&seconds, &mut tm) };
     tm
 }
 
 /// The time of day here.
 fn clock() -> String {
     let tm = now();
+    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+}
+
+/// The time of day here at seconds since 1970.
+fn clock_of(seconds: i64) -> String {
+    let tm = local(seconds as libc::time_t);
     format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
 

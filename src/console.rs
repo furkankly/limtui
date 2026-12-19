@@ -25,6 +25,7 @@ use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::api::{Api, Request, Tunnel};
 use crate::clipboard::Clipboard;
 use crate::control;
 use crate::input::{Input, Key};
@@ -32,7 +33,7 @@ use crate::inspect::{self, Tree};
 use crate::journal::{self, Event, Journal};
 use crate::lim::Kind;
 use crate::screen::{self, Mark, Screen, Stage};
-use crate::side::Side;
+use crate::side::{self, Side};
 
 // The console's look: a warm light page, white panels, Limrun's orange.
 pub(crate) const PAGE: Color = Color::Rgb(0xF5, 0xF4, 0xF0);
@@ -121,20 +122,27 @@ impl About {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
     Element,
+    /// One app's output, as Limrun's Console tab.
+    Console,
     Stats,
     Events,
+    Network,
     Logs,
     Perf,
+    Connect,
 }
 
 impl Tab {
     fn name(self) -> &'static str {
         match self {
             Self::Element => "Element",
+            Self::Console => "Console",
             Self::Stats => "Stats",
             Self::Events => "Events",
+            Self::Network => "Network",
             Self::Logs => "Logs",
             Self::Perf => "Perf",
+            Self::Connect => "Connect",
         }
     }
 }
@@ -153,9 +161,19 @@ enum Hit {
     Screenshot,
     Inspector,
     Close,
+    Connect,
     Tab(Tab),
     /// The inspector's edge, dragged to size it.
     Edge,
+    /// The Console tab's app, to choose another.
+    Pick,
+    /// Clears the Console tab's output.
+    Clear,
+    /// The Perf tab's way back from one app to all.
+    AllApps,
+    /// A row of the tab shown: an app to watch or measure, or a command to
+    /// copy, as `Ui::rows` names it.
+    Row(usize),
 }
 
 /// How the console reaches the machine: its control channel, and its
@@ -312,6 +330,16 @@ struct Ui {
     /// The footer's prompt, while open, and what is typed in it.
     prompt: Option<String>,
     inspect: Inspecting,
+    /// What each `Hit::Row` of the tab drawn stands for.
+    rows: Vec<String>,
+    /// The Console tab's list of apps is open.
+    choosing: bool,
+    /// How far a list is scrolled.
+    scroll: usize,
+    /// The Perf tab's app, shown alone.
+    measured: Option<String>,
+    /// The Connect tab is open.
+    connect: bool,
 }
 
 #[derive(Default)]
@@ -383,6 +411,8 @@ pub struct Console {
     wire: Option<Wire>,
     /// What `lim` does for it. None for the test screen.
     side: Option<Arc<Side>>,
+    /// What only the machine's API tells. None where Limrun shows none of it.
+    api: Option<Arc<Api>>,
     journal: Arc<Journal>,
     /// An iPhone's clipboard, kept in step with this computer's.
     clipboard: OnceLock<Clipboard>,
@@ -423,7 +453,20 @@ impl Console {
         let size = screen::size().unwrap_or((80, 24));
         let (asks, asked) = channel();
         let side = about.kind.map(|kind| Arc::new(Side::new(kind, &about.id)));
-        let console = Arc::new(Self::new(about, size, asks, wire, side, journal.clone()));
+        let api = about
+            .kind
+            .filter(|kind| Api::serves(*kind))
+            .map(|kind| Api::new(kind, &about.id));
+        if let (Some(side), Some(api)) = (&side, &api) {
+            side.with_api(api.clone());
+        }
+        let mut console = Self::new(about, size, asks, wire, side, journal.clone());
+        // What is done on the device shows from the start, as on Limrun's.
+        if let Some(api) = &api {
+            api.events(journal.clone());
+        }
+        console.api = api;
+        let console = Arc::new(console);
         if let Some(side) = console.side.clone() {
             let (told, asked) = (console.clone(), side.clone());
             std::thread::spawn(move || {
@@ -473,6 +516,7 @@ impl Console {
             about,
             wire,
             side,
+            api: None,
             journal,
             clipboard: OnceLock::new(),
             ui: Mutex::new(Ui {
@@ -502,6 +546,11 @@ impl Console {
                 recorder_busy: false,
                 prompt: None,
                 inspect: Inspecting::default(),
+                rows: vec![],
+                choosing: false,
+                scroll: 0,
+                measured: None,
+                connect: false,
             }),
             asks,
             stopped: Mutex::new(false),
@@ -532,6 +581,9 @@ impl Console {
         *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
         if let Some(side) = &self.side {
             side.stop();
+        }
+        if let Some(api) = &self.api {
+            api.stop();
         }
         saved
     }
@@ -956,6 +1008,17 @@ impl Console {
         if on_picture {
             return Chrome::Picture;
         }
+        // The wheel scrolls a list in the inspector.
+        if code & 64 != 0 && !released && inside(&ui.parts.inspector) {
+            ui.scroll = if code & 1 == 0 {
+                ui.scroll.saturating_sub(3)
+            } else {
+                ui.scroll + 3
+            };
+            drop(ui);
+            self.redraw();
+            return Chrome::Used;
+        }
         if !pressed {
             return Chrome::Used;
         }
@@ -968,12 +1031,56 @@ impl Console {
             }
             Some(Hit::Inspector) => ui.inspector = Some(ui.parts.inspector.width == 0),
             Some(Hit::Tab(tab)) => {
+                if ui.tab != tab {
+                    (ui.scroll, ui.choosing) = (0, false);
+                }
                 ui.tab = tab;
+                self.opened(tab);
+            }
+            Some(Hit::Connect) => {
+                ui.connect = !ui.connect;
+                if ui.connect {
+                    ui.tab = Tab::Connect;
+                    // Shown, as Limrun's dialog is.
+                    if ui.parts.inspector.width == 0 && ui.size.0 >= INSPECTOR_FROM {
+                        ui.inspector = Some(true);
+                    }
+                    if let Some(api) = &self.api {
+                        api.known();
+                    }
+                } else if ui.tab == Tab::Connect {
+                    ui.tab = Tab::Stats;
+                }
+            }
+            Some(Hit::Pick) => {
+                (ui.choosing, ui.scroll) = (!ui.choosing, 0);
+            }
+            Some(Hit::Clear) => {
                 if let Some(side) = &self.side {
-                    match tab {
-                        Tab::Logs => side.logs(),
-                        Tab::Perf => side.perf(),
-                        _ => {}
+                    side.clear_output();
+                }
+            }
+            Some(Hit::AllApps) => ui.measured = None,
+            Some(Hit::Row(n)) => {
+                let Some(row) = ui.rows.get(n).cloned() else {
+                    return Chrome::Used;
+                };
+                match ui.tab {
+                    Tab::Console => {
+                        if let Some(side) = &self.side {
+                            side.watch(&row);
+                        }
+                        (ui.choosing, ui.scroll) = (false, 0);
+                    }
+                    Tab::Perf => (ui.measured, ui.scroll) = (Some(row), 0),
+                    _ => {
+                        drop(ui);
+                        if screen::copy(&row) {
+                            self.flash("Copied the command");
+                        } else {
+                            self.flash("error: could not copy the command");
+                        }
+                        return Chrome::Used;
                     }
                 }
             }
@@ -1025,6 +1132,21 @@ impl Console {
         }
         let _ = self.asks.send(Ask::Redraw);
         Chrome::Used
+    }
+
+    /// Starts what a tab shows, as it opens.
+    fn opened(self: &Arc<Self>, tab: Tab) {
+        if let Some(side) = &self.side {
+            match tab {
+                Tab::Logs => side.logs(),
+                Tab::Perf => side.perf(),
+                Tab::Console => drop(side.installed()),
+                _ => {}
+            }
+        }
+        if let (Tab::Network, Some(api)) = (tab, &self.api) {
+            api.network();
+        }
     }
 
     /// Draws when asked, each second, and when the terminal's size changes.
@@ -1121,8 +1243,10 @@ impl Console {
                 self.ask(inspect::ask(iphone, ui.inspect.asked));
             }
             // What streams in shows as it comes.
-            if matches!(ui.tab, Tab::Logs | Tab::Perf)
-                && streamed.elapsed() > Duration::from_millis(400)
+            if matches!(
+                ui.tab,
+                Tab::Logs | Tab::Perf | Tab::Console | Tab::Network | Tab::Events | Tab::Connect
+            ) && streamed.elapsed() > Duration::from_millis(400)
             {
                 (redraw, streamed) = (true, Instant::now());
             }
@@ -1147,10 +1271,12 @@ impl Console {
                 if *stopped {
                     return;
                 }
-                let mut hits = vec![];
+                let (mut hits, mut rows) = (vec![], vec![]);
                 let side = self.side.as_deref();
-                let _ = terminal.draw(|f| hits = draw(f, &self.about, &ui, &seen, side));
-                ui.hits = hits;
+                let api = self.api.as_ref();
+                let _ =
+                    terminal.draw(|f| (hits, rows) = draw(f, &self.about, &ui, &seen, side, api));
+                (ui.hits, ui.rows) = (hits, rows);
             }
             let marks = matches!(ask, Some(Ask::Marks)).then(|| ui.inspect.marks());
             drop(ui);
@@ -1227,16 +1353,21 @@ fn draw(
     ui: &Ui,
     seen: &Seen,
     side: Option<&Side>,
-) -> Vec<(Rect, Hit)> {
+    api: Option<&Arc<Api>>,
+) -> (Vec<(Rect, Hit)>, Vec<String>) {
     let p = ui.parts;
-    let mut hits = vec![];
+    let (mut hits, mut rows) = (vec![], vec![]);
     let fg = |c: Color| Style::new().fg(c);
     if p.header.height > 0 {
         f.render_widget(Block::new().style(Style::new().bg(PAGE)), f.area());
         header(f, about, ui, &mut hits);
         f.render_widget(Block::new().style(Style::new().bg(color(STAGE))), p.stage);
         if p.inspector.width > 0 {
-            inspector(f, about, ui, seen, side, &mut hits);
+            let mut drawn = Drawing {
+                hits: &mut hits,
+                rows: &mut rows,
+            };
+            inspector(f, about, ui, seen, (side, api), &mut drawn);
         }
         footer(f, ui, p.footer);
     }
@@ -1257,7 +1388,21 @@ fn draw(
         let waiting = format!("Connecting to {}…", about.id);
         f.render_widget(Line::styled(waiting, fg(MUTED)).centered(), middle);
     }
-    hits
+    (hits, rows)
+}
+
+/// What a tab drawn can be clicked on.
+struct Drawing<'a> {
+    hits: &'a mut Vec<(Rect, Hit)>,
+    rows: &'a mut Vec<String>,
+}
+
+impl Drawing<'_> {
+    /// A row that stands for `what` when clicked.
+    fn row(&mut self, at: Rect, what: String) {
+        self.hits.push((at, Hit::Row(self.rows.len())));
+        self.rows.push(what);
+    }
 }
 
 fn footer(f: &mut Frame, ui: &Ui, area: Rect) {
@@ -1335,6 +1480,9 @@ fn buttons(about: &About, ui: &Ui) -> Vec<(Hit, &'static str, String, bool, u8)>
         add(Hit::Open, "⇪", "Open", ui.prompt.is_some(), 2);
     }
     add(Hit::Screenshot, "◉", "Screenshot", false, 8);
+    if about.kind.is_some_and(Api::serves) {
+        add(Hit::Connect, "⌁", "Connect", ui.connect, 2);
+    }
     if ui.size.0 >= INSPECTOR_FROM {
         add(
             Hit::Inspector,
@@ -1430,12 +1578,24 @@ fn tabs(about: &About, ui: &Ui, side: Option<&Side>) -> Vec<Tab> {
     if ui.inspect.on {
         tabs.push(Tab::Element);
     }
-    tabs.extend([Tab::Stats, Tab::Events]);
-    if side.is_some_and(Side::has_logs) && about.kind.is_some() {
-        tabs.push(Tab::Logs);
+    // In the order of Limrun's console, ours after.
+    let kind = about.kind;
+    if kind.is_some_and(side::has_console) {
+        tabs.push(Tab::Console);
+    }
+    tabs.push(Tab::Events);
+    if kind.is_some_and(Api::serves) {
+        tabs.push(Tab::Network);
     }
     if side.is_some_and(Side::has_perf) {
         tabs.push(Tab::Perf);
+    }
+    tabs.push(Tab::Stats);
+    if side.is_some_and(Side::has_logs) && kind.is_some() {
+        tabs.push(Tab::Logs);
+    }
+    if ui.connect {
+        tabs.push(Tab::Connect);
     }
     tabs
 }
@@ -1445,8 +1605,8 @@ fn inspector(
     about: &About,
     ui: &Ui,
     seen: &Seen,
-    side: Option<&Side>,
-    hits: &mut Vec<(Rect, Hit)>,
+    (side, api): (Option<&Side>, Option<&Arc<Api>>),
+    drawn: &mut Drawing,
 ) {
     let area = ui.parts.inspector;
     let block = Block::new()
@@ -1461,16 +1621,20 @@ fn inspector(
         .style(Style::new().bg(PANEL));
     let inner = block.inner(area);
     f.render_widget(block, area);
-    hits.push((Rect { width: 1, ..area }, Hit::Edge));
+    drawn.hits.push((Rect { width: 1, ..area }, Hit::Edge));
     let fg = |c: Color| Style::new().fg(c);
 
-    let mut x = inner.x + 1;
+    // The tabs, on as many rows as they take.
+    let (mut x, mut y) = (inner.x + 1, inner.y + 1);
     for tab in tabs(about, ui, side) {
         let name = tab.name();
-        if x + name.len() as u16 > inner.right() {
+        if x + name.len() as u16 > inner.right() && x > inner.x + 1 {
+            (x, y) = (inner.x + 1, y + 1);
+        }
+        if x + name.len() as u16 > inner.right() || y + 2 >= inner.bottom() {
             break;
         }
-        let at = Rect::new(x, inner.y + 1, name.len() as u16, 1);
+        let at = Rect::new(x, y, name.len() as u16, 1);
         let style = if ui.tab == tab {
             fg(TEXT).add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
         } else if ui.hover == Some(Hit::Tab(tab)) {
@@ -1479,14 +1643,14 @@ fn inspector(
             fg(MUTED)
         };
         f.render_widget(Span::styled(name, style), at);
-        hits.push((at, Hit::Tab(tab)));
+        drawn.hits.push((at, Hit::Tab(tab)));
         x += name.len() as u16 + 2;
     }
-    let rule = Rect::new(inner.x, inner.y + 2, inner.width, 1);
+    let rule = Rect::new(inner.x, y + 1, inner.width, 1);
     f.render_widget(Span::styled("─".repeat(inner.width.into()), fg(LINE)), rule);
     let body = Rect {
-        y: inner.y + 3,
-        height: inner.height.saturating_sub(3),
+        y: y + 2,
+        height: inner.bottom().saturating_sub(y + 2),
         ..inner
     }
     .inner(Margin::new(1, 0));
@@ -1500,7 +1664,10 @@ fn inspector(
         Tab::Stats => stats(f, ui, seen, body),
         Tab::Events => {
             let lines = if seen.events.is_empty() {
-                vec![Line::styled("No events yet", fg(FAINT))]
+                vec![Line::styled(
+                    "No events yet. Use the device to see them here.",
+                    fg(FAINT),
+                )]
             } else {
                 events(&seen.events, below.width, below.height)
             };
@@ -1533,6 +1700,13 @@ fn inspector(
             let skip = shown.len().saturating_sub(below.height.into());
             f.render_widget(Paragraph::new(shown.split_off(skip)), below);
         }
+        Tab::Console => app_output(f, ui, side, below, drawn),
+        Tab::Network => network(f, about, api, below),
+        Tab::Connect => connect(f, (about, ui), api, below, drawn),
+        Tab::Perf if ui.measured.is_some() => {
+            let name = ui.measured.clone().unwrap_or_default();
+            measured(f, side, &name, below, drawn);
+        }
         Tab::Perf => {
             let (apps, ended) = side.map(Side::apps).unwrap_or_default();
             let width = usize::from(below.width);
@@ -1545,11 +1719,19 @@ fn inspector(
             for app in &apps {
                 let name: String = app.name.chars().take(name_room.saturating_sub(1)).collect();
                 let memory = app.memory.map_or("—".to_owned(), |m| format!("{m:.0} MB"));
+                let at = below.y + lines.len() as u16;
+                if at < below.bottom() {
+                    drawn.row(Rect::new(below.x, at, below.width, 1), app.name.clone());
+                }
                 lines.push(Line::from(vec![
                     Span::styled(format!("{name:<name_room$}"), fg(TEXT)),
                     Span::styled(format!("{:>6.1}%", app.cpu), fg(TEXT)),
                     Span::styled(format!("{memory:>10}"), fg(TEXT)),
                 ]));
+            }
+            if !apps.is_empty() {
+                lines.push(Line::raw(""));
+                lines.push(Line::styled("Click an app for its charts.", fg(FAINT)));
             }
             if apps.is_empty() {
                 lines.push(Line::styled(
@@ -1663,6 +1845,563 @@ fn element(f: &mut Frame, ui: &Ui, area: Rect) {
         ));
     }
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
+}
+
+/// Lines of `text` at most `room` wide, the way the events wrap.
+fn lines_of(text: &str, room: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    wrapped(&chars, room.max(4))
+        .into_iter()
+        .map(|part| part.iter().collect())
+        .collect()
+}
+
+/// The Console tab: one app's output, as Limrun's, and the apps to choose.
+fn app_output(f: &mut Frame, ui: &Ui, side: Option<&Side>, area: Rect, drawn: &mut Drawing) {
+    let fg = |c: Color| Style::new().fg(c);
+    let Some(side) = side else {
+        return;
+    };
+    if area.height < 3 {
+        return;
+    }
+    let installed = side.installed();
+    let (watching, output, ended) = side.output(usize::from(area.height) * 4);
+    let name_of = |id: &str| {
+        installed
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .and_then(|apps| apps.iter().find(|a| a.id == id))
+            .map_or(id.to_owned(), |a| a.name.clone())
+    };
+    // What is watched, to choose another, on the right; Clear on the left.
+    let width = usize::from(area.width);
+    let chosen = watching
+        .as_deref()
+        .map_or("Watch an app…".to_owned(), name_of);
+    let room = width.saturating_sub(14).max(6);
+    let chosen: String = chosen.chars().take(room).collect();
+    let pick = format!(" {chosen} ▾ ");
+    let pick_width = Line::raw(pick.as_str()).width() as u16;
+    let at = Rect::new(
+        area.right().saturating_sub(pick_width),
+        area.y,
+        pick_width.min(area.width),
+        1,
+    );
+    let lit = ui.choosing || ui.hover == Some(Hit::Pick);
+    f.render_widget(
+        Span::styled(pick, fg(TEXT).bg(if lit { SELECTED } else { PAGE })),
+        at,
+    );
+    drawn.hits.push((at, Hit::Pick));
+    let clear = Rect::new(area.x, area.y, 1, 1);
+    f.render_widget(
+        Span::styled(
+            "⊘",
+            fg(if ui.hover == Some(Hit::Clear) {
+                TEXT
+            } else {
+                MUTED
+            }),
+        ),
+        clear,
+    );
+    drawn.hits.push((clear, Hit::Clear));
+    f.render_widget(
+        Span::styled(" App output", fg(MUTED)),
+        Rect::new(area.x + 1, area.y, 11.min(area.width.saturating_sub(1)), 1),
+    );
+    let list = Rect {
+        y: area.y + 2,
+        height: area.height - 2,
+        ..area
+    };
+    if ui.choosing || watching.is_none() {
+        let apps = match installed {
+            None => {
+                let asking = Line::styled("Asking the device for its apps…", fg(FAINT));
+                f.render_widget(asking, list);
+                return;
+            }
+            Some(Err(why)) => {
+                let failed = Paragraph::new(Line::styled(
+                    format!("The apps could not be listed: {why}"),
+                    fg(STOPPED),
+                ))
+                .wrap(Wrap { trim: false });
+                f.render_widget(failed, list);
+                return;
+            }
+            Some(Ok(apps)) => apps,
+        };
+        let rows = usize::from(list.height);
+        let from = ui.scroll.min(apps.len().saturating_sub(rows));
+        for (n, app) in apps.iter().skip(from).take(rows).enumerate() {
+            let at = Rect::new(list.x, list.y + n as u16, list.width, 1);
+            let name: String = app.name.chars().take(width.saturating_sub(2)).collect();
+            let spare = width.saturating_sub(name.chars().count() + 3);
+            let id: String = app.id.chars().take(spare).collect();
+            let line = Line::from(vec![
+                Span::styled(if app.yours { "● " } else { "  " }, fg(color(CHOSEN))),
+                Span::styled(name, fg(TEXT)),
+                Span::styled(format!(" {id}"), fg(FAINT)),
+            ]);
+            let hovered = ui.hover == Some(Hit::Row(drawn.rows.len()));
+            let style = if hovered {
+                Style::new().bg(SELECTED)
+            } else {
+                Style::new()
+            };
+            f.render_widget(Paragraph::new(line).style(style), at);
+            drawn.row(at, app.id.clone());
+        }
+        if apps.is_empty() {
+            f.render_widget(Line::styled("The device lists no apps.", fg(FAINT)), list);
+        }
+        return;
+    }
+    // Its output, each line wrapped, the newest at the bottom.
+    let mut shown: Vec<Line> = vec![];
+    for line in &output {
+        for (n, piece) in lines_of(line, width.saturating_sub(2))
+            .into_iter()
+            .enumerate()
+        {
+            shown.push(if n == 0 {
+                Line::styled(piece, fg(TEXT))
+            } else {
+                Line::styled(format!("  {piece}"), fg(MUTED))
+            });
+        }
+    }
+    let mut say = |text: &str, style: Style| {
+        let lines = lines_of(text, width);
+        shown.extend(lines.into_iter().map(|l| Line::styled(l, style)));
+    };
+    if output.is_empty() {
+        say(
+            "Nothing yet. What the app logs shows here as it runs.",
+            fg(FAINT),
+        );
+    }
+    if let Some(why) = ended {
+        say(&format!("Its output ended: {why}"), fg(STOPPED));
+    }
+    let rows = usize::from(list.height.saturating_sub(1));
+    let skip = shown.len().saturating_sub(rows);
+    let count = output.len();
+    f.render_widget(Paragraph::new(shown.split_off(skip)), list);
+    let messages = format!(
+        "{count} {}",
+        if count == 1 { "message" } else { "messages" }
+    );
+    f.render_widget(
+        Line::styled(messages, fg(FAINT)),
+        Rect::new(list.x, list.bottom() - 1, list.width, 1),
+    );
+}
+
+/// The Network tab: what passes through the machine's tunnel, as Limrun's.
+fn network(f: &mut Frame, about: &About, api: Option<&Arc<Api>>, area: Rect) {
+    let fg = |c: Color| Style::new().fg(c);
+    let Some(api) = api else {
+        return;
+    };
+    let (tunnel, requests) = api.requests();
+    let width = usize::from(area.width);
+    let mut lines: Vec<Line> = vec![];
+    let wrap = |lines: &mut Vec<Line>, text: &str, style: Style| {
+        lines.extend(
+            lines_of(text, width)
+                .into_iter()
+                .map(|l| Line::styled(l, style)),
+        );
+    };
+    match &tunnel {
+        Tunnel::Asking => lines.push(Line::styled("Asking about its tunnel…", fg(FAINT))),
+        Tunnel::Failed(why) => wrap(
+            &mut lines,
+            &format!("Its tunnel could not be asked about: {why}"),
+            fg(STOPPED),
+        ),
+        Tunnel::None => {
+            lines.push(Line::styled(
+                "No tunnel connected",
+                fg(TEXT).add_modifier(Modifier::BOLD),
+            ));
+            lines.push(Line::raw(""));
+            wrap(
+                &mut lines,
+                "No tunnel is running. Start one here to route the device's traffic through this computer and see it here:",
+                fg(MUTED),
+            );
+            lines.push(Line::raw(""));
+            let kind = about.kind.map_or("ios", Kind::lim);
+            wrap(
+                &mut lines,
+                &format!(
+                    "lim {kind} tunnel --selector localhost:8080 --persist --id {}",
+                    about.id
+                ),
+                fg(ACCENT),
+            );
+        }
+        Tunnel::Active {
+            state,
+            selectors,
+            inspecting,
+            ..
+        } => {
+            lines.push(Line::from(vec![
+                Span::styled("Tunnel ", fg(TEXT).add_modifier(Modifier::BOLD)),
+                Span::styled(state.clone(), fg(RUNNING)),
+            ]));
+            if !selectors.is_empty() {
+                wrap(&mut lines, &selectors.join(", "), fg(MUTED));
+            }
+            lines.push(Line::raw(""));
+            if !inspecting {
+                wrap(
+                    &mut lines,
+                    "Network inspection is disabled for this tunnel.",
+                    fg(FAINT),
+                );
+            } else if requests.is_empty() {
+                wrap(&mut lines, "No inspected requests yet.", fg(FAINT));
+            }
+        }
+    }
+    let used = (lines.len() as u16).min(area.height);
+    f.render_widget(Paragraph::new(lines), area);
+    if !matches!(
+        tunnel,
+        Tunnel::Active {
+            inspecting: true,
+            ..
+        }
+    ) || requests.is_empty()
+    {
+        return;
+    }
+    let list = Rect {
+        y: area.y + used,
+        height: area.height.saturating_sub(used + 1),
+        ..area
+    };
+    let shown: Vec<Line> = requests
+        .iter()
+        .skip(requests.len().saturating_sub(list.height.into()))
+        .map(|r| request_line(r, width))
+        .collect();
+    f.render_widget(Paragraph::new(shown), list);
+    let count = requests.len();
+    let said = format!(
+        "{count} {}",
+        if count == 1 { "request" } else { "requests" }
+    );
+    f.render_widget(
+        Line::styled(said, fg(FAINT)),
+        Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
+    );
+}
+
+/// A request in a line: its method, status, where, time and size.
+fn request_line(r: &Request, width: usize) -> Line<'static> {
+    let fg = |c: Color| Style::new().fg(c);
+    let status = r.status.map_or("—".to_owned(), |s| s.to_string());
+    let status_color = match r.status {
+        Some(200..=399) => RUNNING,
+        Some(_) => STOPPED,
+        None => FAINT,
+    };
+    let ms = r.ms.map_or(String::new(), |ms| format!(" {ms:.0} ms"));
+    let size = r
+        .bytes
+        .map_or(String::new(), |b| format!(" {}", bytes(b as f64)));
+    let tail = format!("{ms}{size}");
+    let at = r
+        .url
+        .split_once("://")
+        .map_or(r.url.as_str(), |(_, rest)| rest);
+    let room = width.saturating_sub(r.method.len() + status.len() + tail.len() + 2);
+    let at: String = if at.chars().count() > room {
+        at.chars().take(room.saturating_sub(1)).collect::<String>() + "…"
+    } else {
+        at.to_owned()
+    };
+    Line::from(vec![
+        Span::styled(
+            format!("{} ", r.method),
+            fg(TEXT).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(status, fg(status_color)),
+        Span::styled(format!(" {at}"), fg(TEXT)),
+        Span::styled(tail, fg(MUTED)),
+    ])
+}
+
+fn bytes(n: f64) -> String {
+    if n >= 1024.0 * 1024.0 {
+        format!("{:.1} MB", n / 1024.0 / 1024.0)
+    } else if n >= 1024.0 {
+        format!("{:.1} KB", n / 1024.0)
+    } else {
+        format!("{n:.0} B")
+    }
+}
+
+/// What the Connect tab offers to copy: shown with the token hidden, copied
+/// whole. Limrun's Connect dialog's commands.
+fn commands(about: &About, api: Option<&Arc<Api>>) -> Vec<(&'static str, String, String)> {
+    let Some(reach) = api.and_then(|a| a.reached()) else {
+        return vec![];
+    };
+    let kind = about.kind.map_or("ios", Kind::lim);
+    let quoted = |text: &str| format!("'{}'", text.replace('\'', "'\"'\"'"));
+    let hidden = "'••••'";
+    let line = |token: &str| {
+        let mut said = format!(
+            "lim {kind} set-instance \\\n  --api-url {} \\\n  --token {token}",
+            quoted(&reach.api)
+        );
+        if about.kind == Some(Kind::Android) {
+            if let Some(adb) = &reach.adb {
+                said += &format!(" \\\n  --adb-websocket-url {}", quoted(adb));
+            }
+            said += "\nlim android connect";
+        }
+        said
+    };
+    let mut all = vec![("Command line", line(hidden), line(&quoted(reach.token())))];
+    if let Some(mcp) = &reach.mcp {
+        let agent = |token: &str| {
+            format!(
+                "claude mcp add simulator --transport http \\\n  {} \\\n  --header {token}",
+                quoted(mcp)
+            )
+        };
+        all.push((
+            "Coding agents",
+            agent("'Authorization: Bearer ••••'"),
+            agent(&quoted(&format!("Authorization: Bearer {}", reach.token()))),
+        ));
+    }
+    all
+}
+
+/// The Connect tab: how to use this machine from a terminal or an agent.
+fn connect(
+    f: &mut Frame,
+    (about, ui): (&About, &Ui),
+    api: Option<&Arc<Api>>,
+    area: Rect,
+    drawn: &mut Drawing,
+) {
+    let fg = |c: Color| Style::new().fg(c);
+    let width = usize::from(area.width);
+    let mut y = area.y;
+    let put = |f: &mut Frame, y: &mut u16, line: Line| {
+        if *y < area.bottom() {
+            f.render_widget(line, Rect::new(area.x, *y, area.width, 1));
+        }
+        *y += 1;
+    };
+    let said = |f: &mut Frame, y: &mut u16, text: &str, style: Style| {
+        for piece in lines_of(text, width) {
+            put(f, y, Line::styled(piece, style));
+        }
+    };
+    said(
+        f,
+        &mut y,
+        "Connect your terminal or coding agent to this machine.",
+        fg(MUTED),
+    );
+    let Some(api) = api else {
+        return;
+    };
+    let all = commands(about, Some(api));
+    if all.is_empty() {
+        y += 1;
+        match api.known() {
+            Some(Err(why)) => said(f, &mut y, &format!("lim could not say: {why}"), fg(STOPPED)),
+            _ => said(f, &mut y, "Asking lim…", fg(FAINT)),
+        }
+        return;
+    }
+    let kind = about.kind;
+    for (title, shown, copied) in all {
+        y += 1;
+        said(f, &mut y, title, fg(TEXT).add_modifier(Modifier::BOLD));
+        let about_it = match (title, kind) {
+            ("Command line", Some(Kind::Macos)) => {
+                "Run it once to connect. Subsequent lim macos commands target it."
+            }
+            ("Command line", Some(Kind::Android)) => {
+                "Run it once to connect. The second command opens a tunnel for local ADB."
+            }
+            ("Command line", _) => "Run it once to connect.",
+            _ => "Connect through this machine's MCP server.",
+        };
+        said(f, &mut y, about_it, fg(MUTED));
+        let from = y;
+        let n = drawn.rows.len();
+        let hovered = ui.hover == Some(Hit::Row(n));
+        for piece in shown.lines().flat_map(|l| lines_of(l, width)) {
+            let style = fg(ACCENT).bg(if hovered { SELECTED } else { PANEL });
+            put(f, &mut y, Line::styled(piece, style));
+        }
+        let at = Rect::new(
+            area.x,
+            from,
+            area.width,
+            y.min(area.bottom()).saturating_sub(from),
+        );
+        drawn.row(at, copied);
+    }
+    y += 1;
+    said(f, &mut y, "Click a command to copy it.", fg(FAINT));
+}
+
+/// The Perf tab's one app: its numbers, and charts of its last ten minutes,
+/// as Limrun's Performance tab.
+fn measured(f: &mut Frame, side: Option<&Side>, name: &str, area: Rect, drawn: &mut Drawing) {
+    let fg = |c: Color| Style::new().fg(c);
+    let Some(side) = side else {
+        return;
+    };
+    let (apps, _) = side.apps();
+    let app = apps.into_iter().find(|a| a.name == name);
+    let history = side.history(name);
+    let width = usize::from(area.width);
+    let back = Rect::new(area.x, area.y, 11.min(area.width), 1);
+    f.render_widget(Span::styled("‹ All apps", fg(ACCENT)), back);
+    drawn.hits.push((back, Hit::AllApps));
+    let mut lines = vec![
+        Line::raw(""),
+        Line::styled(name.to_owned(), fg(TEXT).add_modifier(Modifier::BOLD)),
+    ];
+    let Some(app) = app else {
+        lines.push(Line::styled("It is not running.", fg(FAINT)));
+        f.render_widget(Paragraph::new(lines), area);
+        return;
+    };
+    let none = || "—".to_owned();
+    let pair = |lines: &mut Vec<Line>, a: (&str, String), b: (&str, String)| {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(vec![
+            Span::styled(format!("{:<17}", a.0), fg(MUTED)),
+            Span::styled(b.0.to_owned(), fg(MUTED)),
+        ]));
+        lines.push(Line::from(vec![
+            Span::styled(format!("{:<17}", a.1), fg(TEXT)),
+            Span::styled(b.1, fg(TEXT)),
+        ]));
+    };
+    let mb = |m: Option<f64>| m.map_or_else(none, |m| format!("{m:.1} MB"));
+    let rate = |r: Option<f64>| r.map_or_else(none, |r| format!("{}/s", bytes(r)));
+    pair(
+        &mut lines,
+        ("CPU", format!("{:.1}%", app.cpu)),
+        ("Memory", mb(app.memory)),
+    );
+    pair(
+        &mut lines,
+        ("Peak", mb(app.peak)),
+        ("Threads", app.threads.map_or_else(none, |t| t.to_string())),
+    );
+    pair(
+        &mut lines,
+        ("Disk read", rate(app.disk_read)),
+        ("Disk write", rate(app.disk_write)),
+    );
+    let chart = |lines: &mut Vec<Line>, title: &str, values: Vec<f64>, peak: String| {
+        lines.push(Line::raw(""));
+        lines.push(Line::from(vec![
+            Span::styled(title.to_owned(), fg(MUTED)),
+            Span::styled(
+                format!(
+                    "{:>w$}",
+                    peak,
+                    w = width.saturating_sub(title.chars().count())
+                ),
+                fg(FAINT),
+            ),
+        ]));
+        lines.push(Line::styled(spark(&values, width), fg(ACCENT)));
+        let minutes = (values.len() as f64 / 60.0).ceil().max(1.0);
+        lines.push(Line::from(vec![
+            Span::styled(format!("-{minutes:.0}m"), fg(FAINT)),
+            Span::styled(
+                format!("{:>w$}", "now", w = width.saturating_sub(4)),
+                fg(FAINT),
+            ),
+        ]));
+    };
+    let cpu: Vec<f64> = history.iter().map(|h| h.0).collect();
+    let memory: Vec<f64> = history.iter().map(|h| h.1.unwrap_or(0.0)).collect();
+    let top = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
+    chart(
+        &mut lines,
+        "CPU",
+        cpu.clone(),
+        format!("peak {:.0}%", top(&cpu)),
+    );
+    chart(
+        &mut lines,
+        "Memory",
+        memory.clone(),
+        format!("peak {:.0} MB", top(&memory)),
+    );
+    lines.push(Line::raw(""));
+    lines.push(Line::styled("Busiest threads", fg(MUTED)));
+    if app.busiest.is_empty() {
+        lines.push(Line::styled(
+            "No thread is using measurable CPU.",
+            fg(FAINT),
+        ));
+    }
+    for (thread, cpu) in &app.busiest {
+        let name = if thread.is_empty() {
+            "Unnamed thread"
+        } else {
+            thread
+        };
+        let name: String = name.chars().take(width.saturating_sub(8)).collect();
+        lines.push(Line::from(vec![
+            Span::styled(format!("{name:<w$}", w = width.saturating_sub(7)), fg(TEXT)),
+            Span::styled(format!("{cpu:>6.1}%"), fg(TEXT)),
+        ]));
+    }
+    f.render_widget(
+        Paragraph::new(lines),
+        Rect {
+            y: area.y + 1,
+            height: area.height.saturating_sub(1),
+            ..area
+        },
+    );
+}
+
+/// Values as a sparkline `width` wide: the newest at the right, each cell
+/// the mean of the samples it stands for.
+fn spark(values: &[f64], width: usize) -> String {
+    if values.is_empty() || width == 0 {
+        return String::new();
+    }
+    let per = values.len().div_ceil(width);
+    let cells: Vec<f64> = values
+        .rchunks(per)
+        .rev()
+        .map(|c| c.iter().sum::<f64>() / c.len() as f64)
+        .collect();
+    let peak = cells.iter().copied().fold(0.0, f64::max).max(f64::EPSILON);
+    let drawn: String = cells
+        .iter()
+        .map(|v| SPARK[((v / peak) * 7.0).round().clamp(0.0, 7.0) as usize])
+        .collect();
+    format!("{drawn:>width$}")
 }
 
 fn stats(f: &mut Frame, ui: &Ui, seen: &Seen, body: Rect) {
@@ -1929,14 +2668,14 @@ mod tests {
     fn drawn(console: &Console, seen: &Seen) -> ratatui::buffer::Buffer {
         let mut ui = console.ui();
         let mut terminal = Terminal::new(TestBackend::new(ui.size.0, ui.size.1)).unwrap();
-        let mut hits = vec![];
+        let (mut hits, mut rows) = (vec![], vec![]);
         // The frame's own: skipped cells never reach the backend.
         let buffer = terminal
-            .draw(|f| hits = draw(f, &console.about, &ui, seen, None))
+            .draw(|f| (hits, rows) = draw(f, &console.about, &ui, seen, None, None))
             .unwrap()
             .buffer
             .clone();
-        ui.hits = hits;
+        (ui.hits, ui.rows) = (hits, rows);
         buffer
     }
 
@@ -2129,12 +2868,17 @@ mod tests {
         assert_eq!(
             names(&phone),
             [
-                Back, Home, Recents, Rotate, Inspect, Sound, Record, Open, Screenshot, Inspector,
-                Close
+                Back, Home, Recents, Rotate, Inspect, Sound, Record, Open, Screenshot, Connect,
+                Inspector, Close
             ]
         );
         let (iphone, _) = of(Some(Kind::Iphone), (200, 60), None);
         assert!(!names(&iphone).contains(&Back) && names(&iphone).contains(&Inspect));
+        let (mac, _) = of(Some(Kind::Macos), (200, 60), None);
+        assert_eq!(
+            names(&mac),
+            [Sound, Record, Open, Screenshot, Connect, Inspector, Close]
+        );
         let (desktop, _) = of(Some(Kind::Windows), (200, 60), None);
         assert_eq!(
             names(&desktop),
@@ -2147,6 +2891,101 @@ mod tests {
         assert_eq!(
             names(&desktop),
             [Record, Open, Screenshot, Inspector, Close]
+        );
+    }
+
+    #[test]
+    fn each_machine_has_limruns_tabs_and_ours_after() {
+        use Tab::*;
+        let tabs_of = |kind: Option<Kind>| {
+            let (console, _) = of(kind, (200, 60), None);
+            let side = kind.map(|k| Side::new(k, "x"));
+            let ui = console.ui();
+            tabs(&console.about, &ui, side.as_ref())
+        };
+        assert_eq!(
+            tabs_of(Some(Kind::Iphone)),
+            [Console, Events, Network, Perf, Stats, Logs]
+        );
+        assert_eq!(
+            tabs_of(Some(Kind::Android)),
+            [Console, Events, Network, Perf, Stats, Logs]
+        );
+        assert_eq!(
+            tabs_of(Some(Kind::Macos)),
+            [Console, Events, Network, Perf, Stats]
+        );
+        assert_eq!(tabs_of(Some(Kind::Windows)), [Events, Stats]);
+        assert_eq!(tabs_of(None), [Events, Stats]);
+    }
+
+    #[test]
+    fn tabs_that_do_not_fit_go_on_a_second_row() {
+        let (console, _) = console((200, 60));
+        console.ui().inspector = Some(true);
+        laid(&console);
+        // Drawn with a machine's side, so its tabs are all there.
+        let mut ui = console.ui();
+        let side = Side::new(Kind::Iphone, "x");
+        let mut terminal = Terminal::new(TestBackend::new(200, 60)).unwrap();
+        let mut hits = vec![];
+        terminal
+            .draw(|f| (hits, _) = draw(f, &console.about, &ui, &seen(), Some(&side), None))
+            .unwrap();
+        let rows: Vec<u16> = [Tab::Console, Tab::Logs]
+            .iter()
+            .map(|t| hits.iter().find(|(_, h)| *h == Hit::Tab(*t)).unwrap().0.y)
+            .collect();
+        assert_eq!(rows[1], rows[0] + 1, "Logs wraps below Console");
+        ui.hits = hits;
+    }
+
+    #[test]
+    fn connect_shows_limruns_commands_with_the_token_hidden() {
+        let about = About::of(Some(Kind::Android), "android_1");
+        let api = Api::reached_with(
+            Kind::Android,
+            &json!({"status": {"apiUrl": "https://x/i", "endpointWebSocketUrl": "wss://x/s",
+                "token": "secret", "mcpUrl": "https://x/i/mcp", "adbWebSocketUrl": "wss://x/adb"}}),
+        );
+        let all = commands(&about, Some(&api));
+        assert_eq!(all.len(), 2);
+        let (title, shown, copied) = &all[0];
+        assert_eq!(*title, "Command line");
+        assert!(!shown.contains("secret") && shown.contains("••••"));
+        assert_eq!(
+            copied,
+            "lim android set-instance \\\n  --api-url 'https://x/i' \\\n  --token 'secret' \\\n  --adb-websocket-url 'wss://x/adb'\nlim android connect"
+        );
+        let (_, shown, copied) = &all[1];
+        assert!(!shown.contains("secret"));
+        assert!(copied.starts_with("claude mcp add simulator --transport http"));
+        assert!(copied.ends_with("--header 'Authorization: Bearer secret'"));
+    }
+
+    #[test]
+    fn a_sparkline_keeps_the_newest_at_the_right() {
+        assert_eq!(spark(&[0.0, 1.0], 4), "  ▁█");
+        // Six samples in three cells: each the mean of two.
+        assert_eq!(spark(&[0.0, 0.0, 1.0, 1.0, 2.0, 2.0], 3), "▁▅█");
+        assert_eq!(spark(&[], 3), "");
+    }
+
+    #[test]
+    fn a_request_reads_in_a_line() {
+        let request = Request {
+            method: "GET".into(),
+            url: "http://localhost:8080/api/items?page=2".into(),
+            status: Some(200),
+            ms: Some(12.4),
+            bytes: Some(2048),
+        };
+        let line = request_line(&request, 60).to_string();
+        assert_eq!(line, "GET 200 localhost:8080/api/items?page=2 12 ms 2.0 KB");
+        let narrow = request_line(&request, 30).to_string();
+        assert!(
+            narrow.chars().count() <= 30 && narrow.contains('…'),
+            "{narrow}"
         );
     }
 

@@ -312,7 +312,7 @@ fn configuration(said: &Value) -> RtcConfiguration {
     config
 }
 
-fn escape(token: &str) -> String {
+pub(crate) fn escape(token: &str) -> String {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
     token
         .bytes()

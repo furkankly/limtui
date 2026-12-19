@@ -4,10 +4,16 @@ Limrun's console around the picture, as its web page lays it out, less its
 list of machines (a view shows one): a header with the machine's name or
 model, whether it runs, its id where there is room, and buttons (on a phone
 Back and Recents on Android, Home, Rotate, Inspect, Sound, Record, Open;
-then Screenshot, Inspector, Close), an
-inspector (dragged wider by its edge) with the element under the pointer,
-the numbers of each second, the events, the phone's log and its apps' CPU
-and memory, and a footer that takes a web address or an app's path after
+then Screenshot, Connect, Inspector, Close), an
+inspector (dragged wider by its edge) with Limrun's tabs in Limrun's order:
+Console (one app's output, the app chosen from the device's list), Events
+(what is done on the device, by anyone, and limview's own notes), Network
+(the requests a `lim … tunnel` carries), Perf (each app's CPU and memory;
+one app's charts of its last ten minutes, as Limrun's Performance tab),
+Stats; then the phone's whole log, the element under the pointer while
+inspecting, and Connect (Limrun's `set-instance` and `claude mcp add`
+commands, the token hidden on screen and copied whole by a click). Tabs that
+do not fit go on a second row. A footer that takes a web address or an app's path after
 Open. Keys all go to the machine, and a paste is typed on it; the console
 takes the mouse outside the picture. The inspector shows only where the
 picture stays nearly as large beside it, until a click shows or hides it. A build
@@ -55,8 +61,24 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
 - macOS sound, 2026-12-19: Safari played the song; the machine answers with
   audio, but it is silent, in limview ("on, silent") and in Limrun's own
   console alike (its page's audio peaked at 0).
+- Inspector tabs, iPhone, 2026-12-19: Console listed the device's apps and
+  followed Safari (which logs nothing); Events showed an agent's
+  `lim ios open-url` as "Command openUrl http" and a click on the picture
+  as "Tap (568, 842) 65ms"; Network showed the three requests Safari made
+  through `lim ios tunnel --selector localhost:8080` to a server on this
+  computer; Connect copied the `set-instance` command whole, the token
+  never on screen nor in the log. The tabs wrapped to a second row.
+- Android, the same day: `lim android` has no `list-apps`; the device lists
+  its apps itself over its socket (`listApps`), as Limrun's console asks.
+- The stream's token opens none of the machine's API (403 for events, app
+  logs, performance and the tunnel); the machine's token, which `lim get`
+  gives, opens all of them. limview asks `lim` for it and keeps it in
+  memory only.
+- Build machines: Limrun's console lists past builds from the account's
+  API (`listBuildLogs`), which only `lim` holds a key to, and `lim … logs`
+  gives the active or latest build alone; limview shows that one.
 - Not seen: Perf with numbers (it lists only apps you installed, and none
-  was), an app installed for real.
+  was), an app's output with lines in it, an app installed for real.
 
 ## How to get to it (user POV)
 

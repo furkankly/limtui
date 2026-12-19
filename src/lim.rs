@@ -92,6 +92,20 @@ pub fn get(kind: Kind, id: &str) -> Result<Machine, String> {
     Machine::from_record(kind, &record)
 }
 
+/// The machine's API and the token `lim` keeps for it, for what the
+/// stream's token does not open. Never one made in its place.
+pub fn reach(kind: Kind, id: &str) -> Result<crate::api::Reach, String> {
+    let record = lim(&[
+        kind.lim(),
+        "get",
+        id,
+        "--json",
+        "--no-create",
+        "--no-daemon",
+    ])?;
+    crate::api::Reach::from_record(&record)
+}
+
 /// What `lim` says of a machine asked about again, to connect to it again.
 pub enum Again {
     /// It runs, and streams there.

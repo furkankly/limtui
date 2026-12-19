@@ -16,12 +16,33 @@ use crate::lim::Kind;
 const LINES: usize = 1000;
 
 /// One app's latest numbers.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct App {
     pub name: String,
     pub cpu: f64,
     /// In megabytes.
     pub memory: Option<f64>,
+    /// The most memory it has used, in megabytes.
+    pub peak: Option<f64>,
+    pub threads: Option<u64>,
+    /// Bytes a second.
+    pub disk_read: Option<f64>,
+    pub disk_write: Option<f64>,
+    /// Its busiest threads, by name, and their CPU.
+    pub busiest: Vec<(String, f64)>,
+}
+
+/// The seconds of an app's numbers kept, for its charts: ten minutes, as
+/// Limrun's console keeps.
+pub const HISTORY: usize = 600;
+
+/// An app on the device, as `list-apps` names it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Installed {
+    pub id: String,
+    pub name: String,
+    /// Installed by you, not the system's.
+    pub yours: bool,
 }
 
 #[derive(Default)]
@@ -29,7 +50,19 @@ struct Kept {
     logs: VecDeque<String>,
     logging: bool,
     apps: HashMap<String, App>,
+    /// Each app's CPU and memory, a sample a second.
+    history: HashMap<String, VecDeque<(f64, Option<f64>)>>,
     measuring: bool,
+    /// The apps on the device, once asked.
+    installed: Option<Result<Vec<Installed>, String>>,
+    listing: bool,
+    /// The app whose output is followed, and what it said.
+    watching: Option<String>,
+    output: VecDeque<String>,
+    output_ended: Option<String>,
+    /// Which watch is the newest: lines of one before it are not shown.
+    watch: u64,
+    watcher: Option<u32>,
     /// What the last stream said when it ended, when it ended badly.
     logs_ended: Option<String>,
     perf_ended: Option<String>,
@@ -55,6 +88,14 @@ pub struct Side {
     kind: Kind,
     id: String,
     kept: Arc<Mutex<Kept>>,
+    /// The machine's own API, where the device is asked as Limrun's console
+    /// asks it: its apps.
+    api: std::sync::OnceLock<Arc<crate::api::Api>>,
+}
+
+/// Whether Limrun's console has a Console tab of app output for the kind.
+pub fn has_console(kind: Kind) -> bool {
+    kind != Kind::Windows
 }
 
 /// What each kind of machine streams: its log, and its apps' numbers.
@@ -85,7 +126,13 @@ impl Side {
             kind,
             id: id.to_owned(),
             kept: Arc::default(),
+            api: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Asks the device through its own API where it can.
+    pub fn with_api(&self, api: Arc<crate::api::Api>) {
+        let _ = self.api.set(api);
     }
 
     fn kept(&self) -> MutexGuard<'_, Kept> {
@@ -154,6 +201,11 @@ impl Side {
             &args,
             |kept, line| {
                 if let Some(app) = serde_json::from_str(line).ok().as_ref().and_then(sample) {
+                    let history = kept.history.entry(app.name.clone()).or_default();
+                    if history.len() == HISTORY {
+                        history.pop_front();
+                    }
+                    history.push_back((app.cpu, app.memory));
                     kept.apps.insert(app.name.clone(), app);
                 }
             },
@@ -164,12 +216,116 @@ impl Side {
         );
     }
 
+    /// The apps on the device, asked of `lim` once, in the background.
+    pub fn installed(&self) -> Option<Result<Vec<Installed>, String>> {
+        let mut kept = self.kept();
+        if kept.installed.is_none() && !kept.listing {
+            kept.listing = true;
+            let (kind, id, kept) = (self.kind, self.id.clone(), self.kept.clone());
+            let api = self.api.get().cloned();
+            std::thread::spawn(move || {
+                // The device's own list, as Limrun's console asks for it;
+                // else `lim`'s, which Android has none of.
+                let from_device = api.map(|api| api.apps());
+                let apps = match from_device {
+                    Some(Ok(apps)) => Ok(apps),
+                    asked => {
+                        let said = Side::new(kind, &id).run(&["list-apps", "--json"]);
+                        said.and_then(|said| {
+                            let v: Value = serde_json::from_str(&said)
+                                .map_err(|_| "lim's list of apps is unclear".to_owned())?;
+                            Ok(installed(&v))
+                        })
+                        .map_err(|e| match asked {
+                            Some(Err(first)) => first,
+                            _ => e,
+                        })
+                    }
+                };
+                let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+                (kept.installed, kept.listing) = (Some(apps), false);
+            });
+        }
+        kept.installed.clone()
+    }
+
+    /// Follows one app's output, in place of the one followed before.
+    pub fn watch(&self, app: &str) {
+        let watch = {
+            let mut kept = self.kept();
+            if kept.watching.as_deref() == Some(app) && kept.output_ended.is_none() {
+                return;
+            }
+            kept.watch += 1;
+            kept.watching = Some(app.to_owned());
+            kept.output.clear();
+            kept.output_ended = None;
+            if let Some(pid) = kept.watcher.take() {
+                ended_by(&mut kept, pid);
+            }
+            kept.watch
+        };
+        let args = [
+            self.kind.lim(),
+            "app-log",
+            app,
+            "--follow",
+            "--json",
+            "--id",
+            self.id.as_str(),
+        ];
+        let pid = self.stream(
+            &args,
+            move |kept, line| {
+                if kept.watch != watch {
+                    return;
+                }
+                if kept.output.len() == LINES {
+                    kept.output.pop_front();
+                }
+                kept.output.push_back(output_line(line));
+            },
+            move |kept, said| {
+                if kept.watch == watch {
+                    kept.output_ended = Some(said);
+                }
+            },
+        );
+        self.kept().watcher = pid;
+    }
+
+    /// The app followed, its newest lines, and why it ended if it did.
+    pub fn output(&self, count: usize) -> (Option<String>, Vec<String>, Option<String>) {
+        let kept = self.kept();
+        let from = kept.output.len().saturating_sub(count);
+        (
+            kept.watching.clone(),
+            kept.output.iter().skip(from).cloned().collect(),
+            kept.output_ended.clone(),
+        )
+    }
+
+    /// Clears what the followed app said, as Limrun's Clear console does.
+    pub fn clear_output(&self) {
+        self.kept().output.clear();
+    }
+
+    /// An app's CPU and memory, a sample a second, oldest first.
+    pub fn history(&self, app: &str) -> Vec<(f64, Option<f64>)> {
+        self.kept()
+            .history
+            .get(app)
+            .map(|h| h.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Runs a `lim` stream: its process's id, to end it by.
     fn stream(
         &self,
         args: &[&str],
         each: impl Fn(&mut Kept, &str) + Send + 'static,
         ended: impl Fn(&mut Kept, String) + Send + 'static,
-    ) {
+    ) -> Option<u32> {
         let child = lim(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -178,10 +334,11 @@ impl Side {
             Ok(child) => child,
             Err(e) => {
                 ended(&mut self.kept(), format!("could not run lim: {e}"));
-                return;
+                return None;
             }
         };
         let (out, err) = (child.stdout.take(), child.stderr.take());
+        let pid = child.id();
         self.kept().running.push(child);
         let kept = self.kept.clone();
         // Its errors read as they come: a pipe left full would stop it.
@@ -211,6 +368,7 @@ impl Side {
             };
             ended(&mut kept.lock().unwrap_or_else(|e| e.into_inner()), said);
         });
+        Some(pid)
     }
 
     /// The newest log lines, oldest first, and why it ended if it did.
@@ -248,10 +406,7 @@ impl Side {
         } else {
             let said = String::from_utf8_lossy(&out.stderr);
             let last = said.lines().rev().map(plain).find(|l| !l.trim().is_empty());
-            Err(last
-                .unwrap_or_else(|| "lim failed".into())
-                .trim()
-                .to_owned())
+            Err(lims_words(last.as_deref().unwrap_or("lim failed")))
         }
     }
 
@@ -307,6 +462,22 @@ fn lim(args: &[&str]) -> Command {
     command
 }
 
+/// What `lim` said of a failure: the message of its JSON, where it said one.
+fn lims_words(said: &str) -> String {
+    let said = said.trim();
+    serde_json::from_str::<Value>(said)
+        .ok()
+        .and_then(|v| {
+            let error = v.get("error")?;
+            error
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| error.as_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| said.to_owned())
+}
+
 /// What an app's sample says, whatever `lim` names its fields.
 fn sample(v: &Value) -> Option<App> {
     let v = v.get("sample").unwrap_or(v);
@@ -335,6 +506,7 @@ fn sample(v: &Value) -> Option<App> {
         })
     };
     let cpu = number(&["cpu"])?;
+    let exact = |key: &str| object.get(key).and_then(Value::as_f64);
     let memory = number(&["mem", "rss", "footprint"]).map(|m| {
         // Bytes, kilobytes or megabytes: whichever gives a phone's sizes.
         if m > 64.0 * 1024.0 * 1024.0 {
@@ -345,7 +517,88 @@ fn sample(v: &Value) -> Option<App> {
             m
         }
     });
-    Some(App { name, cpu, memory })
+    let megabytes = |b: f64| b / 1024.0 / 1024.0;
+    let busiest = object
+        .get("topThreads")
+        .and_then(Value::as_array)
+        .map(|all| {
+            all.iter()
+                .filter_map(|t| {
+                    let name = t["name"].as_str().unwrap_or("").to_owned();
+                    Some((name, t["cpuPercent"].as_f64()?))
+                })
+                .take(5)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(App {
+        name,
+        cpu,
+        memory,
+        peak: exact("peakFootprintBytes").map(megabytes),
+        threads: object.get("threadCount").and_then(Value::as_u64),
+        disk_read: exact("diskReadBytesPerSecond"),
+        disk_write: exact("diskWriteBytesPerSecond"),
+        busiest,
+    })
+}
+
+/// The apps `list-apps` names, yours first, then by name.
+pub(crate) fn installed(v: &Value) -> Vec<Installed> {
+    let all = v
+        .as_array()
+        .or_else(|| v.get("apps").and_then(Value::as_array))
+        .cloned()
+        .unwrap_or_default();
+    let mut apps: Vec<Installed> = all
+        .iter()
+        .filter_map(|a| {
+            let id = ["bundleId", "packageName", "package", "id"]
+                .iter()
+                .find_map(|k| a.get(*k).and_then(Value::as_str))
+                .or_else(|| a.as_str())?
+                .to_owned();
+            let name = ["name", "label", "displayName"]
+                .iter()
+                .find_map(|k| a.get(*k).and_then(Value::as_str))
+                .filter(|n| !n.is_empty())
+                .unwrap_or(&id)
+                .to_owned();
+            let kind = a["installType"].as_str().unwrap_or("").to_ascii_lowercase();
+            let yours = kind.contains("user") || a["system"] == Value::Bool(false);
+            Some(Installed { id, name, yours })
+        })
+        .collect();
+    apps.sort_by(|a, b| {
+        b.yours
+            .cmp(&a.yours)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+    apps
+}
+
+/// A line of an app's output, from what `app-log --json` prints.
+fn output_line(line: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return plain(line);
+    };
+    let text = ["line", "message", "text", "msg", "log"]
+        .iter()
+        .find_map(|k| v.get(*k).and_then(Value::as_str));
+    match text {
+        Some(text) => plain(text),
+        None if v.is_object() => plain(line),
+        None => plain(v.as_str().unwrap_or(line)),
+    }
+}
+
+/// Ends one stream, by its process's id.
+fn ended_by(kept: &mut Kept, pid: u32) {
+    if let Some(at) = kept.running.iter().position(|c| c.id() == pid) {
+        let mut child = kept.running.remove(at);
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 /// A model's name, wherever `info` puts it.
@@ -433,12 +686,45 @@ mod tests {
             Some(App {
                 name: "com.apple.Maps".into(),
                 cpu: 12.5,
-                memory: Some(150.0)
+                memory: Some(150.0),
+                ..App::default()
             })
         );
+        let app = sample(
+            &json!({"bundleId": "a.b", "cpuPercent": 1.0, "footprintBytes": 1_048_576,
+            "peakFootprintBytes": 2_097_152, "threadCount": 9, "diskReadBytesPerSecond": 10.0,
+            "diskWriteBytesPerSecond": 0.0, "topThreads": [{"name": "main", "cpuPercent": 0.5}]}),
+        )
+        .unwrap();
+        assert_eq!((app.peak, app.threads), (Some(2.0), Some(9)));
+        assert_eq!((app.disk_read, app.disk_write), (Some(10.0), Some(0.0)));
+        assert_eq!(app.busiest, vec![("main".to_owned(), 0.5)]);
         let app = sample(&json!({"package": "com.android.chrome", "cpu": 3.0, "rssKb": 204_800}));
         assert_eq!(app.unwrap().memory, Some(200.0));
         assert_eq!(sample(&json!({"note": "warming up"})), None);
+    }
+
+    #[test]
+    fn the_apps_listed_put_yours_first() {
+        let apps = installed(&json!([
+            {"bundleId": "com.apple.mobilesafari", "name": "Safari", "installType": "System"},
+            {"bundleId": "com.you.app", "name": "zebra", "installType": "User"},
+            {"bundleId": "com.apple.Maps", "name": "Maps", "installType": "System"},
+            {"packageName": "com.android.chrome"}
+        ]));
+        let names: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["zebra", "com.android.chrome", "Maps", "Safari"]);
+        assert!(apps[0].yours && !apps[2].yours);
+    }
+
+    #[test]
+    fn an_apps_output_reads_as_its_lines() {
+        assert_eq!(
+            output_line(r#"{"ts":1,"bundleId":"a","line":"hi\tthere"}"#),
+            "hi  there"
+        );
+        assert_eq!(output_line("plain words"), "plain words");
+        assert_eq!(output_line(r#""quoted""#), "quoted");
     }
 
     #[test]
@@ -478,6 +764,17 @@ mod tests {
             "00:09:59 1234  1234 D Tag: msg"
         );
         assert_eq!(short("}, with animation: true"), "}, with animation: true");
+    }
+
+    #[test]
+    fn lims_failures_read_as_its_words() {
+        assert_eq!(
+            lims_words(
+                r#"{"error":{"code":"CLI_ERROR","message":"command android:list-apps not found"}}"#
+            ),
+            "command android:list-apps not found"
+        );
+        assert_eq!(lims_words(" plain failure "), "plain failure");
     }
 
     #[test]

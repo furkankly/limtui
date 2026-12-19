@@ -3,6 +3,7 @@
 //! It only looks: machines are started and deleted through Limrun, by the
 //! agent or the person, and closing the view leaves the machine running.
 
+mod api;
 mod builder;
 mod clipboard;
 mod console;
@@ -66,8 +67,13 @@ clipboard gets it too; what is copied there comes to this computer's when
 the window is left). A phone has Home, Rotate, Inspect (point at the screen
 to see its elements), Sound, Record (an mp4 where limview runs, saved when
 the view closes) and Open (a web address or an app to install), and Back and
-Recents on Android; the inspector has the phone's log and its apps' CPU and
-memory. An app dropped on the terminal installs. Ctrl+Q or Close closes the
+Recents on Android. The inspector has Limrun's tabs: Console (one app's
+output), Events (what is done on the device, by you or an agent), Network
+(what passes through a lim tunnel), Perf (each app's CPU and memory, with
+charts) and Stats, then the phone's whole log; Connect shows Limrun's
+commands for this machine, a click copying one. For Events, Network and the
+list of apps limview asks lim for the machine's token, as Limrun's console
+uses it; it is kept in memory only. An app dropped on the terminal installs. Ctrl+Q or Close closes the
 view; dragging with Alt held pinches, a second finger mirrored through the
 middle. A lost connection is made again. Closing the view leaves the machine
 running.";
