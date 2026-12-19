@@ -12,11 +12,11 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
-use crate::console::{About, Chrome, Console};
+use crate::console::{About, Chrome, Console, Link, Wire};
 use crate::control::{self, Action};
 use crate::input::{self, Input};
 use crate::journal::Journal;
-use crate::lim::{Kind, Machine};
+use crate::lim::{self, Kind, Machine};
 use crate::pipe::{self, Said};
 use crate::screen::{self, Out, Screen};
 use crate::{demo, link, peer};
@@ -89,12 +89,17 @@ async fn watch(
     let clock = machine.is_none().then(demo::Clock::new);
     let kind = machine.map(|m| m.kind);
     let screen = Arc::new(Screen::new(clock.as_ref().map(|c| c.probe()), out, kind)?);
-    let (tx, rx) = unbounded_channel();
+    let (tx, mut rx) = unbounded_channel();
+    let (asks, mut asked) = unbounded_channel();
     // The test screen takes what an iPhone does.
     let takes = kind.unwrap_or(Kind::Iphone);
     let console = (console && out == Out::Terminal).then(|| {
         let about = About::of(kind, machine.map_or("demo", |m| m.id.as_str()));
-        Console::start(screen.clone(), log.clone(), about)
+        let wire = Wire {
+            control: tx.clone(),
+            asks,
+        };
+        Console::start(screen.clone(), log.clone(), about, Some(wire))
     });
     shown
         .lock()
@@ -108,21 +113,81 @@ async fn watch(
         .as_str(),
     );
     match out {
-        Out::Terminal => listen(screen.clone(), console, takes, tx, quit),
+        Out::Terminal => listen(screen.clone(), console.clone(), takes, tx, quit),
         Out::Pipe => listen_to_host(screen.clone(), takes, tx, quit),
     }
     let ticker = tokio::spawn(numbers(screen.clone(), clock.clone(), log.clone()));
     let result = match (machine, clock) {
         (Some(machine), _) => {
-            let log = log.clone();
-            let say = move |line: String| log.note(&line);
-            link::run(&machine.url, &machine.token, &screen, rx, say).await
+            let told = console.clone();
+            let heard = move |message: &serde_json::Value| {
+                if let Some(console) = &told {
+                    console.heard(message);
+                }
+            };
+            keep_up(
+                machine,
+                &screen,
+                &mut rx,
+                &mut asked,
+                &heard,
+                console.as_ref(),
+                log,
+            )
+            .await
         }
         (None, Some(clock)) => pretend(&screen, clock, rx, log).await,
         (None, None) => Ok(()),
     };
     ticker.abort();
     result
+}
+
+/// The most times a lost connection is made again before giving up.
+const TRIES: u32 = 6;
+
+/// Plays the machine, and connects again when the connection is lost after
+/// it played, as long as the machine runs.
+async fn keep_up(
+    machine: &Machine,
+    screen: &Arc<Screen>,
+    input: &mut UnboundedReceiver<Vec<u8>>,
+    asks: &mut UnboundedReceiver<serde_json::Value>,
+    heard: &(dyn Fn(&serde_json::Value) + Sync),
+    console: Option<&Arc<Console>>,
+    log: &Log,
+) -> Result<(), String> {
+    let (mut url, mut token) = (machine.url.clone(), machine.token.clone());
+    let mut tries = 0;
+    loop {
+        let said = log.clone();
+        let say = move |line: String| said.note(&line);
+        let ended = match link::run(&url, &token, screen, input, asks, heard, say).await {
+            Ok(()) => return Ok(()),
+            Err(ended) => ended,
+        };
+        if ended.played {
+            tries = 0;
+        } else if tries == 0 {
+            // It never played: nothing to go back to.
+            return Err(ended.why);
+        }
+        tries += 1;
+        if tries > TRIES {
+            return Err(ended.why);
+        }
+        log.note(&format!("connection lost: {}; connecting again", ended.why));
+        if let Some(console) = console {
+            console.link(Link::Reconnecting);
+        }
+        tokio::time::sleep(Duration::from_secs(1 << (tries - 1).min(4))).await;
+        // Only to a machine that still runs, and wherever it streams now.
+        let (kind, id) = (machine.kind, machine.id.clone());
+        let now = tokio::task::spawn_blocking(move || lim::get(kind, &id))
+            .await
+            .map_err(|e| e.to_string())??;
+        (url, token) = (now.url, now.token);
+    }
 }
 
 /// Joins the viewer and the pretend phone directly.
@@ -157,6 +222,7 @@ async fn pretend(
                 peer::Event::Candidate(c) => device.pc.add_ice_candidate(c).await.map_err(peer::text)?,
                 peer::Event::State(s) => log.note(&format!("connection {s:?}")),
                 peer::Event::Control(s) => log.note(&format!("control {s:?}")),
+                peer::Event::Said(_) => {}
             },
             Some(c) = theirs.recv() => viewer.pc.add_ice_candidate(c).await.map_err(peer::text)?,
             Some(m) = received.recv() => log.quiet(&format!("device got {m:?}")),
@@ -189,6 +255,14 @@ fn listen(
                 _ => return,
             }
             for input in input::parse(&mut bytes) {
+                // The footer's prompt, while open, takes what is typed.
+                let typed = matches!(
+                    input,
+                    Input::Text(_) | Input::Paste(_) | Input::Key(_) | Input::Control(_)
+                );
+                if typed && console.as_ref().is_some_and(|c| c.key(&input)) {
+                    continue;
+                }
                 let messages = match input {
                     Input::Quit => return,
                     Input::Shown(answer) => {
@@ -199,8 +273,28 @@ fn listen(
                         screen.mouse_in_pixels(on);
                         continue;
                     }
+                    Input::Focus(here) => {
+                        if let (false, Some(console)) = (here, &console) {
+                            console.left();
+                        }
+                        continue;
+                    }
                     Input::Text(text) if desktop => typed_on_desktop(&text),
                     Input::Text(text) => vec![control::typed(&text)],
+                    Input::Paste(text) => {
+                        // A file dropped on the terminal may be installed.
+                        let left = match &console {
+                            Some(console) => console.paste(&text),
+                            None => Some(text),
+                        };
+                        match left {
+                            None => vec![],
+                            Some(text) if desktop => typed_on_desktop(&text),
+                            // Typed: Limrun's clipboard message closes a
+                            // phone's control channel.
+                            Some(text) => vec![control::typed(&text)],
+                        }
+                    }
                     Input::Key(key) if desktop => control::desktop_key(key.desktop(), &[]),
                     Input::Key(key) => control::key(key.phone()).to_vec(),
                     Input::Control(c) if desktop => match control::us_key(c) {
@@ -217,7 +311,8 @@ fn listen(
                         // A press or a pinch on the picture keeps the mouse
                         // the machine's till its button comes up.
                         let chrome = console.as_ref().map_or(Chrome::Picture, |c| {
-                            c.mouse(code, screen.cell(x, y), released, held.buttons != 0)
+                            let part = screen.part(x, y);
+                            c.mouse(code, screen.cell(x, y), released, held.buttons != 0, part)
                         });
                         match chrome {
                             Chrome::Picture => {

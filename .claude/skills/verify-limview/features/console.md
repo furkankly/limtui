@@ -1,12 +1,17 @@
 # The console
 
 Limrun's console around the picture, as its web page lays it out: a sidebar
-naming the machine, a header with its name, whether it runs, and buttons
-(Home on a phone, Screenshot, Sidebar, Inspector, Close), an inspector with
-the numbers of each second and the events, and a footer. Keys all go to the
-machine; the console takes the mouse outside the picture. A panel shows only
-where the picture stays nearly as large beside it, until a click shows or
-hides it. `--plain` draws the picture alone.
+naming the machine and its model, a header with its name, whether it runs,
+and buttons (on a phone Back and Recents on Android, Home, Rotate, Inspect,
+Sound, Record, Open; then Screenshot, Sidebar, Inspector, Close), an
+inspector (dragged wider by its edge) with the element under the pointer,
+the numbers of each second, the events, the phone's log and its apps' CPU
+and memory, and a footer that takes a web address or an app's path after
+Open. Keys all go to the machine, and a paste is typed on it; the console
+takes the mouse outside the picture. A panel shows only where the picture
+stays nearly as large beside it, until a click shows or hides it. A build
+machine (`xcode_…`, `gradle_…`) shows its state and its log instead.
+`--plain` draws the picture alone.
 
 ## Sub-features
 
@@ -19,6 +24,20 @@ hides it. `--plain` draws the picture alone.
 - `console-taps` a tap on the picture still reaches the device.
 - `console-close` Close ends the view.
 - `plain-fills` with `--plain` the picture has all of the terminal.
+
+Checked by hand on real machines, 2026-12-19 (each deleted after):
+
+- iPhone: model, Sound, Logs, Open a web address, Inspect (hover and choose),
+  Record, a broken app's install error, a lost connection made again,
+  Rotate (the picture turned and touches landing on the turned screen), the
+  clipboard both ways (`lim ios clipboard`, read when the window is left).
+- Android: Inspect, Logs, Back, Home, Recents, Rotate both ways, Open,
+  typing. Android closes the control channel at Limrun's clipboard and
+  rotate messages: limview types pastes and turns it by its own setting.
+- Gradle build machine: its details, a command's log as it ran, and its
+  state when deleted.
+- Not seen: Perf with numbers (it lists only apps you installed, and none
+  was), sound heard, an app installed for real.
 
 ## How to get to it (user POV)
 

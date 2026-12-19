@@ -20,6 +20,8 @@ pub enum Event {
     Candidate(IceCandidate),
     State(PeerConnectionState),
     Control(DataChannelState),
+    /// What the machine sends on the control channel.
+    Said(Vec<u8>),
 }
 
 pub struct Viewer {
@@ -62,6 +64,17 @@ impl Viewer {
             });
         })));
 
+        // The machine's sound, first as Limrun's own viewer asks for it. It
+        // plays once the console turns it on.
+        pc.add_transceiver_for_media(
+            MediaType::Audio,
+            RtpTransceiverInit {
+                direction: RtpTransceiverDirection::RecvOnly,
+                stream_ids: vec![],
+                send_encodings: vec![],
+            },
+        )
+        .map_err(text)?;
         let video = pc
             .add_transceiver_for_media(
                 MediaType::Video,
@@ -89,6 +102,10 @@ impl Viewer {
         let tx = events.clone();
         control.on_state_change(Some(Box::new(move |s| {
             let _ = tx.send(Event::Control(s));
+        })));
+        let tx = events.clone();
+        control.on_message(Some(Box::new(move |m| {
+            let _ = tx.send(Event::Said(m.data.to_vec()));
         })));
         Ok(Self { pc, control })
     }

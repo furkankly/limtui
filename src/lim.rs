@@ -57,6 +57,12 @@ pub struct Machine {
 impl Machine {
     fn from_record(kind: Kind, record: &Value) -> Result<Self, String> {
         let record = record.get("instance").unwrap_or(record);
+        let said = |path: &str| record.pointer(path).and_then(Value::as_str);
+        if let Some(state @ ("terminated" | "terminating" | "stopped")) = said("/status/state") {
+            let why =
+                said("/status/terminationReason").map_or(String::new(), |r| format!(" ({r})"));
+            return Err(format!("the {} machine has {state}{why}", kind.name()));
+        }
         let text = |path: &str| {
             record
                 .pointer(path)

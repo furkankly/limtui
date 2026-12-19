@@ -275,6 +275,18 @@ def input(run):
         run.check("quit-restores", restored)
 
 
+# What limview may ask `lim` of a machine unbidden: where it streams, what
+# it is (the console's model name), and an iPhone's clipboard, read to know
+# what was there before. Never to make, stop or change one.
+ASKS = {"get", "info", "clipboard get"}
+
+
+def verb(asked):
+    """`ios clipboard get --id x` is "clipboard get"; `ios get x` is "get"."""
+    words = asked.split()
+    return " ".join(words[1:3]) if words[1] == "clipboard" else words[1]
+
+
 def machines(run):
     """How a machine is found, and that limview only looks: it never starts or
     deletes one, however it ends. `lim` is a stand-in, so this costs nothing."""
@@ -289,10 +301,11 @@ def machines(run):
         (run.stand_in / "url").write_text(url)
 
     def only_got():
-        verbs = {a.split()[1] for a in asked()}
-        assert verbs <= {"get"}, f"it did more than ask: {asked()}"
+        verbs = {verb(a) for a in asked()}
+        assert verbs <= ASKS, f"it did more than ask: {asked()}"
         for a in asked():
-            assert "--no-create" in a, f"lim may make a machine in its place: {a}"
+            # A machine named with --id is never replaced.
+            assert "--no-create" in a or "--id" in a.split(), f"lim may make a machine in its place: {a}"
 
     env = {"STAND_IN": str(run.stand_in), "PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}"}
     ID = "ios_standin_01"

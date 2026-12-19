@@ -3,11 +3,13 @@
 //! its numbers and events, and a footer. Drawn with ratatui, each draw
 //! written in one go beside the picture, which is drawn in the stage.
 //!
-//! Keys all go to the machine; the console takes the mouse outside the
-//! picture. Panels hide when the terminal is too narrow for them.
+//! Keys all go to the machine, but for the footer's prompt when it is open;
+//! the console takes the mouse outside the picture, and on it while
+//! inspecting. Panels hide when the terminal is too narrow for them.
 
 use std::collections::VecDeque;
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -20,24 +22,32 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
+use serde_json::{Value, json};
+use tokio::sync::mpsc::UnboundedSender;
 
+use crate::control;
+use crate::input::{Input, Key};
+use crate::inspect::{self, Tree};
 use crate::journal::{self, Event, Journal};
 use crate::lim::Kind;
-use crate::screen::{self, Screen, Stage};
+use crate::screen::{self, Mark, Screen, Stage};
+use crate::side::Side;
 
 // The console's look: a warm light page, white panels, Limrun's orange.
-const PAGE: Color = Color::Rgb(0xF5, 0xF4, 0xF0);
-const PANEL: Color = Color::Rgb(0xFF, 0xFF, 0xFF);
-const STAGE: (u8, u8, u8) = (0xEF, 0xED, 0xE8);
-const LINE: Color = Color::Rgb(0xE3, 0xE0, 0xD8);
-const TEXT: Color = Color::Rgb(0x1B, 0x1B, 0x1B);
-const MUTED: Color = Color::Rgb(0x6E, 0x6B, 0x66);
-const FAINT: Color = Color::Rgb(0xA2, 0x9F, 0x98);
-const ACCENT: Color = Color::Rgb(0xF0, 0x59, 0x2A);
-const RUNNING: Color = Color::Rgb(0x1E, 0x9E, 0x5A);
-const WAITING: Color = Color::Rgb(0xC9, 0x8A, 0x12);
-const STOPPED: Color = Color::Rgb(0xC0, 0x39, 0x2B);
+pub(crate) const PAGE: Color = Color::Rgb(0xF5, 0xF4, 0xF0);
+pub(crate) const PANEL: Color = Color::Rgb(0xFF, 0xFF, 0xFF);
+pub(crate) const STAGE: (u8, u8, u8) = (0xEF, 0xED, 0xE8);
+pub(crate) const LINE: Color = Color::Rgb(0xE3, 0xE0, 0xD8);
+pub(crate) const TEXT: Color = Color::Rgb(0x1B, 0x1B, 0x1B);
+pub(crate) const MUTED: Color = Color::Rgb(0x6E, 0x6B, 0x66);
+pub(crate) const FAINT: Color = Color::Rgb(0xA2, 0x9F, 0x98);
+pub(crate) const ACCENT: Color = Color::Rgb(0xF0, 0x59, 0x2A);
+pub(crate) const RUNNING: Color = Color::Rgb(0x1E, 0x9E, 0x5A);
+pub(crate) const WAITING: Color = Color::Rgb(0xC9, 0x8A, 0x12);
+pub(crate) const STOPPED: Color = Color::Rgb(0xC0, 0x39, 0x2B);
 const SELECTED: Color = Color::Rgb(0xE9, 0xE6, 0xDF);
+/// The inspector's chosen element, beside the accent of the one pointed at.
+const CHOSEN: (u8, u8, u8) = (0x2F, 0x6F, 0xEB);
 
 const SIDEBAR: u16 = 24;
 const INSPECTOR: u16 = 38;
@@ -48,13 +58,17 @@ const SIDEBAR_FROM: u16 = 110;
 const INSPECTOR_FROM: u16 = 90;
 /// Below these there is no console, only the picture.
 const SMALLEST: (u16, u16) = (40, 14);
+/// The inspector's narrowest, when dragged.
+const NARROWEST: u16 = 30;
 /// The seconds the Stats tab shows.
 const SECONDS: usize = 30;
+/// How often the inspector asks for the screen's elements.
+const READ_TREE: Duration = Duration::from_millis(1500);
 /// How long the footer says what was done.
 const FLASH: Duration = Duration::from_secs(4);
 const SPARK: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
-fn color((r, g, b): (u8, u8, u8)) -> Color {
+pub(crate) fn color((r, g, b): (u8, u8, u8)) -> Color {
     Color::Rgb(r, g, b)
 }
 
@@ -64,6 +78,8 @@ pub struct About {
     pub name: &'static str,
     pub id: String,
     pub home: bool,
+    /// None is the test screen.
+    pub kind: Option<Kind>,
 }
 
 impl About {
@@ -80,25 +96,83 @@ impl About {
             name,
             id: id.to_owned(),
             home,
+            kind,
         }
+    }
+
+    fn phone(&self) -> bool {
+        matches!(self.kind, Some(Kind::Iphone | Kind::Android))
+    }
+
+    /// What the footer's prompt installs, by the end of a file's name.
+    fn installs(&self, path: &Path) -> bool {
+        let name = path.to_string_lossy().to_ascii_lowercase();
+        let ends: &[&str] = match self.kind {
+            Some(Kind::Iphone) => &[".ipa", ".app", ".zip", ".tar.gz"],
+            Some(Kind::Android) => &[".apk", ".apks"],
+            Some(Kind::Macos) => &[".app", ".dmg", ".pkg", ".zip"],
+            Some(Kind::Windows) => &[".exe", ".msi", ".msix", ".appx", ".zip"],
+            None => &[],
+        };
+        ends.iter()
+            .any(|end| name.trim_end_matches('/').ends_with(end))
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tab {
+    Element,
     Stats,
     Events,
+    Logs,
+    Perf,
+}
+
+impl Tab {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Element => "Element",
+            Self::Stats => "Stats",
+            Self::Events => "Events",
+            Self::Logs => "Logs",
+            Self::Perf => "Perf",
+        }
+    }
 }
 
 /// What can be clicked.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
+    Back,
     Home,
+    Recents,
+    Rotate,
+    Inspect,
+    Sound,
+    Record,
+    Open,
     Screenshot,
     Sidebar,
     Inspector,
     Close,
     Tab(Tab),
+    /// The inspector's edge, dragged to size it.
+    Edge,
+}
+
+/// How the console reaches the machine: its control channel, and its
+/// signalling socket.
+pub struct Wire {
+    pub control: UnboundedSender<Vec<u8>>,
+    pub asks: UnboundedSender<Value>,
+}
+
+/// Where the connection is, as the header says it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Link {
+    Connecting,
+    Running,
+    Reconnecting,
 }
 
 /// What the mouse did, for the player.
@@ -125,7 +199,8 @@ struct Parts {
     footer: Rect,
 }
 
-fn parts(area: Rect, sidebar: bool, inspector: bool) -> Parts {
+/// `inspector`: its width, or 0 for none.
+fn parts(area: Rect, sidebar: bool, inspector: u16) -> Parts {
     if area.width < SMALLEST.0 || area.height < SMALLEST.1 {
         return Parts {
             stage: area,
@@ -138,8 +213,8 @@ fn parts(area: Rect, sidebar: bool, inspector: bool) -> Parts {
     } else {
         0
     };
-    let inspect = if inspector && area.width >= INSPECTOR_FROM {
-        INSPECTOR
+    let inspect = if inspector > 0 && area.width >= INSPECTOR_FROM {
+        inspector.min(area.width / 2)
     } else {
         0
     };
@@ -189,14 +264,21 @@ const GIVEN_UP: f64 = 0.1;
 
 /// The parts, with each panel shown as asked or, where not asked, where the
 /// picture stays nearly as large beside it. The inspector is wanted first.
-fn arrange(area: Rect, sidebar: Option<bool>, inspector: Option<bool>, fit: Option<Fit>) -> Parts {
-    let largest = parts(area, false, false).picture;
+fn arrange(
+    area: Rect,
+    sidebar: Option<bool>,
+    inspector: Option<bool>,
+    width: u16,
+    fit: Option<Fit>,
+) -> Parts {
+    let largest = parts(area, false, 0).picture;
     let keeps = |p: Parts| {
         fit.is_none_or(|fit| fit.scale(p.picture) >= (1.0 - GIVEN_UP) * fit.scale(largest))
     };
-    let inspector = inspector.unwrap_or_else(|| keeps(parts(area, false, true)));
-    let sidebar = sidebar.unwrap_or_else(|| keeps(parts(area, true, inspector)));
-    parts(area, sidebar, inspector)
+    let inspector = inspector.unwrap_or_else(|| keeps(parts(area, false, width)));
+    let width = if inspector { width } else { 0 };
+    let sidebar = sidebar.unwrap_or_else(|| keeps(parts(area, true, width)));
+    parts(area, sidebar, width)
 }
 
 /// A second's numbers.
@@ -221,8 +303,74 @@ struct Ui {
     seconds: VecDeque<Second>,
     /// Said in the footer for a while, in place of the hint.
     flash: Option<(String, Instant)>,
+    /// Said in the footer till it is done: "Installing Maps.ipa…".
+    busy: Option<String>,
     parts: Parts,
     hits: Vec<(Rect, Hit)>,
+    inspector_width: u16,
+    /// The inspector's edge is being dragged.
+    sizing: bool,
+    link: Link,
+    /// The pictures shown when the connection was lost: more mean it is back.
+    shown_when_lost: Option<u64>,
+    /// The device's model, once the machine says it.
+    model: Option<String>,
+    sound: bool,
+    /// On its side, as Android was last turned.
+    turned: bool,
+    /// Since when, while a recording runs.
+    recording: Option<Instant>,
+    /// A recording starting or stopping.
+    recorder_busy: bool,
+    /// The footer's prompt, while open, and what is typed in it.
+    prompt: Option<String>,
+    inspect: Inspecting,
+}
+
+#[derive(Default)]
+struct Inspecting {
+    on: bool,
+    tree: Option<Tree>,
+    error: Option<String>,
+    read_at: Option<Instant>,
+    asked_at: Option<Instant>,
+    asked: u64,
+    /// Where the mouse is on the device's screen, in parts of it.
+    pointer: Option<(f64, f64)>,
+    hovered: Option<usize>,
+    chosen: Option<usize>,
+}
+
+impl Inspecting {
+    /// The element under the pointer, in the tree read last.
+    fn hover(&mut self) {
+        self.hovered = match (&self.tree, self.pointer) {
+            (Some(tree), Some((x, y))) => tree.at(x * tree.screen.0, y * tree.screen.1),
+            _ => None,
+        };
+    }
+
+    fn marks(&self) -> Vec<Mark> {
+        let Some(tree) = &self.tree else {
+            return vec![];
+        };
+        let (w, h) = tree.screen;
+        let mark = |i: usize, color, filled| {
+            let f = tree.elements.get(i)?.frame;
+            Some(Mark {
+                left: f.x / w,
+                top: f.y / h,
+                width: f.width / w,
+                height: f.height / h,
+                color,
+                filled,
+            })
+        };
+        let accent = (0xF0, 0x59, 0x2A);
+        let chosen = self.chosen.and_then(|i| mark(i, CHOSEN, false));
+        let hovered = self.hovered.and_then(|i| mark(i, accent, true));
+        chosen.into_iter().chain(hovered).collect()
+    }
 }
 
 /// What a draw shows besides the console's own state.
@@ -236,6 +384,8 @@ struct Seen {
 enum Ask {
     Redraw,
     Screenshot,
+    /// The inspector's boxes changed.
+    Marks,
 }
 
 pub struct Console {
@@ -244,11 +394,17 @@ pub struct Console {
     asks: Sender<Ask>,
     /// Set once the view closes: nothing is drawn after.
     stopped: Mutex<bool>,
+    wire: Option<Wire>,
+    /// What `lim` does for it. None for the test screen.
+    side: Option<Arc<Side>>,
+    journal: Arc<Journal>,
+    /// An iPhone's clipboard as last seen.
+    clipboard: Mutex<Option<String>>,
 }
 
 /// What ratatui writes, held and written to the terminal in one go when it
 /// flushes, so no picture lands in the middle of it.
-struct Held(Vec<u8>);
+pub(crate) struct Held(pub(crate) Vec<u8>);
 
 impl Write for Held {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -272,10 +428,35 @@ type Drawn = Terminal<CrosstermBackend<Held>>;
 impl Console {
     /// Draws the console and gives the screen its stage, so the first
     /// picture is drawn there; then keeps it drawn.
-    pub fn start(screen: Arc<Screen>, journal: Arc<Journal>, about: About) -> Arc<Self> {
+    pub fn start(
+        screen: Arc<Screen>,
+        journal: Arc<Journal>,
+        about: About,
+        wire: Option<Wire>,
+    ) -> Arc<Self> {
         let size = screen::size().unwrap_or((80, 24));
         let (asks, asked) = channel();
-        let console = Arc::new(Self::new(about, size, asks));
+        let side = about.kind.map(|kind| Arc::new(Side::new(kind, &about.id)));
+        let console = Arc::new(Self::new(about, size, asks, wire, side, journal.clone()));
+        if let Some(side) = console.side.clone() {
+            let told = console.clone();
+            std::thread::spawn(move || {
+                if let Some(model) = side.model() {
+                    told.ui().model = Some(model);
+                    let _ = told.asks.send(Ask::Redraw);
+                }
+                // What an iPhone's clipboard holds already is not copied.
+                if told.about.kind == Some(Kind::Iphone)
+                    && let Ok(text) = side.run(&["clipboard", "get"])
+                {
+                    let text = text.strip_suffix('\n').unwrap_or(&text).to_owned();
+                    told.clipboard
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_or_insert(text);
+                }
+            });
+        }
         let area = Rect::new(0, 0, size.0, size.1);
         let terminal = Terminal::with_options(
             CrosstermBackend::new(Held(vec![])),
@@ -291,10 +472,21 @@ impl Console {
         console
     }
 
-    fn new(about: About, size: (u16, u16), asks: Sender<Ask>) -> Self {
+    fn new(
+        about: About,
+        size: (u16, u16),
+        asks: Sender<Ask>,
+        wire: Option<Wire>,
+        side: Option<Arc<Side>>,
+        journal: Arc<Journal>,
+    ) -> Self {
         let area = Rect::new(0, 0, size.0, size.1);
         Self {
             about,
+            wire,
+            side,
+            journal,
+            clipboard: Mutex::new(None),
             ui: Mutex::new(Ui {
                 size,
                 sidebar: None,
@@ -305,8 +497,20 @@ impl Console {
                 picturing: false,
                 seconds: VecDeque::new(),
                 flash: None,
-                parts: parts(area, true, true),
+                busy: None,
+                parts: parts(area, true, INSPECTOR),
                 hits: vec![],
+                inspector_width: INSPECTOR,
+                sizing: false,
+                link: Link::Connecting,
+                shown_when_lost: None,
+                model: None,
+                sound: false,
+                turned: false,
+                recording: None,
+                recorder_busy: false,
+                prompt: None,
+                inspect: Inspecting::default(),
             }),
             asks,
             stopped: Mutex::new(false),
@@ -317,19 +521,353 @@ impl Console {
         self.ui.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Draws nothing more: the view is closing.
+    /// Draws nothing more: the view is closing. A recording still running
+    /// goes on, on the machine.
     pub fn stop(&self) {
         *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        if let Some(side) = &self.side {
+            side.stop();
+        }
     }
 
-    /// The mouse at a cell. `dragging`: a button went down on the picture,
-    /// and the machine has the mouse till it comes up.
+    fn redraw(&self) {
+        let _ = self.asks.send(Ask::Redraw);
+    }
+
+    /// Says something in the footer for a while, and in the events.
+    fn flash(&self, said: &str) {
+        let mut chars = said.chars();
+        let first = chars.next().map(|c| c.to_lowercase().to_string());
+        self.journal
+            .note(&(first.unwrap_or_default() + chars.as_str()));
+        self.ui().flash = Some((said.to_owned(), Instant::now()));
+        self.redraw();
+    }
+
+    fn control(&self, message: Vec<u8>) {
+        if let Some(wire) = &self.wire {
+            let _ = wire.control.send(message);
+        }
+    }
+
+    fn ask(&self, message: Value) {
+        if let Some(wire) = &self.wire {
+            let _ = wire.asks.send(message);
+        }
+    }
+
+    /// Where the connection is.
+    pub fn link(&self, link: Link) {
+        let mut ui = self.ui();
+        if ui.link != link {
+            ui.link = link;
+            ui.shown_when_lost = None;
+            drop(ui);
+            self.redraw();
+        }
+    }
+
+    /// What the machine says besides the connection's own.
+    pub fn heard(self: &Arc<Self>, message: &Value) {
+        if let Some(answer) = inspect::answer(message) {
+            let mut ui = self.ui();
+            let inspect = &mut ui.inspect;
+            if !inspect.on {
+                return;
+            }
+            match answer {
+                Ok(tree) => {
+                    // The same element chosen, where it still is.
+                    let chosen = inspect
+                        .chosen
+                        .and_then(|i| inspect.tree.as_ref()?.elements.get(i).cloned());
+                    inspect.chosen = chosen.and_then(|c| {
+                        tree.elements
+                            .iter()
+                            .position(|e| e.frame == c.frame && e.label == c.label)
+                    });
+                    (inspect.tree, inspect.error) = (Some(tree), None);
+                    inspect.read_at = Some(Instant::now());
+                    inspect.hover();
+                }
+                Err(why) => inspect.error = Some(why),
+            }
+            drop(ui);
+            let _ = self.asks.send(Ask::Marks);
+            return;
+        }
+        if message["type"] == "clipboardChanged"
+            && let Some(text) = message["text"].as_str()
+            && screen::copy(text)
+        {
+            self.flash("Copied from the device's clipboard");
+        }
+    }
+
+    /// Keys, while the footer's prompt is open: whether it took them.
+    pub fn key(self: &Arc<Self>, input: &Input) -> bool {
+        let mut ui = self.ui();
+        let Some(prompt) = ui.prompt.as_mut() else {
+            return false;
+        };
+        match input {
+            Input::Text(text) => prompt.push_str(text),
+            Input::Paste(text) => prompt.push_str(text.lines().next().unwrap_or("")),
+            Input::Key(Key::Backspace) => {
+                prompt.pop();
+            }
+            Input::Control('u') => prompt.clear(),
+            Input::Key(Key::Escape) => ui.prompt = None,
+            Input::Key(Key::Enter) => {
+                let said = ui.prompt.take().unwrap_or_default();
+                drop(ui);
+                self.open(&said);
+                self.redraw();
+                return true;
+            }
+            _ => {}
+        }
+        drop(ui);
+        self.redraw();
+        true
+    }
+
+    /// Something pasted: taken when the prompt is open, or when it is a
+    /// file this machine installs, dropped on the terminal. What is left is
+    /// the machine's, to type; an iPhone's clipboard gets it too.
+    pub fn paste(self: &Arc<Self>, text: &str) -> Option<String> {
+        if self.ui().prompt.is_some() {
+            self.key(&Input::Paste(text.to_owned()));
+            return None;
+        }
+        match dropped(text).filter(|p| p.exists()) {
+            Some(path) if self.about.installs(&path) => {
+                self.install(path);
+                None
+            }
+            _ => {
+                if let (Some(Kind::Iphone), Some(side)) = (self.about.kind, self.side.clone()) {
+                    *self.clipboard.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(text.to_owned());
+                    let text = text.to_owned();
+                    std::thread::spawn(move || {
+                        side.run(&["clipboard", "set", "--", text.as_str()])
+                    });
+                }
+                Some(text.to_owned())
+            }
+        }
+    }
+
+    /// The terminal's window lost the front: what was copied on an iPhone
+    /// since is copied here too, to be pasted elsewhere. An iPhone says
+    /// nothing of its clipboard by itself.
+    pub fn left(self: &Arc<Self>) {
+        let (Some(Kind::Iphone), Some(side)) = (self.about.kind, self.side.clone()) else {
+            return;
+        };
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let Ok(text) = side.run(&["clipboard", "get"]) else {
+                return;
+            };
+            let text = text.strip_suffix('\n').unwrap_or(&text).to_owned();
+            let mut known = me.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+            // Only what changed since it was last seen: never what was there
+            // before the view opened.
+            let fresh = known.as_ref().is_some_and(|k| *k != text) && !text.is_empty();
+            *known = Some(text.clone());
+            drop(known);
+            if fresh && screen::copy(&text) {
+                me.flash("Copied from the device's clipboard");
+            }
+        });
+    }
+
+    /// What the prompt was given: a file to install, or a web address.
+    fn open(self: &Arc<Self>, said: &str) {
+        let said = said.trim();
+        if said.is_empty() {
+            return;
+        }
+        if let Some(path) = dropped(said).filter(|p| p.exists()) {
+            if self.about.installs(&path) {
+                self.install(path);
+            } else {
+                self.flash(&format!("{} is no app for this machine", path.display()));
+            }
+            return;
+        }
+        if said.contains(char::is_whitespace) || !said.contains(['.', ':']) {
+            self.flash(&format!("Neither a file here nor a web address: {said}"));
+            return;
+        }
+        let url = if said.contains("://") {
+            said.to_owned()
+        } else {
+            format!("https://{said}")
+        };
+        if self.about.phone() {
+            self.ask(json!({ "type": "openUrl", "url": url }));
+            self.flash(&format!("Opened {url}"));
+            return;
+        }
+        let Some(side) = self.side.clone() else {
+            return;
+        };
+        self.ui().busy = Some(format!("Opening {url}…"));
+        self.redraw();
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let said = match side.open_on_desktop(&url) {
+                Ok(()) => format!("Opened {url}"),
+                Err(e) => format!("error: could not open {url}: {e}"),
+            };
+            me.done(&said);
+        });
+    }
+
+    fn install(self: &Arc<Self>, path: PathBuf) {
+        let Some(side) = self.side.clone() else {
+            return;
+        };
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        self.ui().busy = Some(format!("Installing {name}…"));
+        self.journal.note(&format!("installing {}", path.display()));
+        self.redraw();
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let file = path.to_string_lossy();
+            let said = match side.run(&["install", file.as_ref()]) {
+                Ok(_) => format!("Installed {name}"),
+                Err(e) => format!("error: could not install {name}: {e}"),
+            };
+            me.done(&said);
+        });
+    }
+
+    fn record(self: &Arc<Self>) {
+        let Some(side) = self.side.clone() else {
+            return;
+        };
+        let mut ui = self.ui();
+        if ui.recorder_busy {
+            return;
+        }
+        ui.recorder_busy = true;
+        let started = ui.recording;
+        ui.busy = Some(
+            if started.is_some() {
+                "Saving the recording…"
+            } else {
+                "Starting a recording…"
+            }
+            .to_owned(),
+        );
+        drop(ui);
+        self.redraw();
+        let me = self.clone();
+        let name = format!("limview-{}-{}.mp4", self.about.id, journal::stamp());
+        std::thread::spawn(move || {
+            let said = if started.is_some() {
+                let path = std::env::current_dir().unwrap_or_default().join(&name);
+                let file = path.to_string_lossy();
+                match side.run(&["record", "stop", "-o", file.as_ref()]) {
+                    Ok(_) => {
+                        me.ui().recording = None;
+                        format!("Recording saved: {name}")
+                    }
+                    Err(e) => format!("error: could not save the recording: {e}"),
+                }
+            } else {
+                match side.run(&["record", "start"]) {
+                    Ok(_) => {
+                        me.ui().recording = Some(Instant::now());
+                        "Recording".to_owned()
+                    }
+                    Err(e) => format!("error: could not start a recording: {e}"),
+                }
+            };
+            me.ui().recorder_busy = false;
+            me.done(&said);
+        });
+    }
+
+    /// The end of what a thread did: said in the footer.
+    fn done(&self, said: &str) {
+        self.ui().busy = None;
+        self.flash(said);
+    }
+
+    /// An iPhone turns a quarter at a time, by Limrun's message; Android,
+    /// which closes its control channel at that message, by its own
+    /// setting, upright or on its side.
+    fn rotate(self: &Arc<Self>, sideways: bool) {
+        if self.about.kind != Some(Kind::Android) {
+            self.control(control::rotate());
+            self.journal.note("turned the device");
+            return;
+        }
+        let Some(side) = self.side.clone() else {
+            return;
+        };
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let turn = if sideways { "1" } else { "0" };
+            let set = |key: &str, value: &str| {
+                side.run(&["adb-shell", "--", "settings", "put", "system", key, value])
+            };
+            let done = set("accelerometer_rotation", "0").and_then(|_| set("user_rotation", turn));
+            match done {
+                Ok(_) => me.journal.note("turned the device"),
+                Err(e) => me.flash(&format!("error: could not turn it: {e}")),
+            }
+        });
+    }
+
+    fn sound(self: &Arc<Self>) {
+        let mut ui = self.ui();
+        ui.sound = !ui.sound;
+        let on = ui.sound;
+        drop(ui);
+        self.ask(json!({ "type": "speakerAudio", "enabled": on }));
+        self.flash(if on {
+            "Sound on, through this computer's speakers"
+        } else {
+            "Sound off"
+        });
+    }
+
+    fn inspect(self: &Arc<Self>) {
+        let mut ui = self.ui();
+        let on = !ui.inspect.on;
+        ui.inspect = Inspecting {
+            on,
+            ..Inspecting::default()
+        };
+        ui.tab = if on { Tab::Element } else { Tab::Stats };
+        // Shown, even where it was left out for room.
+        if on && ui.parts.inspector.width == 0 {
+            ui.inspector = Some(true);
+        }
+        drop(ui);
+        let _ = self.asks.send(Ask::Marks);
+        self.redraw();
+    }
+
+    /// The mouse at a cell, and where it is on the device's screen, in parts
+    /// of it. `dragging`: a button went down on the picture, and the machine
+    /// has the mouse till it comes up.
     pub fn mouse(
-        &self,
+        self: &Arc<Self>,
         code: u16,
         (column, row): (i32, i32),
         released: bool,
         dragging: bool,
+        part: Option<(f64, f64)>,
     ) -> Chrome {
         if dragging {
             return Chrome::Picture;
@@ -338,8 +876,23 @@ impl Console {
             (i32::from(r.x)..i32::from(r.right())).contains(&column)
                 && (i32::from(r.y)..i32::from(r.bottom())).contains(&row)
         };
+        // The left button going down; not a move, nor the wheel.
+        let pressed = code & (32 | 64) == 0 && code & 3 == 0 && !released;
         let mut ui = self.ui();
-        let hit = if inside(&ui.parts.picture) {
+        if ui.sizing {
+            if released {
+                ui.sizing = false;
+            } else {
+                let right = i32::from(ui.size.0);
+                let wide = (right - column).clamp(i32::from(NARROWEST), right / 2);
+                ui.inspector_width = wide as u16;
+            }
+            drop(ui);
+            self.redraw();
+            return Chrome::Used;
+        }
+        let on_picture = inside(&ui.parts.picture);
+        let hit = if on_picture {
             None
         } else {
             ui.hits.iter().find(|(r, _)| inside(r)).map(|(_, hit)| *hit)
@@ -348,11 +901,25 @@ impl Console {
             ui.hover = hit;
             let _ = self.asks.send(Ask::Redraw);
         }
-        if inside(&ui.parts.picture) {
+        if on_picture && ui.inspect.on {
+            // Pointing at elements, not using the device.
+            let inspect = &mut ui.inspect;
+            inspect.pointer = part;
+            let before = (inspect.hovered, inspect.chosen);
+            inspect.hover();
+            if pressed {
+                inspect.chosen = inspect.hovered;
+                ui.tab = Tab::Element;
+            }
+            if before != (ui.inspect.hovered, ui.inspect.chosen) {
+                let _ = self.asks.send(Ask::Marks);
+                let _ = self.asks.send(Ask::Redraw);
+            }
+            return Chrome::Used;
+        }
+        if on_picture {
             return Chrome::Picture;
         }
-        // The left button going down; not a move, nor the wheel.
-        let pressed = code & (32 | 64) == 0 && code & 3 == 0 && !released;
         if !pressed {
             return Chrome::Used;
         }
@@ -365,7 +932,60 @@ impl Console {
             }
             Some(Hit::Sidebar) => ui.sidebar = Some(ui.parts.sidebar.width == 0),
             Some(Hit::Inspector) => ui.inspector = Some(ui.parts.inspector.width == 0),
-            Some(Hit::Tab(tab)) => ui.tab = tab,
+            Some(Hit::Tab(tab)) => {
+                ui.tab = tab;
+                if let Some(side) = &self.side {
+                    match tab {
+                        Tab::Logs => side.logs(),
+                        Tab::Perf => side.perf(),
+                        _ => {}
+                    }
+                }
+            }
+            Some(Hit::Edge) => ui.sizing = true,
+            Some(Hit::Open) => {
+                ui.prompt = if ui.prompt.is_some() {
+                    None
+                } else {
+                    Some(String::new())
+                };
+            }
+            Some(Hit::Back) => {
+                drop(ui);
+                for m in control::key(4) {
+                    self.control(m);
+                }
+                return Chrome::Used;
+            }
+            Some(Hit::Recents) => {
+                drop(ui);
+                for m in control::key(187) {
+                    self.control(m);
+                }
+                return Chrome::Used;
+            }
+            Some(Hit::Rotate) => {
+                ui.turned = !ui.turned;
+                let sideways = ui.turned;
+                drop(ui);
+                self.rotate(sideways);
+                return Chrome::Used;
+            }
+            Some(Hit::Inspect) => {
+                drop(ui);
+                self.inspect();
+                return Chrome::Used;
+            }
+            Some(Hit::Sound) => {
+                drop(ui);
+                self.sound();
+                return Chrome::Used;
+            }
+            Some(Hit::Record) => {
+                drop(ui);
+                self.record();
+                return Chrome::Used;
+            }
             None => return Chrome::Used,
         }
         let _ = self.asks.send(Ask::Redraw);
@@ -386,6 +1006,7 @@ impl Console {
         let (mut last, mut then) = (count(), Instant::now());
         let mut placed = None;
         let mut first = true;
+        let mut streamed = Instant::now();
         loop {
             let ask = match asked.recv_timeout(Duration::from_millis(100)) {
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -424,6 +1045,17 @@ impl Console {
                 });
                 (last, then, redraw) = (now, Instant::now(), true);
             }
+            if ui.link == Link::Reconnecting {
+                let shown = stats.shown.load(Relaxed);
+                match ui.shown_when_lost {
+                    None => ui.shown_when_lost = Some(shown),
+                    Some(then) if shown > then + 2 => {
+                        (ui.link, ui.shown_when_lost, redraw) = (Link::Running, None, true);
+                        journal.note("connected again");
+                    }
+                    Some(_) => {}
+                }
+            }
             if !ui.picturing && stats.shown.load(Relaxed) > 0 {
                 // What the stage said goes, under the picture.
                 (ui.picturing, redraw, again) = (true, true, true);
@@ -437,7 +1069,24 @@ impl Console {
                 (ui.fit, redraw) = (fit, true);
             }
             let area = Rect::new(0, 0, ui.size.0, ui.size.1);
-            ui.parts = arrange(area, ui.sidebar, ui.inspector, ui.fit);
+            ui.parts = arrange(area, ui.sidebar, ui.inspector, ui.inspector_width, ui.fit);
+            let reading = ui.inspect.on
+                && ui
+                    .inspect
+                    .asked_at
+                    .is_none_or(|at| at.elapsed() > READ_TREE);
+            if reading {
+                ui.inspect.asked += 1;
+                ui.inspect.asked_at = Some(Instant::now());
+                let iphone = self.about.kind == Some(Kind::Iphone);
+                self.ask(inspect::ask(iphone, ui.inspect.asked));
+            }
+            // What streams in shows as it comes.
+            if matches!(ui.tab, Tab::Logs | Tab::Perf)
+                && streamed.elapsed() > Duration::from_millis(400)
+            {
+                (redraw, streamed) = (true, Instant::now());
+            }
             if placed != Some(ui.parts.picture) {
                 placed = Some(ui.parts.picture);
                 let p = ui.parts.picture;
@@ -461,10 +1110,16 @@ impl Console {
                     return;
                 }
                 let mut hits = vec![];
-                let _ = terminal.draw(|f| hits = draw(f, &self.about, &ui, &seen));
+                let side = self.side.as_deref();
+                let _ = terminal.draw(|f| hits = draw(f, &self.about, &ui, &seen, side));
                 ui.hits = hits;
             }
+            let marks = matches!(ask, Some(Ask::Marks)).then(|| ui.inspect.marks());
             drop(ui);
+            if let Some(marks) = marks {
+                screen.marks(marks);
+                again = true;
+            }
             if again {
                 screen.again();
             }
@@ -491,34 +1146,25 @@ impl Console {
 }
 
 /// Draws it all, and says where what can be clicked is.
-fn draw(f: &mut Frame, about: &About, ui: &Ui, seen: &Seen) -> Vec<(Rect, Hit)> {
+fn draw(
+    f: &mut Frame,
+    about: &About,
+    ui: &Ui,
+    seen: &Seen,
+    side: Option<&Side>,
+) -> Vec<(Rect, Hit)> {
     let p = ui.parts;
     let mut hits = vec![];
     let fg = |c: Color| Style::new().fg(c);
     if p.header.height > 0 {
         f.render_widget(Block::new().style(Style::new().bg(PAGE)), f.area());
-        sidebar(f, about, p.sidebar);
+        sidebar(f, about, ui, p.sidebar);
         header(f, about, ui, &mut hits);
         f.render_widget(Block::new().style(Style::new().bg(color(STAGE))), p.stage);
         if p.inspector.width > 0 {
-            inspector(f, ui, seen, &mut hits);
+            inspector(f, about, ui, seen, side, &mut hits);
         }
-        let latest = ui
-            .seconds
-            .back()
-            .map_or(String::new(), |s| format!("{:.0} fps ", s.fps));
-        let hint = if p.footer.width > 80 {
-            " Click the screen to use it · keys go to the machine · Ctrl+Q closes"
-        } else {
-            " Keys go to the machine · Ctrl+Q closes"
-        };
-        f.render_widget(Block::new().style(Style::new().bg(PANEL)), p.footer);
-        let said = match &ui.flash {
-            Some((said, _)) => Span::styled(format!(" {said}"), fg(ACCENT)),
-            None => Span::styled(hint, fg(MUTED)),
-        };
-        f.render_widget(Paragraph::new(said), p.footer);
-        f.render_widget(Line::styled(latest, fg(FAINT)).right_aligned(), p.footer);
+        footer(f, ui, p.footer);
     }
     if ui.picturing {
         // The picture's cells are its own: never written over.
@@ -540,7 +1186,44 @@ fn draw(f: &mut Frame, about: &About, ui: &Ui, seen: &Seen) -> Vec<(Rect, Hit)> 
     hits
 }
 
-fn sidebar(f: &mut Frame, about: &About, area: Rect) {
+fn footer(f: &mut Frame, ui: &Ui, area: Rect) {
+    let fg = |c: Color| Style::new().fg(c);
+    f.render_widget(Block::new().style(Style::new().bg(PANEL)), area);
+    if let Some(typed) = &ui.prompt {
+        let line = Line::from(vec![
+            Span::styled(" Open › ", fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::styled(typed.as_str(), fg(TEXT)),
+            Span::styled("▏", fg(ACCENT)),
+        ]);
+        f.render_widget(line, area);
+        let hint = "a web address, or an app's path · Enter · Esc ";
+        if area.width as usize > typed.chars().count() + 12 + hint.len() {
+            f.render_widget(Line::styled(hint, fg(FAINT)).right_aligned(), area);
+        }
+        return;
+    }
+    let hint = if area.width > 80 {
+        " Click the screen to use it · keys go to the machine · Ctrl+Q closes"
+    } else {
+        " Keys go to the machine · Ctrl+Q closes"
+    };
+    let said = match (&ui.flash, &ui.busy) {
+        (Some((said, _)), _) => match said.strip_prefix("error: ") {
+            Some(error) => Span::styled(format!(" {error}"), fg(STOPPED)),
+            None => Span::styled(format!(" {said}"), fg(ACCENT)),
+        },
+        (None, Some(busy)) => Span::styled(format!(" {busy}"), fg(WAITING)),
+        (None, None) => Span::styled(hint, fg(MUTED)),
+    };
+    f.render_widget(Paragraph::new(said), area);
+    let latest = ui
+        .seconds
+        .back()
+        .map_or(String::new(), |s| format!("{:.0} fps ", s.fps));
+    f.render_widget(Line::styled(latest, fg(FAINT)).right_aligned(), area);
+}
+
+fn sidebar(f: &mut Frame, about: &About, ui: &Ui, area: Rect) {
     if area.width == 0 {
         return;
     }
@@ -564,7 +1247,10 @@ fn sidebar(f: &mut Frame, about: &About, area: Rect) {
     f.render_widget(Block::new().style(Style::new().bg(SELECTED)), chosen);
     let name = Line::from(vec![
         Span::styled("▌ ", Style::new().fg(ACCENT)),
-        Span::styled(about.name, Style::new().fg(TEXT)),
+        Span::styled(
+            ui.model.as_deref().unwrap_or(about.name),
+            Style::new().fg(TEXT),
+        ),
     ]);
     f.render_widget(name, chosen);
     let id = Paragraph::new(Span::styled(about.id.as_str(), Style::new().fg(MUTED)))
@@ -574,6 +1260,55 @@ fn sidebar(f: &mut Frame, about: &About, area: Rect) {
         let last = row(inner.height - 1, 1);
         f.render_widget(Span::styled("limview", Style::new().fg(FAINT)), last);
     }
+}
+
+/// The header's buttons for a machine: what it is, its glyph, its name,
+/// whether it is lit, and how much it is wanted where there is no room.
+fn buttons(about: &About, ui: &Ui) -> Vec<(Hit, &'static str, String, bool, u8)> {
+    let mut all = vec![];
+    let mut add =
+        |hit, glyph, name: &str, on, keep| all.push((hit, glyph, name.to_owned(), on, keep));
+    let phone = about.phone();
+    if about.kind == Some(Kind::Android) {
+        add(Hit::Back, "◁", "Back", false, 7);
+    }
+    if about.home {
+        add(Hit::Home, "⌂", "Home", false, 9);
+    }
+    if about.kind == Some(Kind::Android) {
+        add(Hit::Recents, "▢", "Recents", false, 5);
+    }
+    if phone {
+        add(Hit::Rotate, "⟳", "Rotate", false, 4);
+        add(Hit::Inspect, "⌖", "Inspect", ui.inspect.on, 3);
+    }
+    if about.kind.is_some() {
+        add(Hit::Sound, "♪", "Sound", ui.sound, 3);
+        let recording = ui.recording.map(|at| {
+            let s = at.elapsed().as_secs();
+            format!("{}:{:02}", s / 60, s % 60)
+        });
+        match recording {
+            Some(time) => add(Hit::Record, "■", &time, true, 6),
+            None => add(Hit::Record, "●", "Record", false, 2),
+        }
+        add(Hit::Open, "⇪", "Open", ui.prompt.is_some(), 2);
+    }
+    add(Hit::Screenshot, "◉", "Screenshot", false, 8);
+    if ui.size.0 >= SIDEBAR_FROM {
+        add(Hit::Sidebar, "▤", "Sidebar", ui.parts.sidebar.width > 0, 1);
+    }
+    if ui.size.0 >= INSPECTOR_FROM {
+        add(
+            Hit::Inspector,
+            "▣",
+            "Inspector",
+            ui.parts.inspector.width > 0,
+            1,
+        );
+    }
+    add(Hit::Close, "✕", "Close", false, 10);
+    all
 }
 
 fn header(f: &mut Frame, about: &About, ui: &Ui, hits: &mut Vec<(Rect, Hit)>) {
@@ -590,14 +1325,14 @@ fn header(f: &mut Frame, about: &About, ui: &Ui, hits: &mut Vec<(Rect, Hit)>) {
         width: area.width.saturating_sub(3),
         height: 1,
     };
-    let (dot, word) = if ui.picturing {
-        (RUNNING, "Running")
-    } else {
-        (WAITING, "Connecting")
+    let (dot, word) = match (ui.link, ui.picturing) {
+        (Link::Reconnecting, _) => (WAITING, "Reconnecting"),
+        (_, true) => (RUNNING, "Running"),
+        (_, false) => (WAITING, "Connecting"),
     };
     let name = Line::from(vec![
         Span::styled(
-            about.name,
+            ui.model.as_deref().unwrap_or(about.name),
             Style::new().fg(TEXT).add_modifier(Modifier::BOLD),
         ),
         Span::styled("  ● ", Style::new().fg(dot)),
@@ -606,32 +1341,27 @@ fn header(f: &mut Frame, about: &About, ui: &Ui, hits: &mut Vec<(Rect, Hit)>) {
     let room = line.width.saturating_sub(name.width() as u16 + 2);
     f.render_widget(name, line);
 
-    let mut icons = vec![];
-    if about.home {
-        icons.push((Hit::Home, "⌂", "Home", false));
+    let mut icons = buttons(about, ui);
+    // With their names where they all fit; a glyph alone where not; and the
+    // least wanted left out where even those do not.
+    let named = |icons: &[(Hit, &str, String, bool, u8)]| -> u16 {
+        icons.iter().map(|i| i.2.chars().count() as u16 + 5).sum()
+    };
+    while icons.len() as u16 * 4 > room {
+        let Some(least) = icons
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, i)| i.4)
+            .map(|(n, _)| n)
+        else {
+            return;
+        };
+        icons.remove(least);
     }
-    icons.push((Hit::Screenshot, "◉", "Screenshot", false));
-    if ui.size.0 >= SIDEBAR_FROM {
-        icons.push((Hit::Sidebar, "▤", "Sidebar", ui.parts.sidebar.width > 0));
-    }
-    if ui.size.0 >= INSPECTOR_FROM {
-        icons.push((
-            Hit::Inspector,
-            "▣",
-            "Inspector",
-            ui.parts.inspector.width > 0,
-        ));
-    }
-    icons.push((Hit::Close, "✕", "Close", false));
-    // With their names where they all fit; a glyph alone where not.
-    let named: u16 = icons.iter().map(|i| i.2.len() as u16 + 5).sum();
-    let short: u16 = icons.iter().map(|_| 4).sum();
-    if short > room {
-        return;
-    }
+    let with_names = named(&icons) <= room;
     let mut x = line.right();
-    for (hit, glyph, label, on) in icons.into_iter().rev() {
-        let text = if named <= room {
+    for (hit, glyph, label, on, _) in icons.into_iter().rev() {
+        let text = if with_names {
             format!(" {glyph} {label} ")
         } else {
             format!(" {glyph} ")
@@ -640,12 +1370,9 @@ fn header(f: &mut Frame, about: &About, ui: &Ui, hits: &mut Vec<(Rect, Hit)>) {
         x -= width;
         let at = Rect::new(x, line.y, width, 1);
         let lit = on || ui.hover == Some(hit);
+        let warn = (hit == Hit::Close && ui.hover == Some(hit)) || (hit == Hit::Record && on);
         let style = Style::new()
-            .fg(if hit == Hit::Close && ui.hover == Some(hit) {
-                STOPPED
-            } else {
-                TEXT
-            })
+            .fg(if warn { STOPPED } else { TEXT })
             .bg(if lit { SELECTED } else { PAGE });
         f.render_widget(Span::styled(text, style), at);
         hits.push((at, hit));
@@ -653,18 +1380,52 @@ fn header(f: &mut Frame, about: &About, ui: &Ui, hits: &mut Vec<(Rect, Hit)>) {
     }
 }
 
-fn inspector(f: &mut Frame, ui: &Ui, seen: &Seen, hits: &mut Vec<(Rect, Hit)>) {
+/// The inspector's tabs for a machine.
+fn tabs(about: &About, ui: &Ui, side: Option<&Side>) -> Vec<Tab> {
+    let mut tabs = vec![];
+    if ui.inspect.on {
+        tabs.push(Tab::Element);
+    }
+    tabs.extend([Tab::Stats, Tab::Events]);
+    if side.is_some_and(Side::has_logs) && about.kind.is_some() {
+        tabs.push(Tab::Logs);
+    }
+    if side.is_some_and(Side::has_perf) {
+        tabs.push(Tab::Perf);
+    }
+    tabs
+}
+
+fn inspector(
+    f: &mut Frame,
+    about: &About,
+    ui: &Ui,
+    seen: &Seen,
+    side: Option<&Side>,
+    hits: &mut Vec<(Rect, Hit)>,
+) {
     let area = ui.parts.inspector;
     let block = Block::new()
         .borders(Borders::LEFT)
-        .border_style(Style::new().fg(LINE))
+        .border_style(
+            Style::new().fg(if ui.sizing || ui.hover == Some(Hit::Edge) {
+                ACCENT
+            } else {
+                LINE
+            }),
+        )
         .style(Style::new().bg(PANEL));
     let inner = block.inner(area);
     f.render_widget(block, area);
+    hits.push((Rect { width: 1, ..area }, Hit::Edge));
     let fg = |c: Color| Style::new().fg(c);
 
     let mut x = inner.x + 1;
-    for (tab, name) in [(Tab::Stats, "Stats"), (Tab::Events, "Events")] {
+    for tab in tabs(about, ui, side) {
+        let name = tab.name();
+        if x + name.len() as u16 > inner.right() {
+            break;
+        }
         let at = Rect::new(x, inner.y + 1, name.len() as u16, 1);
         let style = if ui.tab == tab {
             fg(TEXT).add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
@@ -675,7 +1436,7 @@ fn inspector(f: &mut Frame, ui: &Ui, seen: &Seen, hits: &mut Vec<(Rect, Hit)>) {
         };
         f.render_widget(Span::styled(name, style), at);
         hits.push((at, Hit::Tab(tab)));
-        x += name.len() as u16 + 3;
+        x += name.len() as u16 + 2;
     }
     let rule = Rect::new(inner.x, inner.y + 2, inner.width, 1);
     f.render_widget(Span::styled("─".repeat(inner.width.into()), fg(LINE)), rule);
@@ -685,11 +1446,16 @@ fn inspector(f: &mut Frame, ui: &Ui, seen: &Seen, hits: &mut Vec<(Rect, Hit)>) {
         ..inner
     }
     .inner(Margin::new(1, 0));
+    let below = Rect {
+        y: body.y + 1,
+        height: body.height.saturating_sub(1),
+        ..body
+    };
 
     match ui.tab {
         Tab::Stats => stats(f, ui, seen, body),
         Tab::Events => {
-            let room = usize::from(body.height.saturating_sub(1));
+            let room = usize::from(below.height);
             let events = &seen.events[seen.events.len().saturating_sub(room)..];
             let lines: Vec<Line> = if events.is_empty() {
                 vec![Line::styled("No events yet", fg(FAINT))]
@@ -704,14 +1470,165 @@ fn inspector(f: &mut Frame, ui: &Ui, seen: &Seen, hits: &mut Vec<(Rect, Hit)>) {
                     })
                     .collect()
             };
-            let below = Rect {
-                y: body.y + 1,
-                height: body.height.saturating_sub(1),
-                ..body
-            };
             f.render_widget(Paragraph::new(lines), below);
         }
+        Tab::Logs => {
+            let (lines, ended) = side
+                .map(|s| s.log_lines(below.height.into()))
+                .unwrap_or_default();
+            // Each line wrapped, the newest at the bottom.
+            let width = usize::from(below.width.max(8));
+            let mut shown: Vec<Line> = vec![];
+            for line in &lines {
+                let chars: Vec<char> = line.chars().collect();
+                for (n, piece) in chars.chunks(width.saturating_sub(2)).enumerate() {
+                    let piece: String = piece.iter().collect();
+                    shown.push(if n == 0 {
+                        Line::styled(piece, fg(TEXT))
+                    } else {
+                        Line::styled(format!("  {piece}"), fg(MUTED))
+                    });
+                }
+            }
+            if shown.is_empty() {
+                shown.push(Line::styled("Waiting for the machine's log…", fg(FAINT)));
+            }
+            if let Some(why) = ended {
+                shown.push(Line::styled(format!("The log ended: {why}"), fg(STOPPED)));
+            }
+            let skip = shown.len().saturating_sub(below.height.into());
+            f.render_widget(Paragraph::new(shown.split_off(skip)), below);
+        }
+        Tab::Perf => {
+            let (apps, ended) = side.map(Side::apps).unwrap_or_default();
+            let width = usize::from(below.width);
+            let name_room = width.saturating_sub(17).max(6);
+            let mut lines = vec![Line::from(vec![
+                Span::styled(format!("{:<name_room$}", "App"), fg(MUTED)),
+                Span::styled(format!("{:>7}", "CPU"), fg(MUTED)),
+                Span::styled(format!("{:>10}", "Memory"), fg(MUTED)),
+            ])];
+            for app in &apps {
+                let name: String = app.name.chars().take(name_room.saturating_sub(1)).collect();
+                let memory = app.memory.map_or("—".to_owned(), |m| format!("{m:.0} MB"));
+                lines.push(Line::from(vec![
+                    Span::styled(format!("{name:<name_room$}"), fg(TEXT)),
+                    Span::styled(format!("{:>6.1}%", app.cpu), fg(TEXT)),
+                    Span::styled(format!("{memory:>10}"), fg(TEXT)),
+                ]));
+            }
+            if apps.is_empty() {
+                lines.push(Line::styled(
+                    "None of the apps you installed is running. System apps are not measured.",
+                    fg(FAINT),
+                ));
+            }
+            if let Some(why) = ended {
+                lines.push(Line::styled(
+                    format!("The numbers ended: {why}"),
+                    fg(STOPPED),
+                ));
+            }
+            f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), below);
+        }
+        Tab::Element => element(f, ui, below),
     }
+}
+
+/// The element pointed at, or chosen, on the Element tab.
+fn element(f: &mut Frame, ui: &Ui, area: Rect) {
+    let fg = |c: Color| Style::new().fg(c);
+    let inspect = &ui.inspect;
+    let mut lines = vec![];
+    let picked = inspect.hovered.or(inspect.chosen);
+    let found = inspect
+        .tree
+        .as_ref()
+        .and_then(|t| Some((t, t.elements.get(picked?)?)));
+    match found {
+        _ if !inspect.on => lines.push(Line::styled(
+            "Click Inspect, then point at the screen.",
+            fg(FAINT),
+        )),
+        None if inspect.tree.is_none() => lines.push(Line::styled(
+            inspect
+                .error
+                .as_deref()
+                .map_or("Reading the screen…".to_owned(), |e| {
+                    format!("The screen could not be read: {e}")
+                }),
+            fg(if inspect.error.is_some() {
+                STOPPED
+            } else {
+                FAINT
+            }),
+        )),
+        None => lines.push(Line::styled(
+            "Point at the screen to see an element; click to keep it.",
+            fg(FAINT),
+        )),
+        Some((tree, e)) => {
+            let title = if e.label.is_empty() {
+                e.kind.as_str()
+            } else {
+                e.label.as_str()
+            };
+            lines.push(Line::styled(
+                title.to_owned(),
+                fg(TEXT).add_modifier(Modifier::BOLD),
+            ));
+            let kept = inspect.hovered.is_none() || inspect.hovered == inspect.chosen;
+            lines.push(Line::styled(
+                if kept && inspect.chosen.is_some() {
+                    "Chosen"
+                } else {
+                    "Under the pointer"
+                },
+                fg(if kept && inspect.chosen.is_some() {
+                    color(CHOSEN)
+                } else {
+                    ACCENT
+                }),
+            ));
+            let fr = e.frame;
+            let unit = if tree.screen.0 < 1000.0 { "pt" } else { "px" };
+            for (name, value) in [
+                ("Type", e.kind.clone()),
+                ("Label", e.label.clone()),
+                ("Value", e.value.clone()),
+                ("Identifier", e.id.clone()),
+                (
+                    "Frame",
+                    format!(
+                        "{:.0}, {:.0}  {:.0}×{:.0} {unit}",
+                        fr.x, fr.y, fr.width, fr.height
+                    ),
+                ),
+                ("Enabled", if e.enabled { "yes" } else { "no" }.to_owned()),
+                ("Focused", if e.focused { "yes" } else { "no" }.to_owned()),
+            ] {
+                lines.push(Line::raw(""));
+                lines.push(Line::styled(name, fg(MUTED)));
+                lines.push(Line::styled(
+                    if value.is_empty() {
+                        "—".to_owned()
+                    } else {
+                        value
+                    },
+                    fg(TEXT),
+                ));
+            }
+        }
+    }
+    if let Some(tree) = &inspect.tree {
+        lines.push(Line::raw(""));
+        let age = inspect.read_at.map_or(0, |at| at.elapsed().as_secs());
+        lines.push(Line::styled(
+            format!("{} elements · read {age} s ago", tree.elements.len()),
+            fg(FAINT),
+        ));
+    }
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), area);
 }
 
 fn stats(f: &mut Frame, ui: &Ui, seen: &Seen, body: Rect) {
@@ -823,15 +1740,77 @@ fn stats(f: &mut Frame, ui: &Ui, seen: &Seen, body: Rect) {
     );
 }
 
+/// A path as a terminal pastes a file dropped on it: plain, quoted, or with
+/// its spaces escaped; `~` for home. None for more than one line.
+fn dropped(text: &str) -> Option<PathBuf> {
+    let text = text.trim();
+    if text.is_empty() || text.contains('\n') {
+        return None;
+    }
+    let unquoted = ['\'', '"']
+        .iter()
+        .find_map(|q| text.strip_prefix(*q)?.strip_suffix(*q))
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let mut out = String::new();
+            let mut chars = text.chars();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    out.extend(chars.next());
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        });
+    let path = match unquoted.strip_prefix("~/") {
+        Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        None => PathBuf::from(unquoted),
+    };
+    (path.is_absolute() || path.exists()).then_some(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
 
-    fn console(size: (u16, u16)) -> (Console, Receiver<Ask>) {
+    fn console(size: (u16, u16)) -> (Arc<Console>, Receiver<Ask>) {
+        of(Some(Kind::Iphone), size, None)
+    }
+
+    fn of(
+        kind: Option<Kind>,
+        size: (u16, u16),
+        wire: Option<Wire>,
+    ) -> (Arc<Console>, Receiver<Ask>) {
         let (asks, asked) = channel();
-        let about = About::of(Some(Kind::Iphone), "ios_euca_01example");
-        (Console::new(about, size, asks), asked)
+        let about = About::of(kind, "ios_euca_01example");
+        let journal = Arc::new(Journal::new());
+        (
+            Arc::new(Console::new(about, size, asks, wire, None, journal)),
+            asked,
+        )
+    }
+
+    fn wired(
+        kind: Kind,
+    ) -> (
+        Arc<Console>,
+        tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+        tokio::sync::mpsc::UnboundedReceiver<Value>,
+    ) {
+        let (control, controls) = tokio::sync::mpsc::unbounded_channel();
+        let (asks, asked) = tokio::sync::mpsc::unbounded_channel();
+        let (console, _) = of(Some(kind), (200, 60), Some(Wire { control, asks }));
+        (console, controls, asked)
+    }
+
+    /// Laid out again, as the console does at each turn of its loop.
+    fn laid(console: &Console) {
+        let mut ui = console.ui();
+        let area = Rect::new(0, 0, ui.size.0, ui.size.1);
+        ui.parts = arrange(area, ui.sidebar, ui.inspector, ui.inspector_width, ui.fit);
     }
 
     fn drawn(console: &Console, seen: &Seen) -> ratatui::buffer::Buffer {
@@ -840,7 +1819,7 @@ mod tests {
         let mut hits = vec![];
         // The frame's own: skipped cells never reach the backend.
         let buffer = terminal
-            .draw(|f| hits = draw(f, &console.about, &ui, seen))
+            .draw(|f| hits = draw(f, &console.about, &ui, seen, None))
             .unwrap()
             .buffer
             .clone();
@@ -874,7 +1853,7 @@ mod tests {
 
     #[test]
     fn panels_hide_where_there_is_no_room_for_them() {
-        let wide = parts(Rect::new(0, 0, 140, 80), true, true);
+        let wide = parts(Rect::new(0, 0, 140, 80), true, INSPECTOR);
         assert_eq!(
             (wide.sidebar.width, wide.inspector.width),
             (SIDEBAR, INSPECTOR)
@@ -888,15 +1867,15 @@ mod tests {
                 80 - HEADER - FOOTER - 2
             )
         );
-        let split = parts(Rect::new(0, 0, 70, 50), true, true);
+        let split = parts(Rect::new(0, 0, 70, 50), true, INSPECTOR);
         assert_eq!((split.sidebar.width, split.inspector.width), (0, 0));
         assert_eq!(
             split.picture,
             Rect::new(2, HEADER + 1, 66, 50 - HEADER - FOOTER - 2)
         );
-        let hidden = parts(Rect::new(0, 0, 140, 80), false, false);
+        let hidden = parts(Rect::new(0, 0, 140, 80), false, 0);
         assert_eq!(hidden.picture.width, 136);
-        let tiny = parts(Rect::new(0, 0, 30, 10), true, true);
+        let tiny = parts(Rect::new(0, 0, 30, 10), true, INSPECTOR);
         assert_eq!(tiny.picture, Rect::new(0, 0, 30, 10));
         assert_eq!(tiny.header.height, 0);
     }
@@ -911,24 +1890,36 @@ mod tests {
         let shown = |p: Parts| (p.sidebar.width > 0, p.inspector.width > 0);
         // Tall and narrow: the inspector costs it 5%, the sidebar much more.
         let pane = Rect::new(0, 0, 117, 88);
-        assert_eq!(shown(arrange(pane, None, None, phone)), (false, true));
+        assert_eq!(
+            shown(arrange(pane, None, None, INSPECTOR, phone)),
+            (false, true)
+        );
         // Wide: room for both.
         assert_eq!(
-            shown(arrange(Rect::new(0, 0, 220, 60), None, None, phone)),
+            shown(arrange(
+                Rect::new(0, 0, 220, 60),
+                None,
+                None,
+                INSPECTOR,
+                phone
+            )),
             (true, true)
         );
         // A click has the last word.
         assert_eq!(
-            shown(arrange(pane, Some(true), Some(false), phone)),
+            shown(arrange(pane, Some(true), Some(false), INSPECTOR, phone)),
             (true, false)
         );
         // Before a picture, as wide as allows.
-        assert_eq!(shown(arrange(pane, None, None, None)), (true, true));
+        assert_eq!(
+            shown(arrange(pane, None, None, INSPECTOR, None)),
+            (true, true)
+        );
     }
 
     #[test]
     fn it_reads_as_limruns_console() {
-        let (console, _asked) = console((140, 40));
+        let (console, _asked) = console((200, 40));
         let shown = text(&drawn(&console, &seen()));
         for words in [
             "Limrun",
@@ -970,26 +1961,38 @@ mod tests {
         };
         let p = console.ui().parts.picture;
         let middle = (i32::from(p.x + p.width / 2), i32::from(p.y + p.height / 2));
-        assert_eq!(console.mouse(0, middle, false, false), Chrome::Picture);
-        assert_eq!(console.mouse(0, at(Hit::Close), false, false), Chrome::Quit);
-        assert_eq!(console.mouse(0, at(Hit::Home), false, false), Chrome::Home);
-        // Released, or moved over, it does nothing but light up.
-        assert_eq!(console.mouse(0, at(Hit::Home), true, false), Chrome::Used);
         assert_eq!(
-            console.mouse(32 + 3, at(Hit::Home), false, false),
+            console.mouse(0, middle, false, false, None),
+            Chrome::Picture
+        );
+        assert_eq!(
+            console.mouse(0, at(Hit::Close), false, false, None),
+            Chrome::Quit
+        );
+        assert_eq!(
+            console.mouse(0, at(Hit::Home), false, false, None),
+            Chrome::Home
+        );
+        // Released, or moved over, it does nothing but light up.
+        assert_eq!(
+            console.mouse(0, at(Hit::Home), true, false, None),
+            Chrome::Used
+        );
+        assert_eq!(
+            console.mouse(32 + 3, at(Hit::Home), false, false, None),
             Chrome::Used
         );
         assert_eq!(console.ui().hover, Some(Hit::Home));
         // A drag that began on the picture stays the machine's.
         assert_eq!(
-            console.mouse(32, at(Hit::Close), false, true),
+            console.mouse(32, at(Hit::Close), false, true, None),
             Chrome::Picture
         );
-        console.mouse(0, at(Hit::Inspector), false, false);
+        console.mouse(0, at(Hit::Inspector), false, false, None);
         assert_eq!(console.ui().inspector, Some(false));
-        console.mouse(0, at(Hit::Tab(Tab::Events)), false, false);
+        console.mouse(0, at(Hit::Tab(Tab::Events)), false, false, None);
         assert_eq!(console.ui().tab, Tab::Events);
-        console.mouse(0, at(Hit::Screenshot), false, false);
+        console.mouse(0, at(Hit::Screenshot), false, false, None);
         assert!(asked.try_iter().any(|a| matches!(a, Ask::Screenshot)));
     }
 
@@ -1010,5 +2013,168 @@ mod tests {
             shown.contains("event 49") && !shown.contains("event 10 "),
             "{shown}"
         );
+    }
+
+    fn names(console: &Console) -> Vec<Hit> {
+        let ui = console.ui();
+        buttons(&console.about, &ui)
+            .into_iter()
+            .map(|b| b.0)
+            .collect()
+    }
+
+    #[test]
+    fn each_machine_has_its_own_buttons() {
+        use Hit::*;
+        let (phone, _) = of(Some(Kind::Android), (200, 60), None);
+        assert_eq!(
+            names(&phone),
+            [
+                Back, Home, Recents, Rotate, Inspect, Sound, Record, Open, Screenshot, Sidebar,
+                Inspector, Close
+            ]
+        );
+        let (iphone, _) = of(Some(Kind::Iphone), (200, 60), None);
+        assert!(!names(&iphone).contains(&Back) && names(&iphone).contains(&Inspect));
+        let (desktop, _) = of(Some(Kind::Windows), (200, 60), None);
+        assert_eq!(
+            names(&desktop),
+            [Sound, Record, Open, Screenshot, Sidebar, Inspector, Close]
+        );
+        let (demo, _) = of(None, (200, 60), None);
+        assert_eq!(names(&demo), [Home, Screenshot, Sidebar, Inspector, Close]);
+    }
+
+    #[test]
+    fn a_narrow_header_keeps_home_and_close() {
+        let (console, _asked) = of(Some(Kind::Android), (60, 40), None);
+        let shown = text(&drawn(&console, &seen()));
+        let header = shown.lines().nth(1).unwrap().to_owned();
+        assert!(header.contains('⌂') && header.contains('✕'), "{header}");
+        assert!(!header.contains('⇪'), "{header}");
+    }
+
+    #[test]
+    fn the_prompt_takes_the_keys_and_opens_a_web_address_on_a_phone() {
+        let (console, _controls, mut asked) = wired(Kind::Iphone);
+        drawn(&console, &seen());
+        assert!(
+            !console.key(&Input::Text("x".into())),
+            "no prompt, keys are the machine's"
+        );
+        let at = |hit: Hit| {
+            let r = console.ui().hits.iter().find(|(_, h)| *h == hit).unwrap().0;
+            (i32::from(r.x), i32::from(r.y))
+        };
+        console.mouse(0, at(Hit::Open), false, false, None);
+        assert!(console.key(&Input::Text("example.com/a".into())));
+        assert!(console.key(&Input::Key(Key::Backspace)));
+        assert!(text(&drawn(&console, &seen())).contains("Open › example.com/"));
+        assert!(console.key(&Input::Key(Key::Enter)));
+        assert_eq!(console.ui().prompt, None);
+        assert_eq!(
+            asked.try_recv().unwrap(),
+            json!({"type": "openUrl", "url": "https://example.com/"})
+        );
+        // Escape closes it, and sends nothing.
+        console.mouse(0, at(Hit::Open), false, false, None);
+        console.key(&Input::Text("x".into()));
+        console.key(&Input::Key(Key::Escape));
+        assert_eq!(console.ui().prompt, None);
+        assert!(asked.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_buttons_send_what_limruns_do() {
+        let (console, mut controls, mut asked) = wired(Kind::Android);
+        drawn(&console, &seen());
+        let at = |hit: Hit| {
+            let r = console.ui().hits.iter().find(|(_, h)| *h == hit).unwrap().0;
+            (i32::from(r.x), i32::from(r.y))
+        };
+        // Android turns by its own setting, through lim: nothing on the channel.
+        console.mouse(0, at(Hit::Rotate), false, false, None);
+        assert!(controls.try_recv().is_err());
+        console.mouse(0, at(Hit::Back), false, false, None);
+        assert_eq!(controls.try_recv().unwrap(), control::key(4)[0]);
+        assert_eq!(controls.try_recv().unwrap(), control::key(4)[1]);
+        console.mouse(0, at(Hit::Sound), false, false, None);
+        assert_eq!(
+            asked.try_recv().unwrap(),
+            json!({"type": "speakerAudio", "enabled": true})
+        );
+        assert!(console.ui().sound);
+    }
+
+    #[test]
+    fn inspecting_points_at_elements_and_keeps_the_mouse_from_the_machine() {
+        let (console, _controls, _asked) = wired(Kind::Iphone);
+        drawn(&console, &seen());
+        let at = |hit: Hit| {
+            let r = console.ui().hits.iter().find(|(_, h)| *h == hit).unwrap().0;
+            (i32::from(r.x), i32::from(r.y))
+        };
+        // The inspector hidden first: inspecting shows it.
+        console.ui().inspector = Some(false);
+        laid(&console);
+        assert_eq!(console.ui().parts.inspector.width, 0);
+        console.mouse(0, at(Hit::Inspect), false, false, None);
+        assert_eq!(console.ui().tab, Tab::Element);
+        laid(&console);
+        assert!(console.ui().parts.inspector.width > 0);
+        let tree = json!({"frame": {"x": 0, "y": 0, "width": 400, "height": 800},
+            "children": [{"frame": {"x": 0, "y": 0, "width": 200, "height": 100}, "AXLabel": "Search", "type": "Button"}]});
+        console.heard(
+            &json!({"type": "elementTreeResult", "id": "limview-tree-1", "json": tree.to_string()}),
+        );
+        let p = console.ui().parts.picture;
+        let middle = (i32::from(p.x + p.width / 2), i32::from(p.y + p.height / 2));
+        // A tenth across and down the device's screen: on the button.
+        let device = Some((0.1, 0.1));
+        assert_eq!(console.mouse(0, middle, false, false, device), Chrome::Used);
+        assert_eq!(console.ui().inspect.chosen, Some(0));
+        let marks = console.ui().inspect.marks();
+        assert_eq!(marks.len(), 2);
+        assert_eq!((marks[0].width, marks[0].height), (0.5, 0.125));
+        assert!(text(&drawn(&console, &seen())).contains("Search"));
+        // Off again: the picture is the machine's.
+        console.mouse(0, at(Hit::Inspect), false, false, None);
+        assert_eq!(
+            console.mouse(0, middle, false, false, device),
+            Chrome::Picture
+        );
+        assert!(console.ui().inspect.marks().is_empty());
+    }
+
+    #[test]
+    fn the_inspector_is_dragged_wider() {
+        let (console, _asked) = console((200, 60));
+        drawn(&console, &seen());
+        let edge = console.ui().parts.inspector.x;
+        let row = 20;
+        console.mouse(0, (i32::from(edge), row), false, false, None);
+        console.mouse(32, (150, row), false, false, None);
+        console.mouse(0, (150, row), true, false, None);
+        let width = console.ui().inspector_width;
+        assert_eq!(width, 50);
+        let area = Rect::new(0, 0, 200, 60);
+        assert_eq!(arrange(area, None, None, width, None).inspector.width, 50);
+    }
+
+    #[test]
+    fn a_dropped_file_reads_as_its_path() {
+        assert_eq!(
+            dropped("/tmp/My\\ App.ipa"),
+            Some(PathBuf::from("/tmp/My App.ipa"))
+        );
+        assert_eq!(
+            dropped("'/tmp/My App.ipa' "),
+            Some(PathBuf::from("/tmp/My App.ipa"))
+        );
+        assert_eq!(dropped("hello world"), None);
+        assert_eq!(dropped("/a\n/b"), None);
+        let about = About::of(Some(Kind::Android), "android_1");
+        assert!(about.installs(Path::new("/x/app-debug.apk")));
+        assert!(!about.installs(Path::new("/x/notes.txt")));
     }
 }

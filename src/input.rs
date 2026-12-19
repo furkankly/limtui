@@ -13,6 +13,10 @@ pub enum Input {
     /// Whether the mouse is told in pixels.
     Pixels(bool),
     Text(String),
+    /// Pasted, or a file dropped on the terminal, which pastes its path.
+    Paste(String),
+    /// The terminal's window came to the front, or left it.
+    Focus(bool),
     Key(Key),
     /// A letter with Ctrl held.
     Control(char),
@@ -106,6 +110,11 @@ fn one(b: &[u8]) -> Option<(usize, Option<Input>)> {
             };
             Some((end + 2, Some(Input::Shown(shown))))
         }
+        [0x1b, b'[', b'2', b'0', b'0', b'~', ..] => {
+            let end = b.windows(6).position(|w| w == b"\x1b[201~")?;
+            let text = String::from_utf8_lossy(&b[6..end]).replace("\r\n", "\n");
+            Some((end + 6, Some(Input::Paste(text.replace('\r', "\n")))))
+        }
         [0x1b, b'[', ..] => {
             let end = 2 + b[2..].iter().position(|c| (0x40..=0x7e).contains(c))?;
             Some((end + 1, csi(&b[2..end], b[end])))
@@ -155,6 +164,9 @@ fn named(params: &[u8], end: u8) -> Option<Key> {
 }
 
 fn csi(params: &[u8], end: u8) -> Option<Input> {
+    if params.is_empty() && matches!(end, b'I' | b'O') {
+        return Some(Input::Focus(end == b'I'));
+    }
     if let Some(key) = named(params, end) {
         return Some(Input::Key(key));
     }
@@ -235,5 +247,27 @@ mod tests {
     fn the_pixel_mode_is_read() {
         assert_eq!(all(b"\x1b[?1016;1$y").0, [Input::Pixels(true)]);
         assert_eq!(all(b"\x1b[?1016;0$y").0, [Input::Pixels(false)]);
+    }
+
+    #[test]
+    fn the_window_says_when_it_is_left() {
+        assert_eq!(
+            all(b"\x1b[O\x1b[I").0,
+            [Input::Focus(false), Input::Focus(true)]
+        );
+    }
+
+    #[test]
+    fn a_paste_comes_whole() {
+        let (found, rest) = all(b"\x1b[200~/tmp/My App.ipa\r\nx\x1b[201~a");
+        assert_eq!(rest, b"");
+        assert_eq!(
+            found,
+            [
+                Input::Paste("/tmp/My App.ipa\nx".into()),
+                Input::Text("a".into())
+            ]
+        );
+        assert_eq!(all(b"\x1b[200~half").0, []);
     }
 }

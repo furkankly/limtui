@@ -7,7 +7,8 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use libwebrtc::video_frame::{
-    BoxVideoFrame, I420Buffer, VideoBuffer, VideoFormatType, native::VideoFrameBufferExt,
+    BoxVideoFrame, I420Buffer, VideoBuffer, VideoFormatType, VideoRotation,
+    native::VideoFrameBufferExt,
 };
 use serde_json::json;
 
@@ -37,9 +38,11 @@ fn picture(command: &str) -> String {
 /// The picture's id inside tmux, where one placement is redrawn in place.
 const PLACED: u8 = 77;
 
-/// The other screen, no cursor, every mouse move, in pixels where known.
-const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?1016$p";
-const LEAVE: &[u8] = b"\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l";
+/// The other screen, no cursor, every mouse move, in pixels where known,
+/// pastes marked as such, and the window's coming and going.
+const ENTER: &[u8] =
+    b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?2004h\x1b[?1004h\x1b[?1016$p";
+const LEAVE: &[u8] = b"\x1b[?1004l\x1b[?2004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l";
 /// Takes every picture away.
 const CLEAR: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
 
@@ -94,7 +97,7 @@ pub struct Screen {
     framer: Mutex<Framer>,
     /// The newest frame at the device's size. Held while one is drawn, so
     /// frames are drawn one at a time.
-    kept: Mutex<Option<I420Buffer>>,
+    kept: Mutex<Option<(I420Buffer, Turn)>>,
     state: Mutex<State>,
     answered: Condvar,
     probe: Option<Probe>,
@@ -104,6 +107,56 @@ pub struct Screen {
     handed: Mutex<std::collections::VecDeque<String>>,
     /// Where the next picture drawn is saved, as a PNG in its frame.
     capture: Mutex<Option<std::path::PathBuf>>,
+    /// Boxes drawn over the device's screen: the inspector's.
+    marks: Mutex<Vec<Mark>>,
+}
+
+/// A box over the device's screen, in parts of its width and height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub left: f64,
+    pub top: f64,
+    pub width: f64,
+    pub height: f64,
+    pub color: (u8, u8, u8),
+    /// Tinted inside too, not only outlined.
+    pub filled: bool,
+}
+
+/// Draws boxes on a picture whose device screen is at `screen`.
+fn mark(pixels: &mut [u8], image: (u32, u32), screen: Rect, marks: &[Mark]) {
+    let (iw, ih) = (image.0 as i64, image.1 as i64);
+    let thick = (i64::from(screen.width) / 250).max(2);
+    for m in marks {
+        let x0 = i64::from(screen.x) + (m.left * f64::from(screen.width)).round() as i64;
+        let y0 = i64::from(screen.y) + (m.top * f64::from(screen.height)).round() as i64;
+        let x1 = x0 + (m.width * f64::from(screen.width)).round() as i64;
+        let y1 = y0 + (m.height * f64::from(screen.height)).round() as i64;
+        let (sx1, sy1) = (
+            i64::from(screen.x + screen.width),
+            i64::from(screen.y + screen.height),
+        );
+        let (x0, y0) = (x0.max(i64::from(screen.x)), y0.max(i64::from(screen.y)));
+        let (x1, y1) = (x1.min(sx1).min(iw), y1.min(sy1).min(ih));
+        let (r, g, b) = m.color;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let edge = x < x0 + thick || x >= x1 - thick || y < y0 + thick || y >= y1 - thick;
+                let at = ((y * iw + x) * 4) as usize;
+                let Some(p) = pixels.get_mut(at..at + 3) else {
+                    continue;
+                };
+                if edge {
+                    p.copy_from_slice(&[r, g, b]);
+                } else if m.filled {
+                    // A fifth of the colour over what is there.
+                    for (c, to) in p.iter_mut().zip([r, g, b]) {
+                        *c = ((u16::from(*c) * 4 + u16::from(to)) / 5) as u8;
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The part of the terminal the console leaves the picture, in cells from
@@ -192,7 +245,66 @@ struct Place {
     height: u32,
     image: (u32, u32),
     screen: Rect,
+    /// As held, turned.
     device: (u32, u32),
+    turn: Turn,
+}
+
+/// How far a phone is turned from upright, clockwise: its picture comes
+/// upright, and is turned this much to show it as it is held.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub enum Turn {
+    #[default]
+    Upright,
+    Quarter,
+    Half,
+    ThreeQuarters,
+}
+
+impl Turn {
+    fn of(rotation: VideoRotation) -> Self {
+        match rotation {
+            VideoRotation::VideoRotation0 => Self::Upright,
+            VideoRotation::VideoRotation90 => Self::Quarter,
+            VideoRotation::VideoRotation180 => Self::Half,
+            VideoRotation::VideoRotation270 => Self::ThreeQuarters,
+        }
+    }
+
+    fn sideways(self) -> bool {
+        matches!(self, Self::Quarter | Self::ThreeQuarters)
+    }
+
+    /// A size as shown, from as it comes, or back.
+    fn shown(self, (w, h): (u32, u32)) -> (u32, u32) {
+        if self.sideways() { (h, w) } else { (w, h) }
+    }
+
+    /// Where a point shown at (x, y) is in the picture as it came, of size
+    /// (w, h).
+    fn back(self, (x, y): (i64, i64), (w, h): (i64, i64)) -> (i64, i64) {
+        match self {
+            Self::Upright => (x, y),
+            Self::Quarter => (y, h - 1 - x),
+            Self::Half => (w - 1 - x, h - 1 - y),
+            Self::ThreeQuarters => (w - 1 - y, x),
+        }
+    }
+
+    /// RGBA pixels of size (w, h) as they come, turned to be shown.
+    fn apply(self, pixels: &[u8], (w, h): (usize, usize)) -> Vec<u8> {
+        let (sw, sh) = if self.sideways() { (h, w) } else { (w, h) };
+        let mut out = vec![0; pixels.len()];
+        for y in 0..sh {
+            for x in 0..sw {
+                let (fx, fy) = self.back((x as i64, y as i64), (w as i64, h as i64));
+                let from = (fy as usize * w + fx as usize) * 4;
+                let to = (y * sw + x) * 4;
+                out[to..to + 4].copy_from_slice(&pixels[from..from + 4]);
+            }
+        }
+        out
+    }
 }
 
 impl Place {
@@ -298,12 +410,28 @@ impl Place {
             return None;
         };
         let (dw, dh) = (i64::from(self.device.0), i64::from(self.device.1));
+        // A turned iPhone takes points as it is held, as Limrun's viewer
+        // sends them: it turns them itself.
         Some(Point {
             x: (x * dw / w) as i32,
             y: (y * dh / h) as i32,
             width: dw as u16,
             height: dh as u16,
         })
+    }
+
+    /// Where a terminal pixel is on the device's screen as shown, in parts
+    /// of its width and height.
+    fn part(&self, x: i32, y: i32) -> Option<(f64, f64)> {
+        let p = Place {
+            turn: Turn::Upright,
+            ..*self
+        }
+        .point(x, y, false)?;
+        Some((
+            f64::from(p.x) / f64::from(p.width.max(1)),
+            f64::from(p.y) / f64::from(p.height.max(1)),
+        ))
     }
 }
 
@@ -345,6 +473,7 @@ impl Screen {
             stats: Stats::default(),
             handed: Mutex::default(),
             capture: Mutex::default(),
+            marks: Mutex::default(),
         })
     }
 
@@ -359,6 +488,11 @@ impl Screen {
     /// Saves the next picture drawn, in its frame. `again` draws one.
     pub fn screenshot(&self, path: std::path::PathBuf) {
         *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+    }
+
+    /// The boxes drawn over the device's screen from now; `again` shows them.
+    pub fn marks(&self, marks: Vec<Mark>) {
+        *self.marks.lock().unwrap_or_else(|e| e.into_inner()) = marks;
     }
 
     /// A cell's size in pixels, as last drawn.
@@ -382,16 +516,18 @@ impl Screen {
     }
 
     pub fn show(&self, frame: &BoxVideoFrame) {
+        let turn = Turn::of(frame.rotation);
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        self.draw(kept.insert(frame.buffer.to_i420()));
+        let (full, turn) = kept.insert((frame.buffer.to_i420(), turn));
+        self.draw(full, *turn);
     }
 
     /// The newest frame once more: the room changed, or the host lost it. A
     /// still screen sends no frame of its own.
     pub fn again(&self) {
         let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(full) = kept.as_mut() {
-            self.draw(full);
+        if let Some((full, turn)) = kept.as_mut() {
+            self.draw(full, *turn);
         }
     }
 
@@ -410,7 +546,7 @@ impl Screen {
         changed
     }
 
-    fn draw(&self, full: &mut I420Buffer) {
+    fn draw(&self, full: &mut I420Buffer, turn: Turn) {
         let window = match self.out {
             Out::Terminal => Window::now(),
             Out::Pipe => self.state().room,
@@ -432,7 +568,10 @@ impl Screen {
             ),
             None => (window, (0, 0)),
         };
-        let device = (full.width(), full.height());
+        // As the device is held: a phone turned on its side sends its
+        // picture upright, and says how it is turned.
+        let native = (full.width(), full.height());
+        let device = turn.shown(native);
         // In a terminal the device is drawn in Limrun's frame for it.
         let mut framer = self.framer.lock().unwrap_or_else(|e| e.into_inner());
         if self.out == Out::Terminal {
@@ -457,13 +596,17 @@ impl Screen {
                 (place.width, place.height) = look.device;
             }
         }
+        place.turn = turn;
         let (sw, sh) = (place.screen.width as usize, place.screen.height as usize);
+        // Scaled as it comes, and turned after.
+        let (nw, nh) = turn.shown((sw as u32, sh as u32));
+        let (nw, nh) = (nw as usize, nh as usize);
 
         let scaled;
-        let small = if device == (place.screen.width, place.screen.height) {
+        let small = if native == (nw as u32, nh as u32) {
             &*full
         } else {
-            scaled = full.scale(sw as i32, sh as i32);
+            scaled = full.scale(nw as i32, nh as i32);
             &scaled
         };
         let mut screen_pixels = vec![0; sw * sh * 4];
@@ -473,11 +616,14 @@ impl Screen {
             small,
             format,
             &mut screen_pixels,
-            place.screen.width * 4,
-            sw as i32,
-            sh as i32,
+            nw as u32 * 4,
+            nw as i32,
+            nh as i32,
         );
-        let pixels = if self.out == Out::Terminal {
+        if turn != Turn::Upright {
+            screen_pixels = turn.apply(&screen_pixels, (nw, nh));
+        }
+        let mut pixels = if self.out == Out::Terminal {
             framer.compose(&screen_pixels)
         } else {
             screen_pixels.clone()
@@ -492,6 +638,11 @@ impl Screen {
         if let Some(path) = asked.filter(|_| self.out == Out::Terminal) {
             let rgba = image::ExtendedColorType::Rgba8;
             let _ = image::save_buffer(path, &pixels, w as u32, h as u32, rgba);
+        }
+        // Over the picture, never in a screenshot.
+        let marks = self.marks.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if !marks.is_empty() {
+            mark(&mut pixels, place.image, place.screen, &marks);
         }
 
         let mut state = self.state();
@@ -628,14 +779,28 @@ impl Screen {
 
     /// The device's point at a part of the picture, each from 0 to 1.
     pub fn at(&self, x: f64, y: f64) -> Option<Point> {
-        let (width, height) = self.state().place.device;
-        let on = |part: f64, size: u32| ((part * f64::from(size)) as i32).min(size as i32 - 1);
-        (width > 0 && height > 0).then(|| Point {
-            x: on(x, width),
-            y: on(y, height),
+        let place = self.state().place;
+        let (width, height) = place.device;
+        let on = |part: f64, size: u32| ((part * f64::from(size)) as i64).min(i64::from(size) - 1);
+        (width > 0 && height > 0).then_some(Point {
+            x: on(x, width) as i32,
+            y: on(y, height) as i32,
             width: width as u16,
             height: height as u16,
         })
+    }
+
+    /// Where the mouse is on the device's screen as it is shown, in parts of
+    /// its width and height: what the inspector points at.
+    pub fn part(&self, x: i32, y: i32) -> Option<(f64, f64)> {
+        let state = self.state();
+        let (cw, ch) = state.window.cell();
+        let (x, y) = if state.mouse_in_pixels {
+            (x, y)
+        } else {
+            (x * cw as i32 + cw as i32 / 2, y * ch as i32 + ch as i32 / 2)
+        };
+        state.place.part(x, y)
     }
 
     /// The device's point under the mouse. `clamp`: a drag that left the
@@ -788,6 +953,32 @@ impl Drop for View {
     }
 }
 
+/// Puts text on this computer's clipboard: through the terminal when this
+/// runs over SSH, where the terminal is on the person's computer; with
+/// pbcopy on a Mac otherwise. Whether it was put there.
+pub fn copy(text: &str) -> bool {
+    let remote =
+        std::env::var_os("SSH_CONNECTION").is_some() || std::env::var_os("SSH_TTY").is_some();
+    if !remote && cfg!(target_os = "macos") {
+        let child = std::process::Command::new("pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .spawn();
+        if let Ok(mut child) = child {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            return child.wait().is_ok_and(|s| s.success());
+        }
+    }
+    let osc = format!("\x1b]52;c;{}\x07", base64(text.as_bytes()));
+    write(picture(&osc).as_bytes()).is_ok()
+}
+
+/// A cell's size in pixels, as the terminal says it now.
+pub fn cell_pixels() -> (u32, u32) {
+    Window::now().map_or((1, 1), |w| w.cell())
+}
+
 /// The terminal's size in cells.
 pub fn size() -> Option<(u16, u16)> {
     Window::now().map(|w| (w.columns as u16, w.rows as u16))
@@ -936,6 +1127,50 @@ mod tests {
         assert_eq!(Place::cells(room, (1920, 1080)).width, 400);
         assert_eq!(Place::cells(room, (1920, 1080)).height, 220);
         assert_eq!(Place::cells(room, (4000, 10)).height, 20);
+    }
+
+    #[test]
+    fn a_mark_outlines_its_part_of_the_screen_only() {
+        let image = (40, 40);
+        let mut pixels = vec![0; 40 * 40 * 4];
+        let screen = Rect {
+            x: 10,
+            y: 10,
+            width: 20,
+            height: 20,
+        };
+        let red = Mark {
+            left: 0.5,
+            top: 0.5,
+            width: 1.0,
+            height: 1.0,
+            color: (255, 0, 0),
+            filled: true,
+        };
+        mark(&mut pixels, image, screen, &[red]);
+        let at = |x: usize, y: usize| pixels[(y * 40 + x) * 4];
+        // From the middle of the screen, cut at its edge.
+        assert_eq!((at(20, 20), at(21, 21), at(29, 29)), (255, 255, 255));
+        assert_eq!((at(19, 19), at(30, 30), at(25, 25)), (0, 0, 51));
+    }
+
+    #[test]
+    fn a_turned_phone_is_shown_turned() {
+        // A 2×3 picture, its pixels numbered, turned a quarter: 3×2.
+        let pixels: Vec<u8> = (0..6u8).flat_map(|n| [n, 0, 0, 255]).collect();
+        let red = |p: &[u8]| p.chunks(4).map(|p| p[0]).collect::<Vec<_>>();
+        // The bottom left comes to the top left, as turned clockwise.
+        assert_eq!(
+            red(&Turn::Quarter.apply(&pixels, (2, 3))),
+            [4, 2, 0, 5, 3, 1]
+        );
+        assert_eq!(red(&Turn::Half.apply(&pixels, (2, 3))), [5, 4, 3, 2, 1, 0]);
+        assert_eq!(
+            red(&Turn::ThreeQuarters.apply(&pixels, (2, 3))),
+            [1, 3, 5, 0, 2, 4]
+        );
+        assert_eq!(Turn::Upright.apply(&pixels, (2, 3)), pixels);
+        assert_eq!(Turn::Quarter.shown((900, 1962)), (1962, 900));
     }
 
     #[test]

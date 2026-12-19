@@ -1,5 +1,7 @@
 //! Limrun's signalling: a WebSocket to the machine that trades the offer, the
-//! answer and the addresses. The video and the input do not go through it.
+//! answer and the addresses. The video and the input do not go through it;
+//! the console's asks do, and what the machine says of its own, such as its
+//! clipboard.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -9,6 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use libwebrtc::data_channel::DataChannelState;
 use libwebrtc::ice_candidate::IceCandidate;
 use libwebrtc::peer_connection::PeerConnectionState;
+use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
 use libwebrtc::peer_connection_factory::{
     IceServer, IceTransportsType, PeerConnectionFactory, RtcConfiguration,
 };
@@ -22,13 +25,53 @@ use crate::screen::Screen;
 
 const CONNECT: Duration = Duration::from_secs(20);
 
+/// Why a connection ended, and whether it had played: one that did may be
+/// made again.
+#[derive(Debug)]
+pub struct Ended {
+    pub why: String,
+    pub played: bool,
+}
+
+impl From<String> for Ended {
+    fn from(why: String) -> Self {
+        Self { why, played: false }
+    }
+}
+
+impl From<&str> for Ended {
+    fn from(why: &str) -> Self {
+        why.to_owned().into()
+    }
+}
+
 /// Runs until the person quits (`input` ends) or the device goes away.
+/// `asks` go to the machine as they are; `heard` is what it says besides the
+/// connection's own.
 pub async fn run(
     url: &str,
     token: &str,
     screen: &Arc<Screen>,
-    mut input: UnboundedReceiver<Vec<u8>>,
+    input: &mut UnboundedReceiver<Vec<u8>>,
+    asks: &mut UnboundedReceiver<Value>,
+    heard: &(dyn Fn(&Value) + Sync),
     log: impl Fn(String),
+) -> Result<(), Ended> {
+    let mut open = false;
+    let result = connected(url, token, screen, input, asks, heard, &log, &mut open).await;
+    result.map_err(|why| Ended { why, played: open })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn connected(
+    url: &str,
+    token: &str,
+    screen: &Arc<Screen>,
+    input: &mut UnboundedReceiver<Vec<u8>>,
+    asks: &mut UnboundedReceiver<Value>,
+    heard: &(dyn Fn(&Value) + Sync),
+    log: &impl Fn(String),
+    open: &mut bool,
 ) -> Result<(), String> {
     // Nothing else picks one, and without it the first connection panics.
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -54,7 +97,7 @@ pub async fn run(
     let factory = PeerConnectionFactory::with_zero_playout_delay();
     let (tx, mut events) = unbounded_channel();
     let mut viewer: Option<Viewer> = None;
-    let (mut open, mut answered, mut signalling) = (false, false, true);
+    let (mut answered, mut signalling, mut speakers) = (false, true, false);
     let mut early: Vec<IceCandidate> = vec![];
     let mut nudge = tokio::time::interval(Duration::from_millis(250));
     let mut alive = tokio::time::interval(Duration::from_secs(10));
@@ -66,13 +109,16 @@ pub async fn run(
             message = messages.next(), if signalling => {
                 let Some(Ok(message)) = message else {
                     // The video can go on without it, once it plays.
-                    if open { signalling = false; log("signalling closed".into()); continue; }
+                    if *open { signalling = false; log("signalling closed".into()); continue; }
                     return Err("the machine closed the connection".into());
                 };
                 let Message::Text(body) = message else { continue };
                 let Ok(message) = serde_json::from_str::<Value>(&body) else { continue };
                 let kind = message["type"].as_str().unwrap_or("");
-                log(format!("got {kind}"));
+                // Asked for again and again while the inspector is open.
+                if !kind.ends_with("Result") {
+                    log(format!("got {kind}"));
+                }
                 match (kind, &viewer) {
                     ("rtcConfiguration", None) => {
                         let config = configuration(&message["rtcConfiguration"]);
@@ -109,7 +155,7 @@ pub async fn run(
                         let why = message["error"].as_str().unwrap_or("unknown");
                         return Err(format!("the machine refused: {why}"));
                     }
-                    _ => {}
+                    _ => heard(&message),
                 }
             }
             Some(event) = events.recv() => match event {
@@ -127,25 +173,53 @@ pub async fn run(
                 }
                 Event::Control(state) => {
                     log(format!("control {state:?}"));
-                    open |= state == DataChannelState::Open;
+                    // Without it nothing reaches the machine: as lost.
+                    if *open && state == DataChannelState::Closed {
+                        return Err("the machine closed its control channel".into());
+                    }
+                    *open |= state == DataChannelState::Open;
                 }
+                // As scrcpy's devices say their clipboard: 0, a length, the text.
+                Event::Said(bytes) => match bytes.as_slice() {
+                    [0, a, b, c, d, text @ ..] if u32::from_be_bytes([*a, *b, *c, *d]) as usize == text.len() => {
+                        let text = String::from_utf8_lossy(text);
+                        heard(&serde_json::json!({ "type": "clipboardChanged", "text": text }));
+                    }
+                    [kind, ..] => log(format!("the machine said {} bytes of kind {kind}", bytes.len())),
+                    [] => {}
+                },
             },
             message = input.recv() => {
                 let Some(message) = message else { break };
-                if let (true, Some(v)) = (open, &viewer) {
+                if let (true, Some(v)) = (*open, &viewer) {
                     let _ = v.control.send(&message, true);
                 }
             }
+            Some(ask) = asks.recv(), if signalling => {
+                // The machine's sound plays through this computer's speakers
+                // from the first time it is asked for; it is muted, not
+                // unplugged, after.
+                if ask["type"] == "speakerAudio" && ask["enabled"] == true && !speakers {
+                    factory.set_adm_recording_enabled(false);
+                    factory.set_adm_playout_enabled(true);
+                    speakers = factory.acquire_platform_adm();
+                    log(format!("speakers {}", if speakers { "on" } else { "unavailable" }));
+                }
+                send(ask).await?;
+            }
             // A still screen sends nothing new until it is asked.
-            _ = nudge.tick(), if open && screen.stats.shown.load(Relaxed) == 0 => {
+            _ = nudge.tick(), if *open && screen.stats.shown.load(Relaxed) == 0 => {
                 send(json!({ "type": "requestFrame" })).await?;
             }
             _ = alive.tick() => { let _ = send(json!({ "type": "keepAlive" })).await; }
-            () = &mut deadline, if !open => return Err("the video did not connect".into()),
+            () = &mut deadline, if !*open => return Err("the video did not connect".into()),
         }
     }
     if let Some(v) = viewer {
         v.pc.close();
+    }
+    if speakers {
+        factory.release_platform_adm();
     }
     Ok(())
 }

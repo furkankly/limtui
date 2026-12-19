@@ -3,11 +3,13 @@
 //! It only looks: machines are started and deleted through Limrun, by the
 //! agent or the person, and closing the view leaves the machine running.
 
+mod builder;
 mod console;
 mod control;
 mod demo;
 mod frame;
 mod input;
+mod inspect;
 mod journal;
 mod lim;
 mod link;
@@ -17,6 +19,7 @@ mod placeholder;
 mod player;
 mod screen;
 mod shown;
+mod side;
 mod split;
 
 use std::process::ExitCode;
@@ -31,7 +34,8 @@ See and use a Limrun machine from your terminal.
 Usage:
   limview              Show the machine lim last started in this workspace:
                        the one an agent here uses
-  limview open <id>    Show a machine by its id
+  limview open <id>    Show a machine by its id. A build machine's (xcode_…,
+                       gradle_…) shows its state and its build's log
   limview demo         A test screen made on this computer, to check that this
                        terminal can show limview. Needs no Limrun machine
   limview close [<id>] Close the views of a machine, or all; it runs on
@@ -54,12 +58,17 @@ It draws in the terminal it runs in, which must show pictures the way kitty
 does: Ghostty, kitty and Rex do. Inside tmux it draws through to the terminal
 tmux runs in, once tmux allows it: tmux set -g allow-passthrough on.
 
-The view is Limrun's console: the device in its frame, with its name,
+The view is Limrun's console: the device in its frame, with its model,
 buttons, numbers and events around it; panels hide where there is no room.
-Keys go to the machine. Ctrl+Q or Close closes the view; on a phone the Home
-key goes to the home screen, and dragging with Alt held pinches, a second
-finger mirrored through the middle. Closing the view leaves the machine
-running.";
+Keys go to the machine, and a paste is typed on it (an iPhone's clipboard
+gets it too; what is copied there comes to this computer's when the window
+is left). A phone has Home, Rotate, Inspect (point at the screen to see its
+elements), Sound, Record (an mp4 where limview runs) and Open (a web address
+or an app to install), and Back and Recents on Android; the inspector has
+the phone's log and its apps' CPU and memory. An app dropped on the
+terminal installs. Ctrl+Q or Close closes the view; dragging with Alt held
+pinches, a second finger mirrored through the middle. A lost connection is
+made again. Closing the view leaves the machine running.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -144,6 +153,16 @@ fn run(args: &[String]) -> Result<(), String> {
             );
             player::play(&machine, out, console)
         }
+        ["open", id] if builder::Builder::of_id(id).is_some() => {
+            if out == Out::Pipe {
+                return Err("a build machine has no screen to name to a host".into());
+            }
+            let (_entry, ()) = shown(id, out, in_split, || Ok(()))?;
+            builder::run(
+                builder::Builder::of_id(id).unwrap_or(builder::Builder::Xcode),
+                id,
+            )
+        }
         ["open", id] => {
             let (_entry, machine) = shown(id, out, in_split, || {
                 check()?;
@@ -216,6 +235,7 @@ fn in_a_split(words: &[&str], to: split::Direction, plain: bool) -> Result<(), S
                 matches!(machine.kind, Kind::Windows | Kind::Macos),
             )
         }
+        ["open", id] if builder::Builder::of_id(id).is_some() => (id.to_string(), false),
         ["open", id] => {
             let machine = lim::get(kind_of(id)?, id)?;
             (

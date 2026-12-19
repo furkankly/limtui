@@ -89,6 +89,11 @@ pub fn typed(text: &str) -> Vec<u8> {
     m
 }
 
+/// Turns an iPhone a quarter. Android closes its control channel at it.
+pub fn rotate() -> Vec<u8> {
+    vec![11]
+}
+
 /// A phone's key, by Android key code, pressed and let go.
 pub fn key(code: i32) -> [Vec<u8>; 2] {
     [0u8, 1].map(|action| {
@@ -235,5 +240,10 @@ mod tests {
         assert_eq!(f[2..10], (-2i64).to_le_bytes());
         assert_eq!(f[22..24], [0xff, 0xff]);
         assert_eq!(f[24..32], [1, 0, 0, 0, 1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_turn_is_as_limrun_sends_it() {
+        assert_eq!(rotate(), [11]);
     }
 }

@@ -43,7 +43,10 @@ An H1 and one paragraph on what a person sees, then four H2 sections:
 ## Not covered
 
 - macOS and Android devices.
-- A connection that drops and comes back: limview does not reconnect.
+- A connection that drops and comes back: limview reconnects, checked by
+  hand on an iPhone (2026-12-19), not by a journey.
+- The console's phone tools and the build machines' view: checked by hand,
+  as [the console](console.md) says.
 - The mod's pane driven by hand in Ghostty: picture checked by its numbers,
   not by eye; clicks there not tried.
 - Ghostty and kitty by themselves. The demo ran in Ghostty by hand on
