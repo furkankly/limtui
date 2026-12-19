@@ -21,10 +21,7 @@ header { display: flex; justify-content: space-between; align-items: center; pad
 header .name { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--ink); font-weight: 700; text-decoration: none; font-family: var(--mono); }
 h1 { font-size: clamp(1.7rem, 4vw, 2.3rem); line-height: 1.2; margin: 1.5rem 0 0.8rem; }
 h2 { margin: 2.8rem 0 0.8rem; font-size: 1.5rem; }
-h3 { margin: 1.4rem 0 0.5rem; font-size: 1.05rem; }
-.lead { font-size: 1.1rem; }
-li { margin: 0.25rem 0; }
-code, pre { font-family: var(--mono); font-size: 0.88em; }
+code { font-family: var(--mono); font-size: 0.88em; }
 p code, li code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 0.25rem; }
 figure { margin: 2rem 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
 figure img { display: block; width: 100%; height: auto; }
@@ -35,15 +32,5 @@ figure img { display: block; width: 100%; height: auto; }
 .cmd code { overflow-x: auto; white-space: nowrap; }
 .cmd button { font: inherit; font-size: 0.8rem; color: var(--page); background: transparent; border: 1px solid #555; border-radius: 4px; padding: 0.1rem 0.5rem; cursor: pointer; }
 .cmd button:hover { border-color: var(--page); }
-pre { background: var(--ink); color: var(--page); border-radius: 6px; padding: 0.9rem 1rem; overflow-x: auto; line-height: 1.55; }
 footer { margin-top: 3rem; padding-top: 1.2rem; padding-bottom: 2rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
-nav { display: flex; gap: 1rem; }
 .aside { color: var(--muted); font-size: 0.9rem; border: 1px dashed var(--line); border-radius: 6px; padding: 0.5rem 0.8rem; }
-table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
-th, td { text-align: left; vertical-align: top; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); }
-th { color: var(--muted); font-weight: 600; }
-td code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 0.25rem; }
-dl { margin: 0; }
-dt { font-weight: 700; margin-top: 0.7rem; }
-dd { margin: 0.1rem 0 0 1.2rem; }
-dd code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 0.25rem; }

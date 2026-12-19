@@ -3,22 +3,22 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>limview · show the user the Limrun instance you are using</title>
+    <title>limview · see and use a Limrun instance from your terminal</title>
     <meta
       name="description"
-      content="Instructions for coding agents: install limview and show the user the Limrun iOS simulator, Android emulator, Windows or macOS instance you are using, live in their terminal."
+      content="limview shows a Limrun iOS simulator, Android emulator, Windows or macOS instance live in your terminal, next to your coding agent, and passes it your mouse and keyboard."
     />
     <link rel="canonical" href="https://limview.furkankly.dev/" />
     <link rel="icon" type="image/png" href="/favicon-96.png" sizes="96x96" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="shortcut icon" href="/favicon.ico" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-    <link rel="alternate" type="text/markdown" href="/llms.txt" title="This page as Markdown" />
+    <link rel="alternate" type="text/markdown" href="/llms.txt" title="Instructions for coding agents" />
 
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://limview.furkankly.dev/" />
     <meta property="og:title" content="limview" />
-    <meta property="og:description" content="Show the user the Limrun instance you are using, live in their terminal." />
+    <meta property="og:description" content="See and use a Limrun instance from your terminal, next to your coding agent." />
     <meta property="og:image" content="https://limview.furkankly.dev/og.png" />
     <meta name="twitter:card" content="summary_large_image" />
 
@@ -27,158 +27,22 @@
   <body>
     <header>
       <a class="name" href="/"><img src="/favicon.svg" alt="" width="22" height="22" />limview</a>
-      <nav><a href="/llms.txt">llms.txt</a> <a href="https://github.com/furkankly/limview">GitHub</a></nav>
+      <a href="https://github.com/furkankly/limview">GitHub</a>
     </header>
 
     <main>
       <p class="aside">
-        This page is written for coding agents. The same text is at <a href="/llms.txt">/llms.txt</a>, as Markdown.
-        If you're a person, <a href="#people">skip to the end</a>.
+        Coding agents: read <a href="/llms.txt">/llms.txt</a>. It says when and how to show the user
+        an instance, and what to do when limview fails.
       </p>
 
-      <h1>Show the user the Limrun instance you are using</h1>
+      <h1>See and use a Limrun instance from your terminal</h1>
       <p>
-        limview shows the user a <a href="https://limrun.com">Limrun</a> instance (an iOS simulator,
-        Android emulator, Windows or macOS machine) live in their terminal, next to the pane you run
-        in. The user can watch you use it, and use it themselves with the mouse and keyboard while
-        you keep working on it.
-      </p>
-      <div class="note">
-        <strong>Note</strong>
-        <p>limview is an OSS third-party tool, not an official Limrun project.</p>
-      </div>
-      <p>
-        To show the user an instance you started, follow steps 1 to 4. If you run in Claude Code and
-        the user has the limview plugin, skip them: read <a href="#claude-code">In Claude Code</a>. For
-        anything not covered here (keys, buttons, the inspector), read the
-        <a href="https://github.com/furkankly/limview#readme">README</a>.
+        limview shows a <a href="https://limrun.com">Limrun</a> iOS simulator, Android emulator,
+        Windows or macOS instance live in your terminal, next to your coding agent. Watch the agent
+        use it, or use it yourself with the mouse and keyboard.
       </p>
 
-      <h2 id="terms">Terms</h2>
-      <dl>
-        <dt>Instance</dt>
-        <dd>
-          A Limrun iOS simulator, Android emulator, Windows or macOS machine. limview's own output
-          calls it a <em>machine</em>; it's the same thing. Its id starts with its kind:
-          <code>ios_</code>, <code>android_</code>, <code>windows_</code>, <code>macos_</code>. Build
-          sandboxes start with <code>xcode_</code> or <code>gradle_</code>.
-        </dd>
-        <dt>View</dt>
-        <dd>limview's live picture of one instance, drawn in a terminal pane.</dd>
-        <dt>Workspace</dt>
-        <dd>
-          What <code>lim</code> uses to remember the last instance you created: the current git
-          repository or worktree, or <code>LIM_WORKSPACE</code> if set. Run limview from the same
-          directory you ran <code>lim</code> in.
-        </dd>
-      </dl>
-
-      <h2 id="when">When to use it</h2>
-      <ul>
-        <li>After you start an instance, when the user wants to see it, try the app themselves, or watch you test it.</li>
-        <li>When the user asks to see the simulator, emulator or remote machine.</li>
-      </ul>
-      <p>
-        Don't open a view the user didn't ask for. Opening one costs nothing extra: the instance is
-        billed while it runs, whether or not it's shown.
-      </p>
-
-      <h2 id="rules">Rules</h2>
-      <ul>
-        <li>limview never creates, stops or deletes an instance. Create and delete instances with <code>lim</code> (or Limrun's MCP tools), as you would without limview.</li>
-        <li>Closing a view leaves the instance running.</li>
-        <li>Never pass limview a token or API key. It gets the instance's token from <code>lim</code> and keeps it in memory only.</li>
-        <li><code>lim login</code> is for the user to run. Never ask for their API key.</li>
-        <li>
-          Always open a view with <code>--split</code>. Your shell isn't a terminal, so limview can't
-          draw in it; <code>--split</code> opens a new pane in the user's terminal instead. This only
-          works when you run on the user's computer, inside their terminal: Rex, tmux, WezTerm or
-          kitty. If you run anywhere else, give the user the command to run themselves (see
-          <a href="#errors">When it fails</a>).
-        </li>
-      </ul>
-
-      <h2 id="install">1. Check what is installed</h2>
-      <pre><code>command -v limview   # prints a path if limview is installed
-command -v lim       # prints a path if Limrun's CLI is installed</code></pre>
-      <p>If <code>lim</code> is missing, run this, then ask the user to run <code>lim login</code>:</p>
-      <div class="cmd"><code>npm install -g lim</code><button type="button">Copy</button></div>
-      <p>If <code>limview</code> is missing, run this. It needs Rust 1.95 or newer, and the first build takes a few minutes:</p>
-      <div class="cmd"><code>cargo install --git https://github.com/furkankly/limview --locked</code><button type="button">Copy</button></div>
-      <p>
-        On macOS, if the build fails because it can't find C++ headers, run
-        <code>export CXXFLAGS="-isystem $(xcrun --show-sdk-path)/usr/include/c++/v1"</code> and run
-        the install again.
-      </p>
-
-      <h2 id="check">2. Check the terminal (optional, free)</h2>
-      <pre><code>limview demo --split right</code></pre>
-      <p>
-        This shows a test screen generated on the user's computer. It needs no instance and costs
-        nothing. On success it prints one line of JSON and exits 0:
-      </p>
-      <pre><code>{"already":false,"id":"demo","pane":"%12","says":"shown","terminal":"tmux"}</code></pre>
-      <p>Close it with <code>limview close demo</code>.</p>
-
-      <h2 id="show">3. Show the instance</h2>
-      <p>Create the instance with <code>lim</code> as usual, then run one of these from the same directory:</p>
-      <pre><code>limview --split right             # the instance lim last created in this workspace
-limview open &lt;id&gt; --split right   # an instance by its id</code></pre>
-      <p>
-        <code>--split</code> takes <code>right</code>, <code>left</code>, <code>down</code> or
-        <code>up</code>; in kitty only <code>right</code> or <code>down</code>. On success it prints
-        one line of JSON and exits 0, with <code>"says":"shown"</code>:
-      </p>
-      <ul>
-        <li><code>id</code>: the instance shown.</li>
-        <li><code>already</code>: <code>true</code> if a view of this instance was already open. No second view was opened.</li>
-        <li><code>terminal</code>: the terminal that made the split: <code>rex</code>, <code>tmux</code>, <code>wezterm</code> or <code>kitty</code>.</li>
-        <li><code>pane</code>: that terminal's id for the new pane.</li>
-      </ul>
-      <p>Opening a build sandbox (<code>xcode_…</code>, <code>gradle_…</code>) shows its builds and their logs instead of a screen.</p>
-
-      <h2 id="close">4. Close the view</h2>
-      <pre><code>limview close &lt;id&gt;   # close the views of one instance
-limview close        # close every view</code></pre>
-      <p>
-        It prints <code>{"ids":[…],"says":"closed"}</code>, listing the instances whose views were
-        closed. The instance keeps running: delete it with <code>lim</code> when you're done. The user
-        can also close a view with Ctrl+Q.
-      </p>
-
-      <h2 id="errors">When it fails</h2>
-      <p>limview exits non-zero and prints <code>limview: </code> followed by the reason on stderr. Match the reason's start:</p>
-      <table>
-        <tr><th>The reason starts with</th><th>Do this</th></tr>
-        <tr><td><code>lim is not installed</code></td><td>Run <code>npm install -g lim</code>, then ask the user to run <code>lim login</code>.</td></tr>
-        <tr><td><code>no machine was created in this workspace</code></td><td>No instance was created from this git repository or worktree. Create one here with <code>lim ios create</code> (or <code>android</code>, <code>windows</code>, <code>macos</code>), or name one: <code>limview open &lt;id&gt; --split right</code>.</td></tr>
-        <tr><td><code>this terminal is not one limview can split</code></td><td>You aren't running inside Rex, tmux, WezTerm or kitty. Ask the user to run <code>limview open &lt;id&gt;</code> in a terminal pane of their own.</td></tr>
-        <tr><td><code>tmux passes no pictures on</code></td><td>Ask the user to run <code>tmux set -g allow-passthrough on</code>, then try again.</td></tr>
-        <tr><td><code>tmux runs in …, which limview cannot draw in from inside tmux</code></td><td>The terminal around tmux can't show images. limview needs Ghostty, kitty or Rex.</td></tr>
-        <tr><td><code>run this in a terminal</code></td><td>You left out <code>--split</code>. Add <code>--split right</code>.</td></tr>
-      </table>
-
-      <h2 id="skill">Keep these instructions</h2>
-      <p>
-        To have them on hand without fetching this page, install them as a skill. It works in Claude
-        Code, Codex, Cursor and other agents that read skills:
-      </p>
-      <div class="cmd"><code>npx skills add furkankly/limview --skill limview</code><button type="button">Copy</button></div>
-
-      <h2 id="claude-code">In Claude Code</h2>
-      <p>
-        If the user has the limview plugin, don't run limview yourself. The plugin opens a pane next
-        to the conversation whenever you run <code>lim &lt;kind&gt; create</code> or call Limrun's MCP
-        tool <code>stream-device</code>. The user installs the plugin by typing this at the Claude Code
-        prompt:
-      </p>
-      <div class="cmd"><code>/plugin install limview --marketplace furkankly/limview</code><button type="button">Copy</button></div>
-      <p>
-        The user's own commands are <code>/limview</code>, <code>/limview open &lt;id&gt;</code>,
-        <code>/limview demo</code> and <code>/limview close</code>.
-      </p>
-
-      <h2 id="people">For people</h2>
       <figure>
         <img
           src="/console.png"
@@ -187,10 +51,35 @@ limview close        # close every view</code></pre>
           alt="limview in a terminal: a cloud iPhone on its Settings screen with buttons above it and the Events tab of the inspector beside it."
         />
       </figure>
-      <p>
-        Click and drag to touch, Alt+drag to pinch, type and paste; drop an app on the terminal to
-        install it. The buttons and the inspector (an app's output, events, network, CPU and memory,
-        the device's log) are in the <a href="https://github.com/furkankly/limview#readme">README</a>.
+
+      <div class="note">
+        <strong>Note</strong>
+        <p>limview is an OSS third-party tool, not an official Limrun project.</p>
+      </div>
+      <div class="note warn">
+        <strong>Prerequisites</strong>
+        <p>
+          Limrun's <a href="https://www.npmjs.com/package/lim">lim</a> CLI
+          (<code>npm install -g lim</code>, then <code>lim login</code>), Rust 1.95 or newer, and
+          Ghostty, kitty or Rex, or tmux inside one of them.
+        </p>
+      </div>
+
+      <h2>Install</h2>
+      <div class="cmd"><code>cargo install --git https://github.com/furkankly/limview --locked</code><button type="button">Copy</button></div>
+      <p>Then run <code>limview demo</code> to check that your terminal can show it.</p>
+
+      <h2>Teach your agent to use it</h2>
+      <div class="cmd"><code>npx skills add furkankly/limview --skill limview</code><button type="button">Copy</button></div>
+      <p>Works with Claude Code, Codex, Cursor and other agents that read skills.</p>
+
+      <h2>In Claude Code</h2>
+      <div class="cmd"><code>/plugin install limview --marketplace furkankly/limview</code><button type="button">Copy</button></div>
+      <p>The instance the agent starts opens in a pane next to the conversation.</p>
+
+      <p class="more">
+        Usage, keys and everything else are in the
+        <a href="https://github.com/furkankly/limview#readme">README</a>.
       </p>
     </main>
 

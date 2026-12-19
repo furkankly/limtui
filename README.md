@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://limview.furkankly.dev"><b>limview.furkankly.dev</b></a> · instructions for agents: how to install limview and show you the instance they use
+  <a href="https://limview.furkankly.dev"><b>limview.furkankly.dev</b></a> · <a href="https://limview.furkankly.dev/llms.txt">llms.txt</a> for coding agents
 </p>
 
 > [!NOTE]
@@ -99,7 +99,7 @@ to show you the instance it uses, and what to do when limview fails:
 npx skills add furkankly/limview --skill limview
 ```
 
-The same instructions are at [limview.furkankly.dev](https://limview.furkankly.dev).
+The same instructions are at [limview.furkankly.dev/llms.txt](https://limview.furkankly.dev/llms.txt).
 
 ### The Claude Code plugin
 
