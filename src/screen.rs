@@ -95,6 +95,15 @@ pub enum Out {
     Pipe,
 }
 
+/// A screenshot asked for, and what became of it.
+#[derive(Default)]
+enum Capture {
+    #[default]
+    None,
+    Asked(std::path::PathBuf),
+    Saved(Result<(), String>),
+}
+
 pub struct Screen {
     out: Out,
     /// Which frame the picture is drawn in: none for a host, which draws its own.
@@ -110,8 +119,9 @@ pub struct Screen {
     /// Inside tmux, the frames handed on lately: nobody says when one was
     /// read, so the one before last is removed.
     handed: Mutex<std::collections::VecDeque<String>>,
-    /// Where the next picture drawn is saved, as a PNG in its frame.
-    capture: Mutex<Option<std::path::PathBuf>>,
+    /// Where the next picture drawn is saved, as a PNG in its frame; then
+    /// whether it was.
+    capture: Mutex<Capture>,
     /// Boxes drawn over the device's screen: the inspector's.
     marks: Mutex<Vec<Mark>>,
 }
@@ -500,9 +510,16 @@ impl Screen {
         state.place = Place::default();
     }
 
-    /// Saves the next picture drawn, in its frame. `again` draws one.
-    pub fn screenshot(&self, path: std::path::PathBuf) {
-        *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Some(path);
+    /// Saves the picture shown, in its frame, drawing it once more: false
+    /// while there is none, or why it could not be saved.
+    pub fn screenshot(&self, path: std::path::PathBuf) -> Result<bool, String> {
+        *self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Capture::Asked(path);
+        self.again();
+        // None drawn: not saved later, unasked.
+        match std::mem::take(&mut *self.capture.lock().unwrap_or_else(|e| e.into_inner())) {
+            Capture::Saved(saved) => saved.map(|()| true),
+            _ => Ok(false),
+        }
     }
 
     /// The boxes drawn over the device's screen from now; `again` shows them.
@@ -651,15 +668,13 @@ impl Screen {
         };
         drop(framer);
         let (w, h) = (place.image.0 as usize, place.image.1 as usize);
-        let asked = self
-            .capture
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        if let Some(path) = asked.filter(|_| self.out == Out::Terminal) {
+        let mut capture = self.capture.lock().unwrap_or_else(|e| e.into_inner());
+        if let (Capture::Asked(path), Out::Terminal) = (&*capture, self.out) {
             let rgba = image::ExtendedColorType::Rgba8;
-            let _ = image::save_buffer(path, &pixels, w as u32, h as u32, rgba);
+            let saved = image::save_buffer(path, &pixels, w as u32, h as u32, rgba);
+            *capture = Capture::Saved(saved.map_err(|e| e.to_string()));
         }
+        drop(capture);
         // Over the picture, never in a screenshot.
         let marks = self.marks.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if !marks.is_empty() {

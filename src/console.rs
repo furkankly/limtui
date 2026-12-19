@@ -34,7 +34,7 @@ use crate::journal::{self, Event, Journal};
 use crate::lim::Kind;
 use crate::notice;
 use crate::screen::{self, Mark, Screen, Stage};
-use crate::side::{self, Side};
+use crate::side::Side;
 use crate::split;
 
 // The console's look: a warm light page, white panels, Limrun's orange.
@@ -341,6 +341,8 @@ struct Ui {
     sound: bool,
     /// On its side, as Android was last turned.
     turned: bool,
+    /// An Android being turned.
+    turning: bool,
     /// The recording this view started, by its id, and since when.
     recording: Option<(String, Instant)>,
     /// A recording starting or stopping.
@@ -463,6 +465,10 @@ impl Write for Held {
 
 type Drawn = Terminal<CrosstermBackend<Held>>;
 
+/// How long a close waits for a recording starting or being saved: `lim`
+/// downloads it to save it.
+const RECORDING_WAIT: Duration = Duration::from_secs(60);
+
 impl Console {
     /// Draws the console and gives the screen its stage, so the first
     /// picture is drawn there; then keeps it drawn.
@@ -570,6 +576,7 @@ impl Console {
                 model: None,
                 sound: false,
                 turned: false,
+                turning: false,
                 recording: None,
                 recorder_busy: false,
                 prompt: None,
@@ -596,10 +603,15 @@ impl Console {
     /// stopped by a later view. What became of it, to say.
     pub fn stop(&self) -> Option<String> {
         let saved = self.side.as_ref().and_then(|side| {
-            // One starting or saving is waited for, a while.
-            for _ in 0..100 {
-                if !self.ui().recorder_busy {
-                    break;
+            // One starting or saving is waited for, a while: it is never
+            // stopped twice, nor left to start after the view is gone.
+            let waited = Instant::now();
+            while self.ui().recorder_busy {
+                if waited.elapsed() > RECORDING_WAIT {
+                    return Some(
+                        "error: the recording was still starting or saving; it may run on, on the machine"
+                            .to_owned(),
+                    );
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
@@ -950,12 +962,22 @@ impl Console {
         let Some(side) = self.side.clone() else {
             return;
         };
+        // One turn at a time: clicks while one is asked are let go.
+        if std::mem::replace(&mut self.ui().turning, true) {
+            return;
+        }
         let me = self.clone();
         std::thread::spawn(move || {
             let turn = if sideways { "1" } else { "0" };
             let done = side.shell(&format!(
                 "settings put system accelerometer_rotation 0 && settings put system user_rotation {turn}"
             ));
+            let mut ui = me.ui();
+            ui.turning = false;
+            if done.is_ok() {
+                ui.turned = sideways;
+            }
+            drop(ui);
             match done {
                 Ok(_) => me.journal.note("turned the device"),
                 Err(e) => me.flash(&format!("error: could not turn it: {e}")),
@@ -1099,9 +1121,6 @@ impl Console {
                     if ui.parts.inspector.width == 0 && ui.size.0 >= INSPECTOR_FROM {
                         ui.inspector = Some(true);
                     }
-                    if let Some(api) = &self.api {
-                        api.known();
-                    }
                 } else if ui.tab == Tab::Connect {
                     ui.tab = Tab::Stats;
                 }
@@ -1177,8 +1196,7 @@ impl Console {
                 return Chrome::Used;
             }
             Some(Hit::Rotate) => {
-                ui.turned = !ui.turned;
-                let sideways = ui.turned;
+                let sideways = !ui.turned;
                 drop(ui);
                 self.rotate(sideways);
                 return Chrome::Used;
@@ -1445,25 +1463,35 @@ impl Console {
             if let Some(Ask::Screenshot) = ask {
                 let name = format!("limview-{}-{}.png", self.about.id, journal::stamp());
                 let path = place(&name);
-                screen.screenshot(path.clone());
-                screen.again();
+                let saved = screen.screenshot(path.clone());
                 // Saved, and opened at once, as the person asked for it.
-                let said = if path.exists() {
-                    journal.note(&format!("screenshot saved: {}", homely(&path)));
-                    match show(&path) {
-                        Ok(()) => format!("Screenshot saved: {}", homely(&path)),
-                        Err(e) => {
-                            format!("error: saved {}, but could not open it: {e}", homely(&path))
+                let said = match &saved {
+                    Ok(true) => {
+                        journal.note(&format!("screenshot saved: {}", homely(&path)));
+                        match show(&path) {
+                            Ok(()) => format!("Screenshot saved: {}", homely(&path)),
+                            Err(e) => {
+                                format!(
+                                    "error: saved {}, but could not open it: {e}",
+                                    homely(&path)
+                                )
+                            }
                         }
                     }
-                } else {
-                    journal.note("error: no picture to save yet");
-                    "No picture to save yet".to_owned()
+                    Ok(false) => {
+                        journal.note("error: no picture to save yet");
+                        "No picture to save yet".to_owned()
+                    }
+                    Err(e) => {
+                        let said = format!("error: could not save the screenshot: {e}");
+                        journal.note(&said);
+                        said
+                    }
                 };
                 let mut ui = self.ui();
                 ui.flash = Some((said, Instant::now()));
                 // Its path opens it again, with a click.
-                ui.flash_opens = path.exists().then(|| Opens::File(path.clone()));
+                ui.flash_opens = matches!(saved, Ok(true)).then(|| Opens::File(path.clone()));
                 drop(ui);
                 let _ = self.asks.send(Ask::Redraw);
             }
@@ -1478,11 +1506,21 @@ fn show(path: &Path) -> std::io::Result<()> {
 
 /// Opens a file, a folder or a web address on this computer.
 pub(crate) fn open_here(opens: &Opens) -> std::io::Result<()> {
+    // Only a web page: an address the machine or a log gave is never an app
+    // or a script opened here.
+    if let Opens::Url(url) = opens {
+        let lower = url.to_ascii_lowercase();
+        if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+            return Err(std::io::Error::other("only a web address opens here"));
+        }
+    }
     let mut opener = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {
-        let mut start = std::process::Command::new("cmd");
-        start.args(["/C", "start", ""]);
+        // Not `cmd /C start`, which would read `&` in a path or address as
+        // another command.
+        let mut start = std::process::Command::new("rundll32");
+        start.arg("url.dll,FileProtocolHandler");
         start
     } else {
         std::process::Command::new("xdg-open")
@@ -1783,7 +1821,7 @@ fn tabs(about: &About, ui: &Ui, side: Option<&Side>) -> Vec<Tab> {
     }
     // In the order of Limrun's console, ours after.
     let kind = about.kind;
-    if kind.is_some_and(side::has_console) {
+    if kind.is_some_and(Api::serves) {
         tabs.push(Tab::Console);
     }
     tabs.push(Tab::Events);
@@ -2532,10 +2570,12 @@ fn connect(
     let all = commands(about, Some(api));
     if all.is_empty() {
         y += 1;
-        match api.known() {
-            Some(Err(why)) => said(f, &mut y, &format!("lim could not say: {why}"), fg(STOPPED)),
-            _ => said(f, &mut y, "Asking lim…", fg(FAINT)),
-        }
+        said(
+            f,
+            &mut y,
+            "lim gave no token for this machine.",
+            fg(STOPPED),
+        );
         return;
     }
     let kind = about.kind;

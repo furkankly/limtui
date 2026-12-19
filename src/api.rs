@@ -52,16 +52,19 @@ impl std::fmt::Debug for Reach {
     }
 }
 
+/// What a machine's record says under `status`, if anything.
+fn status_of(record: &Value, key: &str) -> Option<String> {
+    record
+        .pointer(&format!("/status/{key}"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 impl Reach {
     pub fn from_record(record: &Value) -> Result<Self, String> {
         let record = record.get("instance").unwrap_or(record);
-        let text = |key: &str| {
-            record
-                .pointer(&format!("/status/{key}"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        };
+        let text = |key: &str| status_of(record, key);
         let missing = |what: &str| format!("lim gave no {what} for the machine");
         let id = record.pointer("/metadata/id").and_then(Value::as_str);
         Ok(Self {
@@ -80,13 +83,7 @@ impl Reach {
     /// A build machine's: its API and token, and no device's socket.
     pub fn of_builder(record: &Value) -> Result<Self, String> {
         let record = record.get("instance").unwrap_or(record);
-        let text = |key: &str| {
-            record
-                .pointer(&format!("/status/{key}"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-        };
+        let text = |key: &str| status_of(record, key);
         Ok(Self {
             api: text("apiUrl")
                 .ok_or("lim gave no API address for the machine")?
@@ -178,11 +175,13 @@ struct Kept {
     reading: Option<String>,
     events: bool,
     network: bool,
+    /// limview started the device's event capture, and stops it.
+    events_started: bool,
 }
 
 pub struct Api {
     id: String,
-    reach: Mutex<Option<Arc<Reach>>>,
+    reach: OnceLock<Arc<Reach>>,
     kept: Mutex<Kept>,
     closing: AtomicBool,
 }
@@ -191,7 +190,7 @@ impl Api {
     pub fn new(id: &str) -> Arc<Self> {
         Arc::new(Self {
             id: id.to_owned(),
-            reach: Mutex::default(),
+            reach: OnceLock::new(),
             kept: Mutex::default(),
             closing: AtomicBool::new(false),
         })
@@ -202,7 +201,7 @@ impl Api {
     pub fn reached_with(record: &Value) -> Arc<Self> {
         let api = Self::new("test");
         let reach = Reach::from_record(record).unwrap();
-        *api.reach.lock().unwrap() = Some(Arc::new(reach));
+        api.seed(Arc::new(reach));
         api
     }
 
@@ -217,25 +216,18 @@ impl Api {
 
     /// Gives it the machine's API, as `lim` told it when the view started.
     pub fn seed(&self, reach: Arc<Reach>) {
-        *self.reach.lock().unwrap_or_else(|e| e.into_inner()) = Some(reach);
+        let _ = self.reach.set(reach);
     }
 
     /// The machine's API, as `lim` told it when the view started.
     pub fn reach(&self) -> Result<Arc<Reach>, String> {
-        let reach = self.reach.lock().unwrap_or_else(|e| e.into_inner());
-        reach
-            .clone()
+        self.reached()
             .ok_or_else(|| format!("lim gave no token for {}", self.id))
     }
 
-    /// The machine's API where `lim` has told it already.
+    /// The machine's API, if `lim` told it.
     pub fn reached(&self) -> Option<Arc<Reach>> {
-        self.reach.try_lock().ok()?.clone()
-    }
-
-    /// The machine's API, or why `lim` gave none.
-    pub fn known(self: &Arc<Self>) -> Option<Result<Arc<Reach>, String>> {
-        Some(self.reach())
+        self.reach.get().cloned()
     }
 
     /// The apps on the device, as it lists them itself.
@@ -245,9 +237,14 @@ impl Api {
         Ok(crate::side::installed(&apps_in(&answer)))
     }
 
-    /// Ends what it reads, at its next line.
+    /// Ends what it reads, at its next line, and the event capture it
+    /// started.
     pub fn stop(&self) {
         self.closing.store(true, Relaxed);
+        let started = std::mem::take(&mut self.kept().events_started);
+        if started && let Ok(reach) = self.reach() {
+            let _ = ask_within(&reach, "stopEventCapture", json!({}), STOPPING);
+        }
     }
 
     /// What is done on the device, as events of the journal's, from now on.
@@ -262,7 +259,9 @@ impl Api {
             let mut said = None;
             while !me.closing.load(Relaxed) {
                 let read = me.reach().and_then(|reach| {
-                    start_events(&reach)?;
+                    if start_events(&reach)? {
+                        me.kept().events_started = true;
+                    }
                     let url = reach.at("/session/events/events");
                     sse(&url, &reach, &me.closing, |event, _, data| {
                         if event == "replayed" {
@@ -281,13 +280,16 @@ impl Api {
                         }
                     })
                 });
-                if let Err(why) = read
-                    && said.as_ref() != Some(&why)
-                {
-                    journal.note(&format!(
-                        "error: the device's events could not be read: {why}"
-                    ));
-                    said = Some(why);
+                match read {
+                    Err(why) if said.as_ref() != Some(&why) => {
+                        journal.note(&format!(
+                            "error: the device's events could not be read: {why}"
+                        ));
+                        said = Some(why);
+                    }
+                    Err(_) => {}
+                    // Read again: an error after is told again.
+                    Ok(()) => said = None,
                 }
                 std::thread::sleep(AGAIN);
             }
@@ -317,7 +319,9 @@ impl Api {
                     let mut kept = me.kept();
                     kept.tunnel = tunnel;
                     let start = read.is_some() && kept.reading != read;
-                    if start {
+                    // A tunnel no longer inspected, or another: its reader
+                    // ends.
+                    if kept.reading != read {
                         kept.reading = read.clone();
                     }
                     start
@@ -350,6 +354,10 @@ impl Api {
                             && let Some(request) = request(&v["data"])
                         {
                             let mut kept = me.kept();
+                            // Another tunnel's now, or none: not this one's.
+                            if kept.reading.as_ref() != Some(&tunnel) {
+                                return;
+                            }
                             if kept.requests.len() == REQUESTS {
                                 kept.requests.pop_front();
                             }
@@ -381,7 +389,7 @@ impl Api {
 }
 
 /// An event of the device's in a line, as Limrun's console says it.
-pub fn described(e: &Value) -> Option<String> {
+fn described(e: &Value) -> Option<String> {
     let kind = e["type"].as_str()?;
     let label = match kind {
         "tap" => "Tap",
@@ -564,16 +572,22 @@ fn sse(
 }
 
 fn read_sse(
-    reader: impl BufRead,
+    mut reader: impl BufRead,
     closing: &AtomicBool,
     mut each: impl FnMut(&str, &str, &str),
 ) -> std::io::Result<()> {
     let (mut event, mut id, mut data) = (String::new(), String::new(), String::new());
-    for line in reader.lines() {
-        if closing.load(Relaxed) {
+    let mut raw = vec![];
+    loop {
+        raw.clear();
+        // A line read whole, bytes that are no UTF-8 made readable: one
+        // stray byte never stops the stream.
+        let read = reader.read_until(b'\n', &mut raw)?;
+        if read == 0 || closing.load(Relaxed) {
             break;
         }
-        let line = line?;
+        let text = String::from_utf8_lossy(&raw);
+        let line = text.trim_end_matches(['\n', '\r']);
         if line.is_empty() {
             if !data.is_empty() || !event.is_empty() {
                 each(&event, &id, data.trim_end_matches('\n'));
@@ -581,7 +595,7 @@ fn read_sse(
             (event, data) = (String::new(), String::new());
             continue;
         }
-        let (field, value) = line.split_once(':').unwrap_or((line.as_str(), ""));
+        let (field, value) = line.split_once(':').unwrap_or((line, ""));
         let value = value.strip_prefix(' ').unwrap_or(value);
         match field {
             "event" => event = value.to_owned(),
@@ -592,6 +606,10 @@ fn read_sse(
             }
             _ => {}
         }
+    }
+    // The last event, where the stream ended with no blank line after it.
+    if !data.is_empty() && !closing.load(Relaxed) {
+        each(&event, &id, data.trim_end_matches('\n'));
     }
     Ok(())
 }
@@ -629,9 +647,10 @@ const LOG_BYTES: u64 = 64 * 1024 * 1024;
 /// Limrun's account API, where `lim` and the console list builds; the
 /// machine's token opens a machine's own there.
 fn account() -> String {
+    // The machine's token goes there: never over plain HTTP.
     std::env::var("LIMRUN_BASE_URL")
         .ok()
-        .filter(|u| !u.trim().is_empty())
+        .filter(|u| u.trim().starts_with("https://"))
         .unwrap_or_else(|| "https://api.limrun.com".into())
         .trim_end_matches('/')
         .to_owned()
@@ -645,7 +664,13 @@ fn epoch_ms(text: &str) -> Option<i64> {
     let (clock, frac) = time.split_once('.').unwrap_or((time, ""));
     let mut c = clock.split(':').map(|p| p.parse::<i64>());
     let (h, min, sec) = (c.next()?.ok()?, c.next()?.ok()?, c.next()?.ok()?);
-    let ms: i64 = format!("{frac:0<3}")[..3].parse().ok()?;
+    let ms: i64 = frac
+        .chars()
+        .chain(std::iter::repeat('0'))
+        .take(3)
+        .collect::<String>()
+        .parse()
+        .ok()?;
     // Days from 1970 to the date, by its civil calendar.
     let (y, m) = if m <= 2 { (y - 1, m + 9) } else { (y, m - 3) };
     let era = y.div_euclid(400);
@@ -691,7 +716,7 @@ pub fn build_logs(reach: &Reach, kind: &str, machine: &str) -> Result<Vec<BuildL
     );
     let mut answer = agent()
         .get(&url)
-        .header("Authorization", &format!("Bearer {}", reach.token))
+        .header("Authorization", &reach.bearer())
         .call()
         .map_err(|e| reach.scrub(&e.to_string()))?;
     match answer.status().as_u16() {
@@ -763,7 +788,7 @@ pub fn exec(
     closing: &AtomicBool,
     mut each: impl FnMut(Exec),
 ) -> Result<bool, String> {
-    let url = reach.at(&format!("/exec/{build}/events?encoding=json"));
+    let url = reach.at(&format!("/exec/{}/events?encoding=json", escape(build)));
     let answer = agent()
         .get(&url)
         .header("Authorization", &reach.bearer())
@@ -823,12 +848,12 @@ pub fn run(reach: &Reach, line: &str) -> Result<(), String> {
 }
 
 /// Asks the machine to tell what is done on it, as Limrun's console does
-/// when it opens.
-fn start_events(reach: &Reach) -> Result<(), String> {
+/// when it opens. Whether limview started it: one already running, Limrun's
+/// console's say, tells all the same, and is not limview's to stop.
+fn start_events(reach: &Reach) -> Result<bool, String> {
     match ask(reach, "startEventCapture", json!({ "persist": false })) {
-        // A capture already running tells all the same.
-        Err(why) if why.contains("already") => Ok(()),
-        other => other.map(drop),
+        Err(why) if why.contains("already") => Ok(false),
+        other => other.map(|_| true),
     }
 }
 
@@ -842,10 +867,14 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Opens the machine's control socket.
-async fn connect(reach: &Reach) -> Result<Socket, String> {
+/// How long a stop on closing waits: the view does not wait on a machine
+/// that is gone.
+const STOPPING: Duration = Duration::from_secs(3);
+
+/// Opens the machine's control socket, waiting at most `wait`.
+async fn connect(reach: &Reach, wait: Duration) -> Result<Socket, String> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let wait = Duration::from_secs(10);
+    let wait = wait.min(Duration::from_secs(10));
     // The error could hold the address, and the address holds the token.
     let (ws, _) = tokio::time::timeout(wait, tokio_tungstenite::connect_async(reach.control()))
         .await
@@ -868,7 +897,7 @@ fn talk(
     mut heard: impl FnMut(&Value) -> Option<bool>,
 ) -> Result<Vec<Value>, String> {
     runtime()?.block_on(async {
-        let mut ws = connect(reach).await?;
+        let mut ws = connect(reach, wait).await?;
         ws.send(Message::text(request.to_string()))
             .await
             .map_err(|_| "the machine closed the connection".to_owned())?;
@@ -901,12 +930,22 @@ fn talk(
 
 /// Asks the machine one thing over its socket, as Limrun's console does: its
 /// answer, or why there was none.
-fn ask(reach: &Reach, kind: &str, mut params: Value) -> Result<Value, String> {
+fn ask(reach: &Reach, kind: &str, params: Value) -> Result<Value, String> {
+    ask_within(reach, kind, params, Duration::from_secs(10))
+}
+
+/// Asks, waiting at most `wait` for the socket and again for the answer.
+fn ask_within(
+    reach: &Reach,
+    kind: &str,
+    mut params: Value,
+    wait: Duration,
+) -> Result<Value, String> {
     let id = format!("limview-{kind}");
     params["type"] = json!(kind);
     params["id"] = json!(id);
     let result = format!("{kind}Result");
-    let answer = talk(reach, &params, Duration::from_secs(10), |v| {
+    let answer = talk(reach, &params, wait, |v| {
         (v["id"] == id.as_str() || v["type"] == result.as_str()).then_some(true)
     })?
     .pop()
@@ -937,7 +976,7 @@ pub fn shell(reach: &Reach, command: &str) -> Result<String, String> {
     };
     match answer["exitCode"].as_i64() {
         Some(0) | None => Ok(text("stdout")),
-        Some(code) => Err(format!("it exited {code}: {}", text("stderr").trim())),
+        Some(code) => Err(reach.scrub(&format!("it exited {code}: {}", text("stderr").trim()))),
     }
 }
 
@@ -963,11 +1002,11 @@ pub fn simctl(reach: &Reach, args: &[&str], stdin: Option<&str>) -> Result<Strin
     }
     match last["exitCode"].as_i64() {
         Some(0) => Ok(String::from_utf8_lossy(&out).into_owned()),
-        code => Err(format!(
+        code => Err(reach.scrub(&format!(
             "simctl exited {}: {}",
             code.unwrap_or(-1),
             String::from_utf8_lossy(&err).trim()
-        )),
+        ))),
     }
 }
 
@@ -983,18 +1022,48 @@ fn follow(
     stop: &AtomicBool,
     mut each: impl FnMut(&str, &str),
 ) -> Result<(), String> {
+    // Seconds before it is opened again: longer each time nothing came.
+    let mut wait = 1;
     while !stop.load(Relaxed) {
-        let answer = get(&reach.at(path), reach)?;
+        let answer = match get(&reach.at(path), reach) {
+            Ok(answer) => answer,
+            // Refused, or no such stream: it will not open.
+            Err(why) if lasting(&why) => return Err(why),
+            // No network for a moment, say: asked again.
+            Err(_) => {
+                pause(stop, wait);
+                wait = (wait * 2).min(16);
+                continue;
+            }
+        };
         each(OPENED, "");
         let reader = BufReader::new(answer.into_body().into_reader());
         // A stream that drops, or is quiet past the client's wait, is
         // opened again.
-        let _ = read_sse(reader, stop, |event, _, data| each(event, data));
-        if !stop.load(Relaxed) {
-            std::thread::sleep(Duration::from_secs(1));
-        }
+        let mut heard = false;
+        let _ = read_sse(reader, stop, |event, _, data| {
+            heard = true;
+            each(event, data)
+        });
+        wait = if heard { 1 } else { (wait * 2).min(16) };
+        pause(stop, wait);
     }
     Ok(())
+}
+
+/// Whether the machine's answer will not change by asking again.
+fn lasting(why: &str) -> bool {
+    why.contains("refused the token") || why.contains("answered 404")
+}
+
+/// Waits some seconds, or till `stop`.
+fn pause(stop: &AtomicBool, seconds: u64) {
+    for _ in 0..seconds * 10 {
+        if stop.load(Relaxed) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// The milliseconds since 1970.
@@ -1040,7 +1109,7 @@ pub fn syslog(reach: &Reach, stop: &AtomicBool, each: &mut dyn FnMut(&str)) -> R
     let id = "limview-syslog";
     runtime()?.block_on(async {
         while !stop.load(Relaxed) {
-            let mut ws = connect(reach).await?;
+            let mut ws = connect(reach, Duration::from_secs(10)).await?;
             ws.send(Message::text(
                 json!({ "type": "streamSyslog", "id": id }).to_string(),
             ))
@@ -1103,9 +1172,15 @@ pub fn logcat(
     reach: &Reach,
     tail: usize,
     stop: &AtomicBool,
+    kept: &Logcat,
     each: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
-    let (mut since, mut at_since): (Option<String>, Vec<String>) = (None, vec![]);
+    // Where the last run got to, should this be a run again after one ended.
+    let (mut since, mut at_since) = kept
+        .cursor
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     while !stop.load(Relaxed) {
         let from = since.clone().unwrap_or_else(|| tail.to_string());
         let run = post(reach, "/logcat", &json!({ "args": ["-T", from] }))?;
@@ -1114,6 +1189,7 @@ pub fn logcat(
             .filter(|id| !id.is_empty())
             .ok_or("the machine started no logcat")?
             .to_owned();
+        *kept.run.lock().unwrap_or_else(|e| e.into_inner()) = Some(run.clone());
         let failed = get(
             &reach.at(&format!("/logcat/{}/events", escape(&run))),
             reach,
@@ -1148,14 +1224,40 @@ pub fn logcat(
             });
             failed.map_or(Ok(()), Err)
         });
+        *kept.cursor.lock().unwrap_or_else(|e| e.into_inner()) = (since.clone(), at_since.clone());
         // Its run ends with it, as `lim` ends it.
-        delete(reach, &format!("/logcat/{}", escape(&run)));
+        if kept
+            .run
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .is_some()
+        {
+            delete(reach, &format!("/logcat/{}", escape(&run)));
+        }
         failed.map_err(|why| reach.scrub(&why))?;
         if !stop.load(Relaxed) {
             std::thread::sleep(Duration::from_secs(1));
         }
     }
     Ok(())
+}
+
+/// An Android's log as read so far: where to go on from, and the run on the
+/// machine now, ended when the view closes.
+#[derive(Default)]
+pub struct Logcat {
+    cursor: Mutex<(Option<String>, Vec<String>)>,
+    run: Mutex<Option<String>>,
+}
+
+/// Ends the logcat run on the machine, at once: its reader may wait on a
+/// quiet log, and the view does not.
+pub fn end_logcat(reach: &Reach, kept: &Logcat) {
+    let run = kept.run.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(run) = run {
+        delete(reach, &format!("/logcat/{}", escape(&run)));
+    }
 }
 
 /// The app a capture already runs for, in the machine's refusal.
@@ -1165,23 +1267,36 @@ fn already_for(why: &str) -> Option<String> {
     Some(app.trim_end_matches(['.', ',', ';', ':']).to_owned())
 }
 
+/// The capture limview started, by the reader it is for, and its app.
+pub type Capture = Mutex<Option<(u64, String)>>;
+
 /// Starts an Android app's log capture, as `lim android app-log --follow`
 /// does: one runs at a time. One limview started, for another app, is
-/// stopped first; one for this app is joined. `ours` is held throughout, so
-/// a start and a stop are never told apart from what they did.
-fn capture(reach: &Reach, app: &str, ours: &Mutex<Option<String>>) -> Result<(), String> {
+/// stopped first; one for this app is joined, and is the new reader's from
+/// then on. `ours` is held throughout, so a start and a stop are never told
+/// apart from what they did. Which reader it is: only it stops the capture.
+fn capture(reach: &Reach, app: &str, ours: &Capture) -> Result<u64, String> {
+    static READERS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let me = READERS.fetch_add(1, Relaxed);
     let mut ours = ours.lock().unwrap_or_else(|e| e.into_inner());
     for _ in 0..2 {
         let why = match ask(reach, "startAppLogCapture", json!({ "bundleId": app })) {
             Ok(_) => {
-                *ours = Some(app.to_owned());
-                return Ok(());
+                *ours = Some((me, app.to_owned()));
+                return Ok(me);
             }
             Err(why) => why,
         };
+        let started = ours.as_ref().map(|(_, a)| a.as_str());
         match already_for(&why) {
-            Some(active) if active == app => return Ok(()),
-            Some(active) if ours.as_deref() == Some(active.as_str()) => {
+            // Ours: this reader's now. Another's: read, never stopped.
+            Some(active) if active == app => {
+                if started == Some(app) {
+                    *ours = Some((me, app.to_owned()));
+                }
+                return Ok(me);
+            }
+            Some(active) if started == Some(active.as_str()) => {
                 let _ = ask(reach, "stopAppLogCapture", json!({}));
                 *ours = None;
             }
@@ -1196,15 +1311,15 @@ fn capture(reach: &Reach, app: &str, ours: &Mutex<Option<String>>) -> Result<(),
     Err("the app's log capture would not start".into())
 }
 
-/// Stops the app log capture limview started, if one runs: only `app`'s
-/// where one is named, as one started since for another is not this one's.
-pub fn stop_capture(reach: &Reach, ours: &Mutex<Option<String>>, app: Option<&str>) {
+/// Stops the app log capture limview started, if one runs: only `reader`'s
+/// where one is named, as one started since is another reader's.
+pub fn stop_capture(reach: &Reach, ours: &Capture, reader: Option<u64>) {
     let mut ours = ours.lock().unwrap_or_else(|e| e.into_inner());
     if ours
-        .as_deref()
-        .is_some_and(|started| app.is_none_or(|app| started == app))
+        .as_ref()
+        .is_some_and(|(started, _)| reader.is_none_or(|r| *started == r))
     {
-        let _ = ask(reach, "stopAppLogCapture", json!({}));
+        let _ = ask_within(reach, "stopAppLogCapture", json!({}), STOPPING);
         *ours = None;
     }
 }
@@ -1215,7 +1330,7 @@ pub fn stop_capture(reach: &Reach, ours: &Mutex<Option<String>>, app: Option<&st
 pub fn app_log(
     reach: &Reach,
     app: &str,
-    ours: &Mutex<Option<String>>,
+    ours: &Capture,
     stop: &AtomicBool,
     each: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
@@ -1227,7 +1342,7 @@ pub fn app_log(
             }
         });
     }
-    capture(reach, app, ours)?;
+    let me = capture(reach, app, ours)?;
     let (mut newest, mut at_newest) = (0, Vec::<String>::new());
     let read = follow(reach, "/session/applogs/events", stop, |event, data| {
         if event == OPENED || event == "replayed" {
@@ -1239,6 +1354,10 @@ pub fn app_log(
         let (ts, Some(line)) = (v["ts"].as_i64().unwrap_or(0), v["line"].as_str()) else {
             return;
         };
+        // What the capture held of another app before it was this one's.
+        if v["bundleId"].as_str().is_some_and(|b| b != app) {
+            return;
+        }
         if ts < newest || (ts == newest && at_newest.iter().any(|l| l == line)) {
             return;
         }
@@ -1248,12 +1367,13 @@ pub fn app_log(
         at_newest.push(line.to_owned());
         each(line);
     });
-    stop_capture(reach, ours, Some(app));
+    stop_capture(reach, ours, Some(me));
     read
 }
 
 /// The machine's record, as Limrun's account API keeps it, asked with the
-/// machine's own token. None once Limrun no longer knows it by that token.
+/// machine's own token. None once Limrun no longer knows it; a refused
+/// token, which may pass, is an error.
 pub fn instance(reach: &Reach, kind: &str, id: &str) -> Result<Option<Value>, String> {
     let url = format!("{}/v1/{kind}_instances/{}", account(), escape(id));
     let mut answer = agent()
@@ -1263,7 +1383,8 @@ pub fn instance(reach: &Reach, kind: &str, id: &str) -> Result<Option<Value>, St
         .map_err(|e| reach.scrub(&e.to_string()))?;
     match answer.status().as_u16() {
         200 => {}
-        404 | 403 | 401 => return Ok(None),
+        404 => return Ok(None),
+        403 | 401 => return Err("Limrun refused the machine's token".into()),
         code => return Err(format!("Limrun answered {code} for the machine")),
     }
     let text = answer
@@ -1365,6 +1486,27 @@ mod tests {
                 ("".into(), "2".into(), "x".into()),
             ]
         );
+    }
+
+    #[test]
+    fn a_stray_byte_or_a_missing_last_line_loses_no_event() {
+        let text = b"data: a\xff b\r\n\r\ndata: last";
+        let mut seen = vec![];
+        read_sse(&text[..], &AtomicBool::new(false), |_, _, d| {
+            seen.push(d.to_owned())
+        })
+        .unwrap();
+        assert_eq!(seen, ["a\u{fffd} b", "last"]);
+    }
+
+    #[test]
+    fn a_stream_that_will_not_open_is_told_from_one_that_may() {
+        assert!(lasting("the machine refused the token lim has for it"));
+        assert!(lasting("the machine answered 404 for /logcat/x/events"));
+        assert!(!lasting(
+            "the machine answered 502 for /session/applogs/events"
+        ));
+        assert!(!lasting("io: connection reset"));
     }
 
     #[test]

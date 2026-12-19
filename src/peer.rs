@@ -29,6 +29,15 @@ pub struct Viewer {
     pub control: DataChannel,
 }
 
+impl Drop for Viewer {
+    /// However the connection ends: its video track ends with it, and so the
+    /// thread drawing it.
+    fn drop(&mut self) {
+        self.control.close();
+        self.pc.close();
+    }
+}
+
 impl Viewer {
     pub fn new(
         factory: &PeerConnectionFactory,

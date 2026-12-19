@@ -7,7 +7,7 @@
 // is gone. It never makes or stops a machine: it only asks.
 //
 // Checked against limview's runs by `src/player.rs`'s tests, from the
-// `spock::reconnect` tracing events `keep_up` emits.
+// `spock::reconnect` tracing events `retry` emits.
 
 const TRIES: Nat;
 
@@ -129,7 +129,7 @@ model limview {
     deadlock = false;
 }
 
-// As limview first was: a moment without network, as it asks `lim`, ends
+// As limview first was: a moment without network, as it asks Limrun, ends
 // the view.
 model one_blip_ends_it {
     ..limview;

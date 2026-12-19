@@ -110,31 +110,13 @@ pub enum Again {
 }
 
 /// Asks of a machine again: Limrun's account API, with the machine's own
-/// token, where it has one. Never one made in its place.
+/// token. Never one made in its place.
 pub fn again(kind: Kind, id: &str, reach: Option<&Reach>) -> Again {
-    if let Some(reach) = reach {
-        return match crate::api::instance(reach, kind.lim(), id) {
-            Ok(Some(record)) => match Machine::from_record(kind, &record) {
-                Ok(machine) => Again::Streams {
-                    url: machine.url,
-                    token: machine.token,
-                },
-                Err(why) if ended(&record) => Again::Gone(why),
-                Err(why) => Again::Unreachable(why),
-            },
-            Ok(None) => Again::Gone(format!("Limrun no longer knows {id}")),
-            Err(why) => Again::Unreachable(why),
-        };
-    }
-    match lim(&[
-        kind.lim(),
-        "get",
-        id,
-        "--json",
-        "--no-create",
-        "--no-daemon",
-    ]) {
-        Ok(record) => match Machine::from_record(kind, &record) {
+    let Some(reach) = reach else {
+        return Again::Unreachable(format!("lim gave no token for {id}"));
+    };
+    match crate::api::instance(reach, kind.lim(), id) {
+        Ok(Some(record)) => match Machine::from_record(kind, &record) {
             Ok(machine) => Again::Streams {
                 url: machine.url,
                 token: machine.token,
@@ -142,7 +124,7 @@ pub fn again(kind: Kind, id: &str, reach: Option<&Reach>) -> Again {
             Err(why) if ended(&record) => Again::Gone(why),
             Err(why) => Again::Unreachable(why),
         },
-        Err(why) if gone(&why) => Again::Gone(why),
+        Ok(None) => Again::Gone(format!("Limrun no longer knows {id}")),
         Err(why) => Again::Unreachable(why),
     }
 }
@@ -154,14 +136,6 @@ fn ended(record: &Value) -> bool {
         record.pointer("/status/state").and_then(Value::as_str),
         Some("terminated" | "terminating" | "stopped")
     )
-}
-
-/// What `lim` says of a machine it does not know.
-fn gone(said: &str) -> bool {
-    let said = said.to_lowercase();
-    ["not found", "404", "no such", "does not exist"]
-        .iter()
-        .any(|s| said.contains(s))
 }
 
 /// The machine `lim` remembers for this folder's workspace (its git

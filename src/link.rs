@@ -24,6 +24,8 @@ use crate::peer::{Event, Viewer, text};
 use crate::screen::Screen;
 
 const CONNECT: Duration = Duration::from_secs(20);
+/// How long a connection may go, from its start, without a picture.
+const FIRST_PICTURE: Duration = Duration::from_secs(40);
 
 /// What `heard` is told when asks can reach the machine, `open`, and when
 /// they cannot.
@@ -44,24 +46,12 @@ pub fn sends_sound(answer: &str) -> bool {
         .any(|l| l.starts_with("m=audio ") && !l.starts_with("m=audio 0 "))
 }
 
-/// Why a connection ended, and whether it had played: one that did may be
-/// made again.
+/// Why a connection ended, and whether it had played, that is shown a
+/// picture: one that did may be made again.
 #[derive(Debug)]
 pub struct Ended {
     pub why: String,
     pub played: bool,
-}
-
-impl From<String> for Ended {
-    fn from(why: String) -> Self {
-        Self { why, played: false }
-    }
-}
-
-impl From<&str> for Ended {
-    fn from(why: &str) -> Self {
-        why.to_owned().into()
-    }
 }
 
 /// Runs until the person quits (`input` ends) or the device goes away.
@@ -76,9 +66,10 @@ pub async fn run(
     heard: &(dyn Fn(&Value) + Sync),
     log: impl Fn(String),
 ) -> Result<(), Ended> {
-    let mut open = false;
+    let (mut open, before) = (false, screen.stats.shown.load(Relaxed));
     let result = connected(url, token, screen, input, asks, heard, &log, &mut open).await;
-    result.map_err(|why| Ended { why, played: open })
+    let played = screen.stats.shown.load(Relaxed) > before;
+    result.map_err(|why| Ended { why, played })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -134,6 +125,8 @@ async fn connected(
     let (began, mut before) = (std::time::Instant::now(), crate::peer::Totals::default());
     let deadline = tokio::time::sleep(CONNECT);
     tokio::pin!(deadline);
+    let pictureless = tokio::time::sleep(FIRST_PICTURE);
+    tokio::pin!(pictureless);
 
     loop {
         tokio::select! {
@@ -270,11 +263,13 @@ async fn connected(
                 }
             }
             () = &mut deadline, if !*open => return Err("the video did not connect".into()),
+            () = &mut pictureless, if screen.stats.shown.load(Relaxed) == shown_before => {
+                return Err("the machine sent no picture".into());
+            }
         }
     }
-    if let Some(v) = viewer {
-        v.pc.close();
-    }
+    // The viewer, dropped, closes its connection.
+    drop(viewer);
     Ok(())
 }
 

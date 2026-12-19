@@ -2,7 +2,7 @@
 //!
 //! LIMVIEW_LOG names a file for what happens and a line of numbers a second.
 
-use std::io::{BufRead, Read};
+use std::io::BufRead;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -347,14 +347,10 @@ fn listen(
     std::thread::spawn(move || {
         let _quit = quit;
         let mut stdin = std::io::stdin().lock();
-        let (mut bytes, mut chunk) = (vec![], [0; 4096]);
+        let mut reader = input::Reader::new();
         let mut held = Held::default();
-        loop {
-            match stdin.read(&mut chunk) {
-                Ok(n) if n > 0 => bytes.extend(&chunk[..n]),
-                _ => return,
-            }
-            for input in input::parse(&mut bytes) {
+        while let Some(read) = reader.next(&mut stdin) {
+            for input in read {
                 // The footer's prompt, while open, takes what is typed.
                 let typed = matches!(
                     input,
@@ -363,8 +359,15 @@ fn listen(
                 if typed && console.as_ref().is_some_and(|c| c.key(&input)) {
                     continue;
                 }
+                // A finger or button down is let go first: the machine is
+                // never left held.
+                let lift = |held: &mut Held| {
+                    for message in let_go(kind, held) {
+                        let _ = out.send(message);
+                    }
+                };
                 let messages = match input {
-                    Input::Quit => return,
+                    Input::Quit => return lift(&mut held),
                     Input::Shown(answer) => {
                         screen.answer(answer);
                         continue;
@@ -422,7 +425,7 @@ fn listen(
                             Chrome::Used => vec![],
                             Chrome::Home if desktop => vec![],
                             Chrome::Home => control::key(input::Key::Home.phone()).to_vec(),
-                            Chrome::Quit => return,
+                            Chrome::Quit => return lift(&mut held),
                         }
                     }
                 };

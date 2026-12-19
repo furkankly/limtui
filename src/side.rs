@@ -35,11 +35,15 @@ pub struct App {
     pub busiest: Vec<(String, f64)>,
 }
 
+/// How long a list of the device's apps is kept: one installed since shows
+/// after it.
+const RELIST: Duration = Duration::from_secs(30);
+
 /// The seconds of an app's numbers kept, for its charts: ten minutes, as
 /// Limrun's console keeps.
 pub const HISTORY: usize = 600;
 
-/// An app on the device, as `list-apps` names it.
+/// An app on the device, as it lists its apps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Installed {
     pub id: String,
@@ -58,6 +62,8 @@ struct Kept {
     measuring: bool,
     /// The apps on the device, once asked.
     installed: Option<Result<Vec<Installed>, String>>,
+    /// When the apps were last listed.
+    listed_at: Option<Instant>,
     listing: bool,
     /// The app whose output is followed, and what it said.
     watching: Option<String>,
@@ -116,12 +122,9 @@ pub struct Side {
     reach: std::sync::OnceLock<Arc<Reach>>,
     /// The app whose log capture limview started, on an Android: one runs
     /// at a time.
-    capture: Arc<Mutex<Option<String>>>,
-}
-
-/// Whether Limrun's console has a Console tab of app output for the kind.
-pub fn has_console(kind: Kind) -> bool {
-    kind != Kind::Windows
+    capture: Arc<api::Capture>,
+    /// An Android's log as read so far, and its run on the machine.
+    logcat: Arc<api::Logcat>,
 }
 
 /// What each kind of machine streams: its log, and its apps' numbers.
@@ -156,6 +159,7 @@ impl Side {
             api: std::sync::OnceLock::new(),
             reach: std::sync::OnceLock::new(),
             capture: Arc::default(),
+            logcat: Arc::default(),
         }
     }
 
@@ -207,9 +211,11 @@ impl Side {
                 return;
             }
             kept.logs_ended = None;
-            kept.crash_since = None;
         }
-        if self.kind == Kind::Android {
+        // Read again after it ended, the log goes on from where it got to:
+        // crashes count from the device's time when it was first read.
+        let first = self.kept().crash_since.is_none();
+        if self.kind == Kind::Android && first {
             // Asked apart: the log's start does not wait for it.
             let (kept, reach) = (self.kept.clone(), self.reach());
             std::thread::spawn(move || {
@@ -223,11 +229,11 @@ impl Side {
                 }
             });
         }
-        let kind = self.kind;
+        let (kind, logcat) = (self.kind, self.logcat.clone());
         self.follow(
             move |reach, stop, each| match kind {
                 Kind::Iphone => api::syslog(reach, stop, each),
-                _ => api::logcat(reach, LINES, stop, each),
+                _ => api::logcat(reach, LINES, stop, &logcat, each),
             },
             move |kept, line| {
                 let line = plain(line);
@@ -290,11 +296,16 @@ impl Side {
         );
     }
 
-    /// The apps on the device, as it lists them, asked once in the
-    /// background.
+    /// The apps on the device, as it lists them, asked in the background:
+    /// again after a while, sooner after a failure.
     pub fn installed(&self) -> Option<Result<Vec<Installed>, String>> {
         let mut kept = self.kept();
-        if kept.installed.is_none() && !kept.listing {
+        let fresh = match (&kept.installed, kept.listed_at) {
+            (Some(Ok(_)), Some(at)) => at.elapsed() < RELIST,
+            (Some(Err(_)), Some(at)) => at.elapsed() < AGAIN,
+            _ => false,
+        };
+        if !fresh && !kept.listing {
             kept.listing = true;
             let (api, kept, kind) = (self.api.get().cloned(), self.kept.clone(), self.kind);
             std::thread::spawn(move || {
@@ -304,6 +315,7 @@ impl Side {
                 };
                 let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
                 (kept.installed, kept.listing) = (Some(apps), false);
+                kept.listed_at = Some(Instant::now());
             });
         }
         kept.installed.clone()
@@ -504,12 +516,18 @@ impl Side {
         for stop in self.kept().running.drain(..) {
             stop.store(true, Relaxed);
         }
+        let Ok(reach) = self.reach() else {
+            return;
+        };
+        // At once: a reader waiting on a quiet stream would end them only
+        // at its next line, after the view is gone.
+        api::end_logcat(&reach, &self.logcat);
         let ours = self
             .capture
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_some();
-        if ours && let Ok(reach) = self.reach() {
+        if ours {
             api::stop_capture(&reach, &self.capture, None);
         }
     }
@@ -673,7 +691,7 @@ fn sample(v: &Value) -> Option<App> {
     })
 }
 
-/// The apps `list-apps` names, yours first, then by name.
+/// The apps the device lists, yours first, then by name.
 pub(crate) fn installed(v: &Value) -> Vec<Installed> {
     let all = v
         .as_array()
