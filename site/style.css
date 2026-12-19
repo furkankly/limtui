@@ -23,7 +23,8 @@ h1 { font-size: clamp(1.7rem, 4vw, 2.3rem); line-height: 1.2; margin: 1.5rem 0 0
 h2 { margin: 2.8rem 0 0.8rem; font-size: 1.5rem; }
 code { font-family: var(--mono); font-size: 0.88em; }
 p code, li code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 0.25rem; }
-figure { margin: 2rem 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
+/* The picture is wider than the text, up to the window. */
+figure { margin: 2rem 0 2rem 50%; width: min(1200px, calc(100vw - 2.5rem)); transform: translateX(-50%); }
 figure img { display: block; width: 100%; height: auto; }
 .note { border-left: 4px solid var(--green); background: #e8f3ec; padding: 0.7rem 1rem; margin: 0 0 1rem; }
 .note.warn { border-color: #c98a12; background: #f8efdc; }

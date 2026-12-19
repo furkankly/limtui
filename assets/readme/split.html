@@ -1,0 +1,46 @@
+<!doctype html>
+<!-- The README's and the site's picture: a coding agent beside limview in one
+     terminal. To draw it again, beside this file:
+       LIMVIEW_CONSOLE_PREVIEW=console.svg LIMVIEW_CONSOLE_PICTURE=iphone.png \
+         cargo test a_preview_of_the_console
+     with iphone.png a screenshot limview saved of an iPhone in its frame, then
+     open this page through a local web server and save the .win element at
+     2x as limview.png. -->
+<html><head><meta charset="utf-8"><style>
+  :root { --page:#F5F4F0; --ink:#1B1B1B; --muted:#6E6B66; --faint:#A29F98; --line:#E3E0D8; --green:#1E9E5A; }
+  body { margin:0; background:#F5F4F0; zoom:2; }
+  .win { display:inline-block; vertical-align:top; border-radius:10px; overflow:hidden; border:1px solid #cfcbc2; background:var(--page);
+         font:14px/17px "JetBrains Mono","SF Mono",Menlo,monospace; color:var(--ink); }
+  .bar { height:30px; display:flex; align-items:center; gap:8px; padding:0 12px; background:#ECEAE4; border-bottom:1px solid var(--line); }
+  .bar i { width:12px; height:12px; border-radius:50%; background:#d5d1c8; display:inline-block; }
+  .bar span { flex:1; text-align:center; color:var(--muted); font-size:13px; margin-right:52px; }
+  .panes { display:flex; height:748px; }
+  .agent { width:554px; padding:0 0 0 14px; white-space:pre; position:relative; }
+  .rule { width:1px; background:var(--line); margin:0 7px; }
+  object { width:1260px; height:748px; display:block; }
+  .m { color:var(--muted); } .f { color:var(--faint); } .g { color:var(--green); } .b { font-weight:700; }
+  .prompt { position:absolute; left:14px; right:0; bottom:17px; border-top:1px solid var(--line); padding-top:4px; }
+</style></head><body><div class="win">
+<div class="bar"><i></i><i></i><i></i><span>~/app · tmux</span></div>
+<div class="panes"><div class="agent">
+
+<span class="b">&gt; open Settings on an iPhone and show me</span>
+
+<span class="g">⏺</span> I'll create an iOS simulator and open it next to us.
+
+<span class="g">⏺</span> <span class="b">Bash</span>(lim ios create)
+  <span class="m">⎿  ios_euca_01example</span>
+
+<span class="g">⏺</span> <span class="b">Bash</span>(limview --split right)
+  <span class="m">⎿  {"already":false,"id":"ios_euca_01example",</span>
+<span class="m">     "pane":"%12","says":"shown","terminal":"tmux"}</span>
+
+<span class="g">⏺</span> <span class="b">Bash</span>(lim ios tap 603 1850)
+  <span class="m">⎿  (No output)</span>
+
+<span class="g">⏺</span> Settings is open on the right. You can use it
+  there too: click to tap, scroll to scroll, and
+  type. Ctrl+Q closes the view; the simulator
+  keeps running until you ask me to delete it.
+<div class="prompt">&gt; <span class="f">▏</span></div></div><div class="rule"></div><object data="console.svg" type="image/svg+xml"></object></div>
+</div></body></html>

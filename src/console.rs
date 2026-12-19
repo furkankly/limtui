@@ -3171,12 +3171,7 @@ mod tests {
             error: false,
         };
         let seen = Seen {
-            events: vec![
-                event("22:16:02", "Tap (201, 455)"),
-                event("22:16:03", "Text settings"),
-                event("22:16:05", "Drag (603, 1800) → (603, 900)"),
-                event("22:16:09", "Key Return"),
-            ],
+            events: vec![event("22:16:02", "Tap (603, 1850)")],
             device: (1206, 2622),
         };
         let buffer = drawn(&mut console, &seen);

@@ -37,7 +37,7 @@ the machine keeps running for the agent.
 
 Built on [ratatui](https://ratatui.rs) and [libwebrtc](https://webrtc.org).
 
-![limview showing a cloud iPhone in the terminal, with its buttons above and the Events tab of the inspector beside it](https://raw.githubusercontent.com/furkankly/limview/main/assets/readme/console.png)
+![A terminal split in two: on the left a coding agent creates an iOS simulator with lim, opens limview beside itself and taps Settings; on the right limview shows the iPhone live, with its buttons above it and the tap in the inspector's Events tab](https://raw.githubusercontent.com/furkankly/limview/main/assets/readme/limview.png)
 
 ## Supported machines
 
