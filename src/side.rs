@@ -111,6 +111,9 @@ pub struct Side {
     /// The machine's own API, where the device is asked as Limrun's console
     /// asks it.
     api: std::sync::OnceLock<Arc<crate::api::Api>>,
+    /// Where the machine's API is, and its token, as `lim` gave them when
+    /// the view started: a Windows machine has it too.
+    reach: std::sync::OnceLock<Arc<Reach>>,
     /// The app whose log capture limview started, on an Android: one runs
     /// at a time.
     capture: Arc<Mutex<Option<String>>>,
@@ -151,16 +154,28 @@ impl Side {
             id: id.to_owned(),
             kept: Arc::default(),
             api: std::sync::OnceLock::new(),
+            reach: std::sync::OnceLock::new(),
             capture: Arc::default(),
         }
     }
 
     /// The machine's API, as `lim` told it when the view started.
     fn reach(&self) -> Result<Arc<Reach>, String> {
-        self.api
+        self.reach
             .get()
-            .ok_or_else(|| format!("the {} machine has no API to ask", self.kind.name()))?
-            .reach()
+            .cloned()
+            .ok_or_else(|| format!("lim gave no token for {}", self.id))
+    }
+
+    /// Gives it the machine's API and token.
+    pub fn reach_with(&self, reach: Arc<Reach>) {
+        let _ = self.reach.set(reach);
+    }
+
+    /// Runs a command on an Android, as `lim android adb-shell` does: what
+    /// it printed.
+    pub fn shell(&self, command: &str) -> Result<String, String> {
+        api::shell(&*self.reach()?, command)
     }
 
     /// Asks the device through its own API where it can.
@@ -481,7 +496,7 @@ impl Side {
             Kind::Macos => format!("open '{}'", url.replace('\'', "'\\''")),
             Kind::Iphone | Kind::Android => return Err("a phone opens it itself".into()),
         };
-        self.run(&["run", "--", command.as_str()]).map(drop)
+        api::run(&*self.reach()?, &command)
     }
 
     /// Ends every stream, and the app log capture limview started.

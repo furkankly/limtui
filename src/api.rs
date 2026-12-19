@@ -783,6 +783,45 @@ pub fn exec(
     Ok(true)
 }
 
+/// Runs a command line on a Mac or Windows machine, in its shell, as `lim
+/// macos run` and `lim windows run` do: started with `POST /exec`, then
+/// followed to its exit code. Says what it wrote last where it failed.
+pub fn run(reach: &Reach, line: &str) -> Result<(), String> {
+    let started = post(
+        reach,
+        "/exec",
+        &json!({ "command": "run", "commandLine": line, "cwd": ".", "timeoutSeconds": 60 }),
+    )?;
+    let id = started["execId"]
+        .as_str()
+        .ok_or("the machine started no command")?
+        .to_owned();
+    let (mut said, mut exit) = (vec![], None);
+    // Its stream is there as soon as it starts; asked again should it not be yet.
+    for _ in 0..5 {
+        let told = exec(reach, &id, &AtomicBool::new(false), |event| match event {
+            Exec::Line(line) if !line.starts_with("$ ") => said.push(line),
+            Exec::Exit(code) => exit = Some(code),
+            _ => {}
+        })?;
+        if told {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    match exit {
+        Some(0) => Ok(()),
+        Some(code) => {
+            let last = said.iter().rev().find(|l| !l.trim().is_empty());
+            Err(match last {
+                Some(last) => format!("it exited {code}: {}", last.trim()),
+                None => format!("it exited {code}"),
+            })
+        }
+        None => Err("the machine did not say how the command ended".into()),
+    }
+}
+
 /// Asks the machine to tell what is done on it, as Limrun's console does
 /// when it opens.
 fn start_events(reach: &Reach) -> Result<(), String> {

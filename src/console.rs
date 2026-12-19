@@ -482,6 +482,9 @@ impl Console {
         if let (Some(api), Some(reach)) = (&api, &about.reach) {
             api.seed(reach.clone());
         }
+        if let (Some(side), Some(reach)) = (&side, &about.reach) {
+            side.reach_with(reach.clone());
+        }
         if let (Some(side), Some(api)) = (&side, &api) {
             side.with_api(api.clone());
         }
@@ -936,8 +939,8 @@ impl Console {
     }
 
     /// An iPhone turns a quarter at a time, by Limrun's message; Android,
-    /// which closes its control channel at that message, by its own
-    /// setting, upright or on its side.
+    /// which closes its picture's control channel at that message, by its
+    /// own setting, upright or on its side.
     fn rotate(self: &Arc<Self>, sideways: bool) {
         if self.about.kind != Some(Kind::Android) {
             self.control(control::rotate());
@@ -950,10 +953,9 @@ impl Console {
         let me = self.clone();
         std::thread::spawn(move || {
             let turn = if sideways { "1" } else { "0" };
-            let set = |key: &str, value: &str| {
-                side.run(&["adb-shell", "--", "settings", "put", "system", key, value])
-            };
-            let done = set("accelerometer_rotation", "0").and_then(|_| set("user_rotation", turn));
+            let done = side.shell(&format!(
+                "settings put system accelerometer_rotation 0 && settings put system user_rotation {turn}"
+            ));
             match done {
                 Ok(_) => me.journal.note("turned the device"),
                 Err(e) => me.flash(&format!("error: could not turn it: {e}")),
