@@ -26,14 +26,18 @@ terminal's name: where Claude Code draws (Ghostty, kitty), the pane is used.
 - The caller waits until the split shows, and prints one line:
   `{"says":"shown","id":…,"terminal":…,"pane":…,"already":false}`. A
   machine already shown in a terminal is not shown twice: `"already":true`,
-  and the plugin says it is already open. A view records its own pane; one
-  whose pane the terminal no longer has (a closed pane's program can outlive
-  it) is ended, and a new split opened.
+  and the plugin says it is already open. Each view listens on a socket of
+  its own (`<pid>.sock` in a folder only this user writes) and answers there
+  what it shows and in which pane; a view that ended answers nothing, and its
+  socket file is removed. One whose pane the terminal no longer has (a closed
+  pane's program can outlive it) is asked to close, and a new split opened.
   A reason the split cannot show (a terminal that draws no pictures, a
   machine that is gone) is the caller's error, and stays in the split until
   a key is pressed.
-- `limview close [<id>]` ends the views of a machine, or all; each terminal
-  closes the pane its program ended in. The machine runs on.
+- `limview close [<id>]` asks the views of a machine, or all, over their
+  sockets to close; each quits as Ctrl+Q has it quit, saving a recording, and
+  its terminal closes the pane. Nothing is signalled from outside. The
+  machine runs on.
 - In tmux the picture passes through to the terminal tmux runs in
   (`allow-passthrough on`), drawn by kitty's placeholder cells, which tmux
   keeps in the pane as text. That terminal must be Ghostty, kitty, Rex or

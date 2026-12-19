@@ -759,19 +759,29 @@ def split(run):
             # A view that outlived its closed pane: registered as showing, in
             # a pane Rex no longer has. Asked again, limview ends it and opens
             # a split, where it once said "already shown" and opened none.
+            # Where views listen, as limview picks it: under /tmp where the
+            # socket's path would be too long.
             folder = tmp / f"limview-shown-{os.getuid()}"
+            if len(str(folder)) + 16 > 100:
+                folder = Path("/tmp") / f"limview-shown-{os.getuid()}"
             folder.mkdir(mode=0o700, exist_ok=True)
-            # A view is known by the lock it holds on `<pid>.lock`.
-            holds = ("import fcntl, os, sys, time\n"
-                     "f = open(os.path.join(sys.argv[1], f'{os.getpid()}.lock'), 'w')\n"
-                     "fcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(120)\n")
-            leftover = subprocess.Popen([sys.executable, "-I", "-c", holds, str(folder)],
+            # A view answers on `<pid>.sock` what it shows, and closes when asked.
+            listens = ("import json, os, socket, sys\n"
+                       "path = os.path.join(sys.argv[1], f'{os.getpid()}.sock')\n"
+                       "s = socket.socket(socket.AF_UNIX); s.bind(path); s.listen()\n"
+                       "print('listening', flush=True)\n"
+                       "while True:\n"
+                       "    c, _ = s.accept(); asked = c.makefile().readline().strip()\n"
+                       "    if asked == 'about':\n"
+                       "        c.sendall((json.dumps({'id': 'demo', 'pid': os.getpid(), 'state': 'showing',\n"
+                       "            'terminal': 'rex', 'pane': 'block:00000000-0000-0000-0000-000000000000'}) + '\\n').encode())\n"
+                       "    elif asked == 'close':\n"
+                       "        c.sendall(b'{}\\n'); os.unlink(path); sys.exit(0)\n"
+                       "    c.close()\n")
+            leftover = subprocess.Popen([sys.executable, "-I", "-c", listens, str(folder)],
                                         stdout=subprocess.PIPE, text=True)
             try:
-                assert leftover.stdout.readline().strip() == "held"
-                (folder / f"{leftover.pid}.json").write_text(json.dumps({
-                    "id": "demo", "pid": leftover.pid, "state": "showing",
-                    "terminal": "rex", "pane": "block:00000000-0000-0000-0000-000000000000"}))
+                assert leftover.stdout.readline().strip() == "listening"
                 third = run.evidence("split-3.out")
                 subprocess.run(["rex", "run", "--focus=false", "--shell=none", "--split", "below",
                                 "-b", first_pane(window), "--", "sh", "-c",

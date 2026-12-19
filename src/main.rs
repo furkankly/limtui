@@ -224,17 +224,17 @@ fn shown<T>(
     ready: impl FnOnce() -> Result<T, String>,
 ) -> Result<(Option<shown::Entry>, T), String> {
     // A host's pane is the host's to know of.
-    let entry = (out == Out::Terminal)
+    let mut entry = (out == Out::Terminal)
         .then(|| shown::Entry::new(id, split::place(|name: &str| std::env::var(name).ok())));
     match ready() {
         Ok(got) => {
-            if let Some(entry) = &entry {
+            if let Some(entry) = &mut entry {
                 entry.set(shown::State::Showing, None);
             }
             Ok((entry, got))
         }
         Err(why) => {
-            if let Some(entry) = &entry {
+            if let Some(entry) = &mut entry {
                 entry.set(shown::State::Failed, Some(&why));
             }
             if in_split {
@@ -287,7 +287,7 @@ fn in_a_split(words: &[&str], to: split::Direction, plain: bool) -> Result<(), S
         match &view.place {
             // Its pane was closed, and the view outlived it: it is shown
             // nowhere, so it goes and a new one is opened.
-            Some(place) if place.exists() == Some(false) => shown::end(view.pid),
+            Some(place) if place.exists() == Some(false) => shown::end(&view),
             Some(place) => {
                 said(true, &place.terminal, &place.pane);
                 return Ok(());
