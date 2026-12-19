@@ -333,7 +333,7 @@ impl Player {
                 let_go(kind, &mut self.held)
             }
             Input::Text(text) if desktop => typed_on_desktop(&text),
-            Input::Text(text) => vec![control::typed(&text)],
+            Input::Text(text) => typed_on_phone(&text),
             Input::Paste(text) => {
                 // A file dropped on the terminal may be installed.
                 let left = match &mut self.console {
@@ -342,10 +342,17 @@ impl Player {
                 };
                 match left {
                     None => vec![],
-                    Some(text) if desktop => typed_on_desktop(&text),
+                    Some(text) if desktop => {
+                        if text.chars().nth(TYPED_MOST).is_some() {
+                            self.journal.note(&format!(
+                                "error: typed the first {TYPED_MOST} characters of the paste"
+                            ));
+                        }
+                        typed_on_desktop(&text)
+                    }
                     // Typed: Limrun's clipboard message closes a phone's
                     // control channel.
-                    Some(text) => vec![control::typed(&text)],
+                    Some(text) => typed_on_phone(&text),
                 }
             }
             Input::Key(key) if desktop => control::desktop_key(key.desktop(), &[]),
@@ -426,7 +433,7 @@ impl Player {
                 .collect(),
             Said::Scroll { .. } => vec![],
             Said::Text(text) if desktop => typed_on_desktop(&text),
-            Said::Text(text) => vec![control::typed(&text)],
+            Said::Text(text) => typed_on_phone(&text),
             Said::Key(key) if desktop => control::desktop_key(key.desktop(), &[]),
             Said::Key(key) => control::key(key.phone()).to_vec(),
             Said::Control(c) if desktop => match control::us_key(c) {
@@ -658,9 +665,39 @@ async fn pretend(
     }
 }
 
-/// Desktops take keys, not text. What a US keyboard lacks is left out.
+/// The most bytes of text a phone is sent in one message: a large paste
+/// goes in pieces, never as one message past what the channel carries.
+const TYPED_PIECE: usize = 300;
+
+/// The most characters typed on a desktop, two to four messages each: past
+/// it a paste is cut, never millions of keys.
+const TYPED_MOST: usize = 10_000;
+
+/// Text typed on a phone, in pieces of at most TYPED_PIECE bytes, each
+/// whole characters.
+fn typed_on_phone(text: &str) -> Vec<Vec<u8>> {
+    let mut pieces = vec![];
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(TYPED_PIECE);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        // A character longer than a piece still goes, whole.
+        if end == 0 {
+            end = rest.chars().next().map_or(rest.len(), char::len_utf8);
+        }
+        pieces.push(control::typed(&rest[..end]));
+        rest = &rest[end..];
+    }
+    pieces
+}
+
+/// Desktops take keys, not text. What a US keyboard lacks is left out, and
+/// what is past TYPED_MOST.
 fn typed_on_desktop(text: &str) -> Vec<Vec<u8>> {
     text.chars()
+        .take(TYPED_MOST)
         .filter_map(control::us_key)
         .flat_map(|(code, shift)| {
             let held: &[u16] = if shift { &[control::SHIFT] } else { &[] };
@@ -930,6 +967,23 @@ mod tests {
         y: 2421,
         ..AT
     };
+
+    #[test]
+    fn a_large_paste_reaches_a_phone_in_pieces_of_whole_characters() {
+        assert_eq!(typed_on_phone("hi"), [control::typed("hi")]);
+        assert!(typed_on_phone("").is_empty());
+        let text = "ş".repeat(400);
+        let pieces = typed_on_phone(&text);
+        assert_eq!(pieces.len(), 3);
+        let mut joined = vec![];
+        for piece in &pieces {
+            assert!(piece.len() <= 5 + TYPED_PIECE, "{}", piece.len());
+            joined.extend(&piece[5..]);
+        }
+        assert_eq!(String::from_utf8(joined).unwrap(), text);
+        let keys = typed_on_desktop(&"a".repeat(TYPED_MOST + 5));
+        assert_eq!(keys.len(), TYPED_MOST * control::desktop_key(4, &[]).len());
+    }
 
     #[test]
     fn alt_and_the_primary_button_pinch_an_iphone() {
