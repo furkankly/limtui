@@ -29,6 +29,9 @@ const CONNECT: Duration = Duration::from_secs(20);
 /// they cannot.
 pub const ASKING: &str = "limview.asking";
 
+/// What the console is to say: `{"type": SAID, "text": …}`.
+pub const SAID: &str = "limview.said";
+
 /// Why a connection ended, and whether it had played: one that did may be
 /// made again.
 #[derive(Debug)]
@@ -114,6 +117,9 @@ async fn connected(
     let mut early: Vec<IceCandidate> = vec![];
     let mut nudge = tokio::time::interval(Duration::from_millis(250));
     let mut alive = tokio::time::interval(Duration::from_secs(10));
+    // How the stream is doing, each second it plays.
+    let mut measure = tokio::time::interval(Duration::from_secs(1));
+    let (began, mut before) = (std::time::Instant::now(), crate::peer::Totals::default());
     let deadline = tokio::time::sleep(CONNECT);
     tokio::pin!(deadline);
 
@@ -227,6 +233,10 @@ async fn connected(
                     factory.set_adm_playout_enabled(true);
                     speakers.1 = factory.acquire_platform_adm();
                     log(format!("speakers {}", if speakers.1 { "on" } else { "unavailable" }));
+                    if !speakers.1 {
+                        let text = "error: this computer's speakers could not be used";
+                        heard(&json!({ "type": SAID, "text": text }));
+                    }
                 }
                 send(ask).await?;
             }
@@ -234,6 +244,14 @@ async fn connected(
                 send(json!({ "type": "requestFrame" })).await?;
             }
             _ = alive.tick() => { let _ = send(json!({ "type": "keepAlive" })).await; }
+            _ = measure.tick(), if *open => {
+                if let Some(v) = &viewer {
+                    let at = began.elapsed().as_secs_f64();
+                    if let Some(how) = crate::peer::measured(&v.pc, &mut before, at).await {
+                        heard(&how);
+                    }
+                }
+            }
             () = &mut deadline, if !*open => return Err("the video did not connect".into()),
         }
     }

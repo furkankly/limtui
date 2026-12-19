@@ -266,9 +266,8 @@ fn arrange(area: Rect, inspector: Option<bool>, width: u16, fit: Option<Fit>) ->
 #[derive(Clone, Copy, Default, Debug)]
 struct Second {
     fps: f64,
+    /// Frames lost on the way or never drawn.
     dropped: u64,
-    draw_ms: f64,
-    terminal_ms: f64,
 }
 
 struct Ui {
@@ -281,6 +280,10 @@ struct Ui {
     /// Whether a picture has been drawn: its cells are the picture's then.
     picturing: bool,
     seconds: VecDeque<Second>,
+    /// How the stream did in the last second, as the link measured it.
+    how: Option<Value>,
+    /// Frames the stream dropped since the last second was counted.
+    dropped_there: u64,
     /// Said in the footer for a while, in place of the hint.
     flash: Option<(String, Instant)>,
     /// Said in the footer till it is done: "Installing Maps.ipa…".
@@ -358,9 +361,8 @@ impl Inspecting {
 /// What a draw shows besides the console's own state.
 struct Seen {
     events: Vec<Event>,
-    /// The device's screen, and its picture with the frame.
-    sizes: ((u32, u32), (u32, u32)),
-    tmux: bool,
+    /// The device's screen, in its pixels.
+    device: (u32, u32),
 }
 
 enum Ask {
@@ -479,6 +481,8 @@ impl Console {
                 hover: None,
                 picturing: false,
                 seconds: VecDeque::new(),
+                how: None,
+                dropped_there: 0,
                 flash: None,
                 busy: None,
                 parts: parts(area, INSPECTOR),
@@ -574,7 +578,8 @@ impl Console {
     pub fn link(&self, link: Link) {
         let mut ui = self.ui();
         if link == Link::Reconnecting {
-            ui.asking = false;
+            // Nothing is measured till it is back.
+            (ui.asking, ui.how) = (false, None);
         }
         if ui.link != link {
             ui.link = link;
@@ -588,6 +593,16 @@ impl Console {
     pub fn heard(self: &Arc<Self>, message: &Value) {
         if message["type"] == crate::link::ASKING {
             self.ui().asking = message["open"] == true;
+            return;
+        }
+        if message["type"] == crate::peer::HOW {
+            let mut ui = self.ui();
+            ui.dropped_there += message["dropped"].as_u64().unwrap_or(0);
+            ui.how = Some(message.clone());
+            return;
+        }
+        if message["type"] == crate::link::SAID {
+            self.flash(message["text"].as_str().unwrap_or_default());
             return;
         }
         if let Some(answer) = inspect::answer(message) {
@@ -1005,8 +1020,6 @@ impl Console {
             [
                 stats.shown.load(Relaxed),
                 stats.refused.load(Relaxed) + stats.unanswered.load(Relaxed),
-                stats.prepare_us.load(Relaxed),
-                stats.terminal_us.load(Relaxed),
             ]
         };
         let (mut last, mut then) = (count(), Instant::now());
@@ -1039,15 +1052,13 @@ impl Console {
             if then.elapsed() >= Duration::from_secs(1) {
                 let now = count();
                 let by = |i: usize| now[i] - last[i];
-                let each = |i: usize| by(i) as f64 / by(0).max(1) as f64 / 1000.0;
                 if ui.seconds.len() == SECONDS {
                     ui.seconds.pop_front();
                 }
+                let there = std::mem::take(&mut ui.dropped_there);
                 ui.seconds.push_back(Second {
                     fps: by(0) as f64 / then.elapsed().as_secs_f64(),
-                    dropped: by(1),
-                    draw_ms: each(2),
-                    terminal_ms: each(3),
+                    dropped: by(1) + there,
                 });
                 (last, then, redraw) = (now, Instant::now(), true);
             }
@@ -1071,6 +1082,7 @@ impl Console {
             if !ui.picturing && stats.shown.load(Relaxed) > 0 {
                 // What the stage said goes, under the picture.
                 (ui.picturing, redraw, again) = (true, true, true);
+                journal.note("connected");
             }
             let (_, picture) = *stats.sizes.lock().unwrap_or_else(|e| e.into_inner());
             let fit = (picture.0 > 0).then(|| Fit {
@@ -1115,8 +1127,7 @@ impl Console {
             if redraw || again {
                 let seen = Seen {
                     events: journal.last(area.height.into()),
-                    sizes: *stats.sizes.lock().unwrap_or_else(|e| e.into_inner()),
-                    tmux: std::env::var_os("TMUX").is_some(),
+                    device: stats.sizes.lock().unwrap_or_else(|e| e.into_inner()).0,
                 };
                 let stopped = self.stopped.lock().unwrap_or_else(|e| e.into_inner());
                 if *stopped {
@@ -1143,7 +1154,7 @@ impl Console {
                 screen.again();
                 // Saved, and opened at once, as the person asked for it.
                 let said = if path.exists() {
-                    journal.note(&format!("screenshot saved: {}", path.display()));
+                    journal.note(&format!("screenshot saved: {}", homely(&path)));
                     match show(&path) {
                         Ok(()) => format!("Screenshot saved: {}", homely(&path)),
                         Err(e) => {
@@ -1256,8 +1267,8 @@ fn footer(f: &mut Frame, ui: &Ui, area: Rect) {
     } else {
         " Keys go to the machine · Ctrl+Q closes"
     };
-    // What is said keeps its end, where a path's name is, and the fps.
-    let room = usize::from(area.width).saturating_sub(10);
+    // What is said keeps its end, where a path's name is.
+    let room = usize::from(area.width).saturating_sub(2);
     let fitted = |said: &str| {
         let n = said.chars().count();
         if n <= room {
@@ -1275,11 +1286,6 @@ fn footer(f: &mut Frame, ui: &Ui, area: Rect) {
         (None, None) => Span::styled(hint, fg(MUTED)),
     };
     f.render_widget(Paragraph::new(said), area);
-    let latest = ui
-        .seconds
-        .back()
-        .map_or(String::new(), |s| format!("{:.0} fps ", s.fps));
-    f.render_widget(Line::styled(latest, fg(FAINT)).right_aligned(), area);
 }
 
 fn buttons(about: &About, ui: &Ui) -> Vec<(Hit, &'static str, String, bool, u8)> {
@@ -1477,20 +1483,10 @@ fn inspector(
     match ui.tab {
         Tab::Stats => stats(f, ui, seen, body),
         Tab::Events => {
-            let room = usize::from(below.height);
-            let events = &seen.events[seen.events.len().saturating_sub(room)..];
-            let lines: Vec<Line> = if events.is_empty() {
+            let lines = if seen.events.is_empty() {
                 vec![Line::styled("No events yet", fg(FAINT))]
             } else {
-                events
-                    .iter()
-                    .map(|e| {
-                        Line::from(vec![
-                            Span::styled(format!("{} ", e.at), fg(FAINT)),
-                            Span::styled(e.text.as_str(), fg(if e.error { STOPPED } else { TEXT })),
-                        ])
-                    })
-                    .collect()
+                events(&seen.events, below.width, below.height)
             };
             f.render_widget(Paragraph::new(lines), below);
         }
@@ -1661,13 +1657,6 @@ fn stats(f: &mut Frame, ui: &Ui, seen: &Seen, body: Rect) {
         fg(TEXT).add_modifier(Modifier::BOLD),
     )]);
     lines.push(title);
-    let size = |(w, h): (u32, u32)| {
-        if w == 0 {
-            "—".to_owned()
-        } else {
-            format!("{w}×{h}")
-        }
-    };
     // Two in a row, each its name above its value.
     let pair = |lines: &mut Vec<Line>, a: (&str, String), b: (&str, String)| {
         lines.push(Line::raw(""));
@@ -1680,21 +1669,23 @@ fn stats(f: &mut Frame, ui: &Ui, seen: &Seen, body: Rect) {
             Span::styled(b.1, fg(TEXT)),
         ]));
     };
-    let (device, picture) = seen.sizes;
-    pair(
-        &mut lines,
-        ("Picture", size(picture)),
-        ("Device", size(device)),
-    );
-    let drawn = if seen.tmux {
-        "kitty, via tmux"
-    } else {
-        "kitty"
+    let none = || "—".to_owned();
+    let how = ui.how.as_ref();
+    let number = |key: &str| how.and_then(|h| h[key].as_f64());
+    let ms = |key: &str| {
+        number(key).map_or_else(none, |n| {
+            if n < 1.0 {
+                "<1 ms".to_owned()
+            } else {
+                format!("{n:.0} ms")
+            }
+        })
     };
+    let (w, h) = seen.device;
     pair(
         &mut lines,
-        ("Drawn with", drawn.to_owned()),
-        ("Pixels through", "shared memory".to_owned()),
+        ("Screen", if w == 0 { none() } else { format!("{w}×{h}") }),
+        ("Round trip", ms("round_trip_ms")),
     );
     lines.push(Line::raw(""));
     let width = usize::from(body.width);
@@ -1713,53 +1704,110 @@ fn stats(f: &mut Frame, ui: &Ui, seen: &Seen, body: Rect) {
         .collect();
     lines.push(Line::styled(format!("{spark:>SECONDS$}"), fg(ACCENT)));
     let latest = ui.seconds.back().copied();
-    let ms = |n: Option<f64>| n.map_or("—".to_owned(), |n| format!("{n:.1} ms"));
     let dropped: u64 = ui.seconds.iter().map(|s| s.dropped).sum();
     pair(
         &mut lines,
         (
             "Last second",
-            latest.map_or("—".to_owned(), |s| format!("{:.0} fps", s.fps)),
+            latest.map_or_else(none, |s| format!("{:.0} fps", s.fps)),
         ),
         ("Dropped (30 s)", dropped.to_string()),
     );
-    let drawing = latest.filter(|s| s.fps > 0.0);
+    let bitrate = number("kbps").map_or_else(none, |k| {
+        if k >= 1000.0 {
+            format!("{:.1} Mbps", k / 1000.0)
+        } else {
+            format!("{k:.0} kbps")
+        }
+    });
     pair(
         &mut lines,
-        ("Draw time", ms(drawing.map(|s| s.draw_ms))),
-        (
-            "Terminal",
-            // tmux answers for no picture.
-            if seen.tmux {
-                "untold (tmux)".to_owned()
-            } else {
-                ms(drawing.map(|s| s.terminal_ms))
-            },
-        ),
+        ("Bitrate", bitrate),
+        ("Buffer delay", ms("buffer_ms")),
     );
-    let p = ui.parts.picture;
-    pair(
-        &mut lines,
-        ("Room", format!("{}×{} cells", p.width, p.height)),
-        ("", String::new()),
-    );
-    let below = Rect {
-        y: body.y + 1,
-        height: body.height.saturating_sub(1),
-        ..body
-    };
-    let used = lines.len() as u16 + 1;
-    f.render_widget(Paragraph::new(lines), below);
-    let note = "Draw time is limview's: scaling, colours and the frame. Terminal is from the picture sent to the terminal's answer.";
-    let under = Rect {
-        y: below.y + used,
-        height: below.height.saturating_sub(used),
-        ..below
-    };
+    let freezes = how
+        .and_then(|h| h["freezes"].as_u64())
+        .map_or_else(none, |n| n.to_string());
+    pair(&mut lines, ("Freezes", freezes), ("Sound", sound(ui)));
     f.render_widget(
-        Paragraph::new(Span::styled(note, fg(FAINT))).wrap(Wrap { trim: true }),
-        under,
+        Paragraph::new(lines),
+        Rect {
+            y: body.y + 1,
+            height: body.height.saturating_sub(1),
+            ..body
+        },
     );
+}
+
+/// The newest events that fit in `rows`, oldest first: each its time, then
+/// its words from a capital, wrapped under them.
+fn events(events: &[journal::Event], width: u16, rows: u16) -> Vec<Line<'static>> {
+    let fg = |c: Color| Style::new().fg(c);
+    let mut lines = vec![];
+    for e in events.iter().rev() {
+        let indent = e.at.chars().count() + 1;
+        let room = usize::from(width).saturating_sub(indent).max(8);
+        let mut chars = e.text.chars();
+        let first = chars.next().map(|c| c.to_uppercase().to_string());
+        let text: Vec<char> = (first.unwrap_or_default() + chars.as_str())
+            .chars()
+            .collect();
+        let style = fg(if e.error { STOPPED } else { TEXT });
+        let mut own: Vec<Line> = wrapped(&text, room)
+            .into_iter()
+            .enumerate()
+            .map(|(n, part)| {
+                let at = if n == 0 {
+                    format!("{} ", e.at)
+                } else {
+                    " ".repeat(indent)
+                };
+                Line::from(vec![
+                    Span::styled(at, fg(FAINT)),
+                    Span::styled(part.iter().collect::<String>(), style),
+                ])
+            })
+            .collect();
+        if lines.len() + own.len() > usize::from(rows) {
+            break;
+        }
+        own.reverse();
+        lines.extend(own);
+    }
+    lines.reverse();
+    lines
+}
+
+/// `text` in lines of at most `room`, broken after a space or a `/` where
+/// one is in the second half of the line, else where the line is full.
+fn wrapped(text: &[char], room: usize) -> Vec<&[char]> {
+    let mut lines = vec![];
+    let mut rest = text;
+    while rest.len() > room {
+        let at = rest[room / 2..room]
+            .iter()
+            .rposition(|c| *c == ' ' || *c == '/')
+            .map_or(room, |i| room / 2 + i + 1);
+        lines.push(&rest[..at]);
+        rest = &rest[at..];
+    }
+    lines.push(rest);
+    lines
+}
+
+/// Whether the machine's sound reaches this computer, as Stats says it.
+fn sound(ui: &Ui) -> String {
+    if !ui.sound {
+        return "off".to_owned();
+    }
+    let how = ui.how.as_ref();
+    let kbps = how.and_then(|h| h["audio_kbps"].as_f64()).unwrap_or(0.0);
+    let level = how.and_then(|h| h["audio_level"].as_f64()).unwrap_or(0.0);
+    match (kbps > 0.0, level >= 0.001) {
+        (false, _) => "nothing comes".to_owned(),
+        (true, false) => "on, silent".to_owned(),
+        (true, true) => "playing".to_owned(),
+    }
 }
 
 /// A path as a terminal pastes a file dropped on it: plain, quoted, or with
@@ -1892,8 +1940,7 @@ mod tests {
     fn seen() -> Seen {
         Seen {
             events: vec![],
-            sizes: ((1206, 2622), (546, 1190)),
-            tmux: false,
+            device: (1206, 2622),
         }
     }
 
@@ -2030,9 +2077,22 @@ mod tests {
             .collect();
         let shown = text(&drawn(&console, &seen));
         assert!(
-            shown.contains("event 49") && !shown.contains("event 10 "),
+            shown.contains("Event 49") && !shown.contains("Event 10 "),
             "{shown}"
         );
+        // A long one wraps under its words, its end still shown.
+        seen.events.push(Event {
+            at: "01:02:04".into(),
+            text: format!("screenshot saved: ~/{}/end.png", "folder/".repeat(10)),
+            error: false,
+        });
+        let shown = text(&drawn(&console, &seen));
+        assert!(shown.contains("01:02:04 Screenshot saved: ~/"), "{shown}");
+        assert!(
+            !shown.contains("fold\n") && !shown.contains(" er/"),
+            "{shown}"
+        );
+        assert!(shown.contains("end.png"), "{shown}");
     }
 
     fn names(console: &Console) -> Vec<Hit> {

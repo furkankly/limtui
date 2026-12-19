@@ -17,9 +17,13 @@ machine (`xcode_…`, `gradle_…`) shows its state and its log instead.
 ## Sub-features
 
 - `console-reads` its words are on the screen, the frames a second among them.
+- `console-stream` Stats tells how the stream does, as Limrun's console
+  does: the screen's size, frames a second, dropped frames, round trip,
+  bitrate, buffer delay, freezes and sound; none of limview's workings.
 - `console-inspector` hiding the inspector gives the picture its room, and
   showing it gives it back.
-- `console-events` the Events tab lists what happened.
+- `console-events` the Events tab lists what happened in plain words; how it
+  connects is in the log only.
 - `console-screenshot` Screenshot saves the framed picture as a PNG where
   limview runs, opens it at once, and the footer says where it is.
 - `console-taps` a tap on the picture still reaches the device.
@@ -56,5 +60,5 @@ Preconditions: none.
 
 - The simulated terminal keeps text, not colours: the theme is checked by
   eye, in a real terminal.
-- Inside tmux the terminal never answers for a picture, so the inspector says
-  the terminal's time is untold.
+- limview's own workings (the picture's size, how it is drawn, draw and
+  terminal time) are in the log `LIMVIEW_LOG` names, each second.

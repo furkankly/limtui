@@ -121,14 +121,14 @@ async fn watch(
         Out::Pipe => listen_to_host(screen.clone(), takes, tx, quit),
     }
     let ticker = tokio::spawn(numbers(screen.clone(), clock.clone(), log.clone()));
+    let told = console.clone();
+    let heard = move |message: &serde_json::Value| {
+        if let Some(console) = &told {
+            console.heard(message);
+        }
+    };
     let result = match (machine, clock) {
         (Some(machine), _) => {
-            let told = console.clone();
-            let heard = move |message: &serde_json::Value| {
-                if let Some(console) = &told {
-                    console.heard(message);
-                }
-            };
             keep_up(
                 machine,
                 &screen,
@@ -140,7 +140,7 @@ async fn watch(
             )
             .await
         }
-        (None, Some(clock)) => pretend(&screen, clock, rx, log).await,
+        (None, Some(clock)) => pretend(&screen, clock, rx, &heard, log).await,
         (None, None) => Ok(()),
     };
     ticker.abort();
@@ -166,7 +166,9 @@ async fn keep_up(
         (machine.url.clone(), machine.token.clone()),
         async |url: &str, token: &str| {
             let said = log.clone();
-            let say = move |line: String| said.note(&line);
+            // How it connects is for the log; the console says what people
+            // need to know.
+            let say = move |line: String| said.quiet(&line);
             link::run(url, token, screen, input, asks, heard, say).await
         },
         async || {
@@ -283,9 +285,12 @@ async fn pretend(
     screen: &Arc<Screen>,
     clock: Arc<demo::Clock>,
     mut input: UnboundedReceiver<Vec<u8>>,
+    heard: &(dyn Fn(&serde_json::Value) + Sync),
     log: &Log,
 ) -> Result<(), String> {
     let factory = PeerConnectionFactory::with_zero_playout_delay();
+    let mut measure = tokio::time::interval(Duration::from_secs(1));
+    let (began, mut before) = (Instant::now(), peer::Totals::default());
     let (events_tx, mut events) = unbounded_channel();
     let (theirs_tx, mut theirs) = unbounded_channel();
     let (received_tx, mut received) = unbounded_channel();
@@ -308,12 +313,18 @@ async fn pretend(
         tokio::select! {
             Some(event) = events.recv() => match event {
                 peer::Event::Candidate(c) => device.pc.add_ice_candidate(c).await.map_err(peer::text)?,
-                peer::Event::State(s) => log.note(&format!("connection {s:?}")),
-                peer::Event::Control(s) => log.note(&format!("control {s:?}")),
+                peer::Event::State(s) => log.quiet(&format!("connection {s:?}")),
+                peer::Event::Control(s) => log.quiet(&format!("control {s:?}")),
                 peer::Event::Said(_) => {}
             },
             Some(c) = theirs.recv() => viewer.pc.add_ice_candidate(c).await.map_err(peer::text)?,
             Some(m) = received.recv() => log.quiet(&format!("device got {m:?}")),
+            _ = measure.tick() => {
+                let at = began.elapsed().as_secs_f64();
+                if let Some(how) = peer::measured(&viewer.pc, &mut before, at).await {
+                    heard(&how);
+                }
+            }
             message = input.recv() => {
                 let Some(message) = message else { return Ok(()) };
                 let _ = viewer.control.send(&message, true);

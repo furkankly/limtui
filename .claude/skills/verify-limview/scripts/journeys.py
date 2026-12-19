@@ -113,6 +113,14 @@ def console(run):
             t.wait(lambda: all(w in t.text() for w in words), 5, "the console's words")
             t.wait(lambda: re.search(r"Last second\s+Dropped.*\n.*\b(5\d|6\d) fps", t.text()), 3, "the frames a second")
 
+        def stream():
+            # The stream as Limrun's console tells it, and none of limview's own workings.
+            t.wait(lambda: re.search(r"Round trip\s*\n.*(<1|\d+) ms", t.text()), 5, "the round trip")
+            t.wait(lambda: re.search(r"Bitrate\s+Buffer delay\s*\n\s*│?\s*\d[\d.]* [kM]bps\s+(<1|\d+) ms", t.text()), 5, "the bitrate and the buffer's delay")
+            t.wait(lambda: re.search(r"Freezes\s+Sound\s*\n\s*│?\s*0\s+off", t.text()), 5, "no freezes, and sound off")
+            for word in ("Drawn with", "Pixels through", "Draw time", "Room"):
+                assert word not in t.text(), f"Stats still says {word!r}"
+
         def inspector():
             before = t.at[0]
             t.press("Inspector")
@@ -124,7 +132,10 @@ def console(run):
 
         def events():
             t.press("Events")
-            t.wait(lambda: "starting the test screen" in t.text(), 3, "the events")
+            t.wait(lambda: "Starting the test screen" in t.text() and "Connected" in t.text(), 3, "the events")
+            # How it connects is for the log, not for people.
+            for word in ("connection Connected", "control Open", "rtpmap"):
+                assert word not in t.text(), f"Events still says {word!r}"
             t.press("Stats")
 
         def screenshot():
@@ -153,6 +164,7 @@ def console(run):
             assert status == 0, f"it ended with {status}"
 
         run.check("console-reads", reads)
+        run.check("console-stream", stream)
         t.save(run.evidence("console.png"))
         (run.folder / "console.txt").write_text(t.text())
         run.check("console-inspector", inspector)
