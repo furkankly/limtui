@@ -1155,8 +1155,25 @@ impl Raw {
             libc::cfmakeraw(&mut raw);
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw);
         }
+        give_back_on_panic(old);
         Ok(Self(old))
     }
+}
+
+/// Should anything panic, the terminal is given back before the message is
+/// said, so it stays to be read, and the program ends: a view whose thread
+/// died would draw on in a terminal that is no longer its own.
+fn give_back_on_panic(old: libc::termios) {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(picture(CLEAR).as_bytes());
+        let _ = out.write_all(LEAVE);
+        let _ = out.flush();
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &old) };
+        before(info);
+        std::process::exit(101);
+    }));
 }
 
 impl Drop for Raw {
