@@ -111,43 +111,6 @@ struct Build {
 }
 
 impl Build {
-    fn of(v: &Value) -> Option<Self> {
-        let id = v
-            .get("execId")
-            .or_else(|| v.get("id"))
-            .and_then(Value::as_str)?
-            .to_owned();
-        let log: Vec<String> = v
-            .get("logs")
-            .and_then(Value::as_str)
-            .map(|l| l.lines().map(shown).collect())
-            .unwrap_or_default();
-        let mut status = v
-            .get("status")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_uppercase();
-        if status.is_empty() {
-            // Where `lim` gives no word, its log's end says it.
-            let newest: Vec<String> = log.iter().rev().take(40).cloned().collect();
-            status = match outcome(&newest) {
-                "the build succeeded" => "SUCCEEDED",
-                "the build failed" => "FAILED",
-                _ => "",
-            }
-            .to_owned();
-        }
-        let whole = over(&status);
-        Some(Self {
-            id,
-            status,
-            exit: v.get("exitCode").and_then(Value::as_i64),
-            log,
-            whole,
-            ..Self::default()
-        })
-    }
-
     fn over(&self) -> bool {
         over(&self.status)
     }
@@ -408,29 +371,6 @@ fn land(s: &mut Seen, mut new: Build) -> Option<(String, String)> {
     Some((title.to_owned(), body))
 }
 
-/// What `lim … logs --json` says: the latest build, or the one named.
-fn lim_json(builder: Builder, machine: &str, build: Option<&str>) -> Result<Value, String> {
-    let mut args = vec![builder.lim(), "logs"];
-    args.extend(build);
-    args.extend(["--json", "--id", machine]);
-    let out = Command::new("lim")
-        .args(&args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .map_err(|e| format!("could not run lim: {e}"))?;
-    if !out.status.success() {
-        return Err("no build".into());
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    serde_json::from_str(&text)
-        .or_else(|_| {
-            let last = text.lines().rev().find(|l| !l.trim().is_empty());
-            serde_json::from_str(last.unwrap_or_default())
-        })
-        .map_err(|e| format!("could not read what lim said: {e}"))
-}
-
 /// How a build ended, by its exit code, as Limrun's page reads it.
 fn status_of(code: i64) -> &'static str {
     match code {
@@ -504,13 +444,12 @@ fn watch(seen: &Arc<Mutex<Seen>>, reach: &Reach, machine: &str, closing: &Atomic
     }
 }
 
-/// How its builds are asked for: the machine's API where lim gave its
-/// token, else lim.
+/// How its builds are asked for: the machine's API, with the token lim gave.
 #[derive(Clone)]
 struct Way {
     builder: Builder,
     machine: String,
-    reach: Option<Arc<Reach>>,
+    reach: Arc<Reach>,
 }
 
 /// Lands a build, and notifies of its end.
@@ -527,10 +466,7 @@ fn take_in(seen: &Mutex<Seen>, machine: &str, build: Build) {
 /// Takes in Limrun's list of the machine's builds, as its console lists
 /// them. Says whether Limrun answered.
 fn list(seen: &Mutex<Seen>, way: &Way) -> bool {
-    let Some(reach) = &way.reach else {
-        return false;
-    };
-    match api::build_logs(reach, way.builder.lim(), &way.machine) {
+    match api::build_logs(&way.reach, way.builder.lim(), &way.machine) {
         Ok(all) => {
             for log in &all {
                 take_in(seen, &way.machine, Build::listed(log));
@@ -564,7 +500,7 @@ fn downloaded(seen: &Mutex<Seen>, way: &Way, id: &str) -> Option<Vec<String>> {
 }
 
 /// Fetches a build's whole log, once, when it is chosen: told again by the
-/// machine, else from Limrun's storage, else as lim keeps it.
+/// machine, else from Limrun's storage.
 fn fetch(seen: &Arc<Mutex<Seen>>, way: &Way, id: &str) {
     if !lock(seen).asking.insert(id.to_owned()) {
         return;
@@ -573,14 +509,17 @@ fn fetch(seen: &Arc<Mutex<Seen>>, way: &Way, id: &str) {
     std::thread::spawn(move || {
         let machine = way.machine.as_str();
         let (mut log, mut exit) = (vec![], None);
-        let told = way.reach.as_ref().map(|reach| {
-            api::exec(reach, &id, &AtomicBool::new(false), |event| match event {
+        let told = api::exec(
+            &way.reach,
+            &id,
+            &AtomicBool::new(false),
+            |event| match event {
                 Exec::Line(line) => log.push(shown(&line)),
                 Exec::Exit(code) => exit = Some(code),
                 Exec::Meta(_) => {}
-            })
-        });
-        let found = if let (Some(Ok(true)), Some(code)) = (told, exit) {
+            },
+        );
+        let found = if let (Ok(true), Some(code)) = (told, exit) {
             Some(Build {
                 id: id.clone(),
                 status: status_of(code).to_owned(),
@@ -589,18 +528,14 @@ fn fetch(seen: &Arc<Mutex<Seen>>, way: &Way, id: &str) {
                 whole: true,
                 ..Build::default()
             })
-        } else if let Some(log) = downloaded(&seen, &way, &id) {
+        } else {
+            let log = downloaded(&seen, &way, &id);
             let known = lock(&seen).builds.iter().find(|b| b.id == id).cloned();
-            known.map(|b| Build {
+            known.zip(log).map(|(b, log)| Build {
                 log,
                 whole: true,
                 ..b
             })
-        } else {
-            lim_json(way.builder, machine, Some(&id))
-                .ok()
-                .as_ref()
-                .and_then(Build::of)
         };
         match found {
             Some(build) => take_in(&seen, machine, build),
@@ -619,11 +554,12 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
     }
     let _raw = screen::Raw::enter()?;
     let _view = screen::View::open();
-    // The machine's own API, as Limrun's page reads it; lim where it is not.
+    // The machine's own API, as Limrun's page reads it.
+    let reach = Arc::new(Reach::of_builder(&first)?);
     let way = Way {
         builder,
         machine: id.to_owned(),
-        reach: Reach::of_builder(&first).ok().map(Arc::new),
+        reach: reach.clone(),
     };
     let closing = Arc::new(AtomicBool::new(false));
     let seen = Arc::new(Mutex::new(Seen {
@@ -631,16 +567,17 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
         ..Seen::default()
     }));
 
-    // Its state, now and then.
+    // Its state, now and then, from Limrun's account API.
     let asked = seen.clone();
     let machine = id.to_owned();
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(ASK_MACHINE);
-            let answer = ask(builder, &machine);
+            let answer = api::instance(&reach, builder.lim(), &machine);
             let mut s = lock(&asked);
             match answer {
-                Ok(record) => (s.record, s.trouble) = (Some(record), None),
+                Ok(Some(record)) => (s.record, s.trouble) = (Some(record), None),
+                Ok(None) => s.trouble = Some(format!("Limrun no longer knows {machine}")),
                 Err(e) => s.trouble = Some(e),
             }
         }
@@ -651,41 +588,26 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
     let (way_there, stop) = (way.clone(), closing.clone());
     std::thread::spawn(move || {
         let machine = way_there.machine.as_str();
-        loop {
-            if !list(&watched, &way_there) {
-                let latest = lim_json(builder, machine, None);
-                if let Some(build) = latest.ok().as_ref().and_then(Build::of) {
-                    take_in(&watched, machine, build);
+        list(&watched, &way_there);
+        lock(&watched).looked = true;
+        // The list again soon after a build ends, and now and then for one
+        // too short for the stream to have seen.
+        let (listed, way_again, stop_again) = (watched.clone(), way_there.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut since = Instant::now();
+            while !stop_again.load(Relaxed) {
+                std::thread::sleep(Duration::from_secs(1));
+                let asked = std::mem::take(&mut lock(&listed).relist);
+                if asked {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                if asked || since.elapsed() >= RELIST {
+                    list(&listed, &way_again);
+                    since = Instant::now();
                 }
             }
-            lock(&watched).looked = true;
-            if let Some(reach) = &way_there.reach {
-                // The list again soon after a build ends, and now and then
-                // for one too short for the stream to have seen.
-                let (listed, way_again, stop_again) =
-                    (watched.clone(), way_there.clone(), stop.clone());
-                std::thread::spawn(move || {
-                    let mut since = Instant::now();
-                    while !stop_again.load(Relaxed) {
-                        std::thread::sleep(Duration::from_secs(1));
-                        let asked = std::mem::take(&mut lock(&listed).relist);
-                        if asked {
-                            std::thread::sleep(Duration::from_secs(2));
-                        }
-                        if asked || since.elapsed() >= RELIST {
-                            list(&listed, &way_again);
-                            since = Instant::now();
-                        }
-                    }
-                });
-                return watch(&watched, reach, machine, &stop);
-            }
-            // No token from lim: lim is asked, less often.
-            std::thread::sleep(ASK_MACHINE);
-            if stop.load(Relaxed) {
-                return;
-            }
-        }
+        });
+        watch(&watched, &way_there.reach, machine, &stop);
     });
 
     // The terminal's keys and mouse.
@@ -1210,23 +1132,8 @@ fn edit(path: &Path, line: u32) -> String {
         Err(e) => format!("error: could not open {shown}: {e}"),
     }
 }
-/// How a build ended, from the last lines of its log, newest first: what
-/// xcodebuild and Gradle print at their end.
-fn outcome(newest_first: &[String]) -> &'static str {
-    for line in newest_first {
-        // xcodebuild shouts it; Limrun's formatter says it in title case.
-        let line = line.to_ascii_lowercase();
-        if line.contains("build succeeded") || line.contains("build successful") {
-            return "the build succeeded";
-        }
-        if line.contains("build failed") || line.contains("failure:") {
-            return "the build failed";
-        }
-    }
-    "it finished"
-}
 
-/// The machine's record, from `lim`.
+/// The machine's record, from `lim`, once: it holds the token.
 fn ask(builder: Builder, id: &str) -> Result<Value, String> {
     let out = Command::new("lim")
         .args([
@@ -1847,38 +1754,20 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn a_builds_end_is_read_from_its_last_lines() {
-        let said = |lines: &[&str]| {
-            let lines: Vec<String> = lines.iter().map(|l| (*l).to_owned()).collect();
-            outcome(&lines)
-        };
-        assert_eq!(said(&["", "** BUILD SUCCEEDED **"]), "the build succeeded");
-        assert_eq!(said(&["BUILD SUCCESSFUL in 41s"]), "the build succeeded");
-        assert_eq!(
-            said(&[
-                "* What went wrong:",
-                "FAILURE: Build failed with an exception."
-            ]),
-            "the build failed"
-        );
-        assert_eq!(
-            said(&["Build completed in 5.08s", "  Build Succeeded"]),
-            "the build succeeded"
-        );
-        assert_eq!(said(&["hello"]), "it finished");
-    }
-
     fn build(id: &str, status: &str, log: &[&str]) -> Build {
-        Build::of(&json!({
-            "execId": id, "status": status, "exitCode": if status.eq_ignore_ascii_case("FAILED") { 65 } else { 0 },
-            "logs": log.join("\n"),
-        }))
-        .unwrap()
+        let status = status.to_ascii_uppercase();
+        Build {
+            id: id.into(),
+            exit: Some(if status == "FAILED" { 65 } else { 0 }),
+            log: log.iter().map(|l| shown(l)).collect(),
+            whole: over(&status),
+            status,
+            ..Build::default()
+        }
     }
 
     #[test]
-    fn a_build_reads_as_lim_tells_it() {
+    fn a_build_tells_its_start_its_time_and_its_end() {
         let b = build(
             "build-1797698997032745000",
             "failed",
@@ -1893,10 +1782,10 @@ mod tests {
         assert_eq!(b.badge().1, "Failed");
         let g = build(
             "build-1797698997032745000",
-            "",
+            "SUCCEEDED",
             &["BUILD SUCCESSFUL in 1m 3s"],
         );
-        assert_eq!((g.status.as_str(), g.took()), ("SUCCEEDED", Some(63.0)));
+        assert_eq!(g.took(), Some(63.0));
         assert_eq!(span("2 mins 4.5 secs"), Some(124.5));
         assert!(!build("build-1", "RUNNING", &[]).over());
     }

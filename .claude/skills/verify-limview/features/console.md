@@ -106,8 +106,8 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
   its apps itself over its socket (`listApps`), as Limrun's console asks.
 - The stream's token opens none of the machine's API (403 for events, app
   logs, performance and the tunnel); the machine's token, which `lim get`
-  gives, opens all of them. limview asks `lim` for it and keeps it in
-  memory only.
+  gives, opens all of them. limview asks `lim` for it once, with the
+  stream's, and keeps it in memory only.
 - Build machines: Limrun's console lists past builds from the account's
   API (`listBuildLogs`), which only `lim` holds a key to, and `lim … logs`
   gives the active or latest build alone; limview shows that one.
@@ -116,7 +116,7 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
   folded into the app), and none for a crash from before the view opened:
   `lim android logcat` gives its whole buffer first (250,000 lines, with no
   pause to tell old from new), so a crash counts only from the device's
-  time when the log began (`adb-shell date`). Save on Logs wrote the file
+  time when the log began (`date`, run on the device). Save on Logs wrote the file
   where limview runs, kept writing to it, and opened `less +F` on it in a
   tmux split below. An iPhone's syslog starts at the moment it is asked
   for, so it needs no such gate.
@@ -148,3 +148,36 @@ Preconditions: none.
   eye, in a real terminal.
 - limview's own workings (the picture's size, how it is drawn, draw and
   terminal time) are in the log `LIMVIEW_LOG` names, each second.
+- Direct endpoints, 2026-12-19: what `lim` read for limview is read from
+  the machine's API, with the token in an `Authorization: Bearer` header,
+  through one HTTP client for the whole view. The paths are those
+  `@limrun/api` 0.102.0 reads; Limrun documents the token, `apiUrl` and the
+  account API, not the paths, and has no Rust SDK (TypeScript covers all;
+  Python and Go the account API). No `lim` fallback: `lim` calls the same
+  API, so it fails when the API does.
+  - iPhone: the control socket is `apiUrl` + `/signaling`; `deviceInfo`
+    gives "iPhone 16 Pro", `streamSyslog` the log (~2 lines a second while
+    idle), `simctl pbpaste`/`pbcopy booted` the clipboard (`stdin` base64,
+    output in `simctlStream` pieces, the last with `exitCode`).
+  - Android: the control socket is `apiUrl` + `/ws`; `adbShell` runs
+    `date` and `getprop` (output base64). The log is `POST /logcat`
+    `{"args": ["-T", "1000"]}`, then `/logcat/<run>/events`
+    (`{ts, lines}`), and `DELETE /logcat/<run>` after: the newest 1000
+    lines, not the 250,000 of the whole buffer. An app's output needs
+    `startAppLogCapture` (one at a time: "already active for <app>"), then
+    `/session/applogs/events` (`{ts, line}`); it held system lines while
+    the app was not running, as `lim android app-log --follow` shows.
+  - iPhone and Mac app output: `/app-logs/stream?bundleId=`, a line an
+    event. Perf: `/session/performance/events`, its history first, then a
+    `replayed` event; no samples while none of your apps runs, as with
+    `lim … perf`.
+  - The account API (`api.limrun.com/v1/<kind>_instances/<id>`) answers
+    the machine's own token: 200 and the record, and after deletion still
+    200 with `terminated` and `UserRequested`.
+  - Live, an iPhone made 1 `lim` call in a whole session (logs, perf, an
+    app's output, events, taps, the clipboard both ways); an Android 1 a
+    view (logs, a crash told, apps switched in Console, its capture stopped
+    on close); an Xcode machine 1 (a build streamed and told, the state
+    polled, Terminated shown once deleted). Switching apps first failed:
+    the old reader cleared the record of its capture before its stop was
+    done; start and stop now hold the lock throughout.

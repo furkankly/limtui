@@ -1,15 +1,18 @@
-//! What the console has `lim` do beside the picture: the machine's log and
-//! its apps' numbers, a recording, an install, its model's name. Each is a
-//! `lim` command, as an agent would run it; limview holds no token for them.
+//! What the console reads beside the picture: the machine's log, an app's
+//! output, the apps' numbers, its model's name, an iPhone's clipboard,
+//! each from the machine's API as it comes. What a button does is a `lim`
+//! command, as an agent would run it: a recording, an install.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, Command, Stdio};
+use std::io::Write;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::api::{self, Reach};
 use crate::lim::Kind;
 
 /// The most log lines kept.
@@ -62,7 +65,7 @@ struct Kept {
     output_ended: Option<String>,
     /// Which watch is the newest: lines of one before it are not shown.
     watch: u64,
-    watcher: Option<u32>,
+    watcher: Option<Arc<AtomicBool>>,
     /// Where the app's output and the device's log are written as they
     /// come, once saved: the output's for the watch it was saved in.
     output_file: Option<(u64, std::fs::File)>,
@@ -73,7 +76,7 @@ struct Kept {
     /// Android tells the app a line after its fatal exception.
     fatal: bool,
     /// The device's time as its log began, as Android's lines start: a
-    /// crash before it is old, as logcat gives its whole buffer first.
+    /// crash before it is old, as logcat gives its newest lines first.
     crash_since: Option<String>,
     /// What the last stream said when it ended, when it ended badly.
     logs_ended: Option<String>,
@@ -81,7 +84,8 @@ struct Kept {
     /// When each stream ended: it starts again a while after.
     logs_ended_at: Option<Instant>,
     perf_ended_at: Option<Instant>,
-    running: Vec<Child>,
+    /// What ends each stream read.
+    running: Vec<Arc<AtomicBool>>,
 }
 
 /// The same app's crash told once in this long: a crash is logged by more
@@ -105,8 +109,11 @@ pub struct Side {
     id: String,
     kept: Arc<Mutex<Kept>>,
     /// The machine's own API, where the device is asked as Limrun's console
-    /// asks it: its apps.
+    /// asks it.
     api: std::sync::OnceLock<Arc<crate::api::Api>>,
+    /// The app whose log capture limview started, on an Android: one runs
+    /// at a time.
+    capture: Arc<Mutex<Option<String>>>,
 }
 
 /// Whether Limrun's console has a Console tab of app output for the kind.
@@ -124,15 +131,16 @@ fn streams(kind: Kind) -> (Option<&'static str>, bool) {
     }
 }
 
-/// An iPhone's clipboard, through `lim ios clipboard`.
+/// An iPhone's clipboard, through `simctl` on its machine, as `lim ios
+/// clipboard` does.
 impl crate::clipboard::Pasteboard for Side {
     fn get(&self) -> Result<String, String> {
-        let text = self.run(&["clipboard", "get"])?;
+        let text = api::simctl(&*self.reach()?, &["pbpaste", "booted"], None)?;
         Ok(text.strip_suffix('\n').unwrap_or(&text).to_owned())
     }
 
     fn set(&self, text: &str) -> Result<(), String> {
-        self.run(&["clipboard", "set", "--", text]).map(drop)
+        api::simctl(&*self.reach()?, &["pbcopy", "booted"], Some(text)).map(drop)
     }
 }
 
@@ -143,7 +151,16 @@ impl Side {
             id: id.to_owned(),
             kept: Arc::default(),
             api: std::sync::OnceLock::new(),
+            capture: Arc::default(),
         }
+    }
+
+    /// The machine's API, as `lim` told it when the view started.
+    fn reach(&self) -> Result<Arc<Reach>, String> {
+        self.api
+            .get()
+            .ok_or_else(|| format!("the {} machine has no API to ask", self.kind.name()))?
+            .reach()
     }
 
     /// Asks the device through its own API where it can.
@@ -165,7 +182,7 @@ impl Side {
 
     /// Starts the machine's log, once.
     pub fn logs(&self) {
-        let Some(command) = streams(self.kind).0 else {
+        let Some(_) = streams(self.kind).0 else {
             return;
         };
         {
@@ -179,25 +196,11 @@ impl Side {
         }
         if self.kind == Kind::Android {
             // Asked apart: the log's start does not wait for it.
-            let (kept, id) = (self.kept.clone(), self.id.clone());
+            let (kept, reach) = (self.kept.clone(), self.reach());
             std::thread::spawn(move || {
-                let args = [
-                    "android",
-                    "adb-shell",
-                    "--id",
-                    &id,
-                    "--",
-                    "date",
-                    "+%m-%d %H:%M:%S",
-                ];
-                let Ok(out) = lim(&args)
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::null())
-                    .output()
-                else {
+                let Ok(said) = reach.and_then(|r| api::shell(&r, "date '+%m-%d %H:%M:%S'")) else {
                     return;
                 };
-                let said = String::from_utf8_lossy(&out.stdout).into_owned();
                 let now = said.lines().map(str::trim).rfind(|l| stamped(l).is_some());
                 if let Some(now) = now {
                     kept.lock().unwrap_or_else(|e| e.into_inner()).crash_since =
@@ -205,10 +208,12 @@ impl Side {
                 }
             });
         }
-        let args = [self.kind.lim(), command, "--id", self.id.as_str()];
         let kind = self.kind;
-        self.stream(
-            &args,
+        self.follow(
+            move |reach, stop, each| match kind {
+                Kind::Iphone => api::syslog(reach, stop, each),
+                _ => api::logcat(reach, LINES, stop, each),
+            },
             move |kept, line| {
                 let line = plain(line);
                 let crash = crashed(kind, &line, &mut kept.fatal);
@@ -251,16 +256,8 @@ impl Side {
             }
             kept.perf_ended = None;
         }
-        let args = [
-            self.kind.lim(),
-            "perf",
-            "--follow",
-            "--json",
-            "--id",
-            self.id.as_str(),
-        ];
-        self.stream(
-            &args,
+        self.follow(
+            api::performance,
             |kept, line| {
                 if let Some(app) = serde_json::from_str(line).ok().as_ref().and_then(sample) {
                     let history = kept.history.entry(app.name.clone()).or_default();
@@ -278,31 +275,17 @@ impl Side {
         );
     }
 
-    /// The apps on the device, asked of `lim` once, in the background.
+    /// The apps on the device, as it lists them, asked once in the
+    /// background.
     pub fn installed(&self) -> Option<Result<Vec<Installed>, String>> {
         let mut kept = self.kept();
         if kept.installed.is_none() && !kept.listing {
             kept.listing = true;
-            let (kind, id, kept) = (self.kind, self.id.clone(), self.kept.clone());
-            let api = self.api.get().cloned();
+            let (api, kept, kind) = (self.api.get().cloned(), self.kept.clone(), self.kind);
             std::thread::spawn(move || {
-                // The device's own list, as Limrun's console asks for it;
-                // else `lim`'s, which Android has none of.
-                let from_device = api.map(|api| api.apps());
-                let apps = match from_device {
-                    Some(Ok(apps)) => Ok(apps),
-                    asked => {
-                        let said = Side::new(kind, &id).run(&["list-apps", "--json"]);
-                        said.and_then(|said| {
-                            let v: Value = serde_json::from_str(&said)
-                                .map_err(|_| "lim's list of apps is unclear".to_owned())?;
-                            Ok(installed(&v))
-                        })
-                        .map_err(|e| match asked {
-                            Some(Err(first)) => first,
-                            _ => e,
-                        })
-                    }
+                let apps = match api {
+                    Some(api) => api.apps(),
+                    None => Err(format!("the {} machine lists no apps", kind.name())),
                 };
                 let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
                 (kept.installed, kept.listing) = (Some(apps), false);
@@ -322,22 +305,14 @@ impl Side {
             kept.watching = Some(app.to_owned());
             kept.output.clear();
             kept.output_ended = None;
-            if let Some(pid) = kept.watcher.take() {
-                ended_by(&mut kept, pid);
+            if let Some(before) = kept.watcher.take() {
+                before.store(true, Relaxed);
             }
             kept.watch
         };
-        let args = [
-            self.kind.lim(),
-            "app-log",
-            app,
-            "--follow",
-            "--json",
-            "--id",
-            self.id.as_str(),
-        ];
-        let pid = self.stream(
-            &args,
+        let (app, capture) = (app.to_owned(), self.capture.clone());
+        let stop = self.follow(
+            move |reach, stop, each| api::app_log(reach, &app, &capture, stop, each),
             move |kept, line| {
                 if kept.watch != watch {
                     return;
@@ -357,7 +332,7 @@ impl Side {
                 }
             },
         );
-        self.kept().watcher = pid;
+        self.kept().watcher = Some(stop);
     }
 
     /// The app followed, its newest lines, and why it ended if it did.
@@ -418,56 +393,31 @@ impl Side {
             .unwrap_or_default()
     }
 
-    /// Runs a `lim` stream: its process's id, to end it by.
-    fn stream(
+    /// Reads one of the machine's streams on a thread of its own, till what
+    /// it returns is set: `read` is given the machine's API, that flag, and
+    /// where each line goes. Why it ended is told unless it was ended.
+    fn follow(
         &self,
-        args: &[&str],
+        read: impl FnOnce(&Reach, &AtomicBool, &mut dyn FnMut(&str)) -> Result<(), String>
+        + Send
+        + 'static,
         each: impl Fn(&mut Kept, &str) + Send + 'static,
         ended: impl Fn(&mut Kept, String) + Send + 'static,
-    ) -> Option<u32> {
-        let child = lim(args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-        let mut child = match child {
-            Ok(child) => child,
-            Err(e) => {
-                ended(&mut self.kept(), format!("could not run lim: {e}"));
-                return None;
-            }
-        };
-        let (out, err) = (child.stdout.take(), child.stderr.take());
-        let pid = child.id();
-        self.kept().running.push(child);
-        let kept = self.kept.clone();
-        // Its errors read as they come: a pipe left full would stop it.
-        let errors = std::thread::spawn(move || {
-            err.map(|err| {
-                BufReader::new(err)
-                    .lines()
-                    .map_while(Result::ok)
-                    .map(|l| plain(&l))
-                    .filter(|l| !l.trim().is_empty())
-                    .last()
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default()
-        });
+    ) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (kept, flag, reach) = (self.kept.clone(), stop.clone(), self.reach());
+        self.kept().running.push(stop.clone());
         std::thread::spawn(move || {
-            if let Some(out) = out {
-                for line in BufReader::new(out).lines().map_while(Result::ok) {
-                    each(&mut kept.lock().unwrap_or_else(|e| e.into_inner()), &line);
-                }
+            let lock = || kept.lock().unwrap_or_else(|e| e.into_inner());
+            let said =
+                reach.and_then(|reach| read(&reach, &flag, &mut |line| each(&mut lock(), line)));
+            let mut kept = lock();
+            kept.running.retain(|f| !Arc::ptr_eq(f, &flag));
+            if !flag.load(Relaxed) {
+                ended(&mut kept, said.err().unwrap_or_else(|| "it ended".into()));
             }
-            let said = errors.join().unwrap_or_default();
-            let said = if said.is_empty() {
-                "it ended".to_owned()
-            } else {
-                said
-            };
-            ended(&mut kept.lock().unwrap_or_else(|e| e.into_inner()), said);
         });
-        Some(pid)
+        stop
     }
 
     /// The newest log lines, oldest first, and why it ended if it did.
@@ -512,15 +462,9 @@ impl Side {
     /// The device's model, where the machine tells it: "iPhone 16 Pro".
     pub fn model(&self) -> Option<String> {
         match self.kind {
-            Kind::Iphone => {
-                let info: Value =
-                    serde_json::from_str(&self.run(&["info", "--json"]).ok()?).ok()?;
-                model_in(&info)
-            }
+            Kind::Iphone => model_in(&api::device_info(&*self.reach().ok()?).ok()?),
             Kind::Android => {
-                let said = self
-                    .run(&["adb-shell", "--", "getprop", "ro.product.model"])
-                    .ok()?;
+                let said = api::shell(&*self.reach().ok()?, "getprop ro.product.model").ok()?;
                 let model = plain(said.trim());
                 // A name, not a build's: "Pixel 9", not "sdk_gphone64_x86_64".
                 let named = model.contains(' ') || !model.contains('_');
@@ -540,11 +484,18 @@ impl Side {
         self.run(&["run", "--", command.as_str()]).map(drop)
     }
 
-    /// Ends every stream.
+    /// Ends every stream, and the app log capture limview started.
     pub fn stop(&self) {
-        for mut child in self.kept().running.drain(..) {
-            let _ = child.kill();
-            let _ = child.wait();
+        for stop in self.kept().running.drain(..) {
+            stop.store(true, Relaxed);
+        }
+        let ours = self
+            .capture
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        if ours && let Ok(reach) = self.reach() {
+            api::stop_capture(&reach, &self.capture, None);
         }
     }
 }
@@ -741,7 +692,7 @@ pub(crate) fn installed(v: &Value) -> Vec<Installed> {
     apps
 }
 
-/// A line of an app's output, from what `app-log --json` prints.
+/// A line of an app's output: plain, or JSON with its line.
 fn output_line(line: &str) -> String {
     let Ok(v) = serde_json::from_str::<Value>(line) else {
         return plain(line);
@@ -753,15 +704,6 @@ fn output_line(line: &str) -> String {
         Some(text) => plain(text),
         None if v.is_object() => plain(line),
         None => plain(v.as_str().unwrap_or(line)),
-    }
-}
-
-/// Ends one stream, by its process's id.
-fn ended_by(kept: &mut Kept, pid: u32) {
-    if let Some(at) = kept.running.iter().position(|c| c.id() == pid) {
-        let mut child = kept.running.remove(at);
-        let _ = child.kill();
-        let _ = child.wait();
     }
 }
 

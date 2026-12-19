@@ -1,8 +1,12 @@
 //! Machines, through the `lim` command: it holds the sign-in, and it is what
-//! the agent drives the same machine with. limview only asks where a machine
-//! streams: starting and deleting machines are Limrun's, never this.
+//! the agent drives the same machine with. limview asks it once which
+//! machine, where it streams, and its token; the machine's API is asked
+//! after that. Starting and deleting machines are Limrun's, never this.
 
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+
+use crate::api::Reach;
 
 use serde_json::Value;
 
@@ -49,9 +53,11 @@ pub struct Machine {
     pub id: String,
     pub kind: Kind,
     pub url: String,
-    /// Opens the stream only. The token that reaches the machine's API stays
-    /// with `lim`.
+    /// Opens the stream only.
     pub token: String,
+    /// The machine's API and its token, from the same record: None where it
+    /// has none.
+    pub reach: Option<Arc<Reach>>,
 }
 
 impl Machine {
@@ -75,6 +81,7 @@ impl Machine {
             kind,
             url: text("/status/endpointWebSocketUrl")?,
             token: text("/status/streamToken")?,
+            reach: Reach::from_record(record).ok().map(Arc::new),
         })
     }
 }
@@ -92,21 +99,7 @@ pub fn get(kind: Kind, id: &str) -> Result<Machine, String> {
     Machine::from_record(kind, &record)
 }
 
-/// The machine's API and the token `lim` keeps for it, for what the
-/// stream's token does not open. Never one made in its place.
-pub fn reach(kind: Kind, id: &str) -> Result<crate::api::Reach, String> {
-    let record = lim(&[
-        kind.lim(),
-        "get",
-        id,
-        "--json",
-        "--no-create",
-        "--no-daemon",
-    ])?;
-    crate::api::Reach::from_record(&record)
-}
-
-/// What `lim` says of a machine asked about again, to connect to it again.
+/// What Limrun says of a machine asked about again, to connect to it again.
 pub enum Again {
     /// It runs, and streams there.
     Streams { url: String, token: String },
@@ -116,8 +109,23 @@ pub enum Again {
     Unreachable(String),
 }
 
-/// Asks of a machine again. Never one made in its place.
-pub fn again(kind: Kind, id: &str) -> Again {
+/// Asks of a machine again: Limrun's account API, with the machine's own
+/// token, where it has one. Never one made in its place.
+pub fn again(kind: Kind, id: &str, reach: Option<&Reach>) -> Again {
+    if let Some(reach) = reach {
+        return match crate::api::instance(reach, kind.lim(), id) {
+            Ok(Some(record)) => match Machine::from_record(kind, &record) {
+                Ok(machine) => Again::Streams {
+                    url: machine.url,
+                    token: machine.token,
+                },
+                Err(why) if ended(&record) => Again::Gone(why),
+                Err(why) => Again::Unreachable(why),
+            },
+            Ok(None) => Again::Gone(format!("Limrun no longer knows {id}")),
+            Err(why) => Again::Unreachable(why),
+        };
+    }
     match lim(&[
         kind.lim(),
         "get",
@@ -256,13 +264,15 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_takes_the_stream_token_only() {
+    fn a_machine_streams_with_the_stream_token_and_keeps_its_own_apart() {
         let record = json!({
             "metadata": { "id": "ios_1" },
-            "status": { "endpointWebSocketUrl": "wss://x", "streamToken": "s", "token": "secret" },
+            "status": { "endpointWebSocketUrl": "wss://x", "streamToken": "s", "token": "secret",
+                "apiUrl": "https://x/api" },
         });
         let machine = Machine::from_record(Kind::Iphone, &record).unwrap();
         assert_eq!(machine.token, "s");
+        assert_eq!(machine.reach.as_ref().map(|r| r.token()), Some("secret"));
         assert!(Machine::from_record(Kind::Iphone, &json!({ "status": {} })).is_err());
     }
 

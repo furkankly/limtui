@@ -5,6 +5,8 @@ A real Limrun machine in the view, used by hand.
 ## Sub-features
 
 - `iphone-picture`, `windows-picture` it shows.
+- `iphone-inspector` the model's name, the device's log and the apps'
+  numbers arrive, read from the machine's own API.
 - `iphone-tap` tapping Settings opens it.
 - `iphone-scroll` dragging scrolls it to the end.
 - `iphone-home-key` the Home key goes back to the home screen.
@@ -16,6 +18,10 @@ A real Limrun machine in the view, used by hand.
 - `windows-shortcuts` Ctrl+A and Delete empty it.
 - `iphone-left-running`, `windows-left-running` the machine still runs after
   Ctrl+Q: limview only looked. The journey then deletes it with `lim`.
+- `iphone-lim-once`, `windows-lim-once` limview ran `lim` once, `get`, for
+  where the machine streams and its token; everything after that it asked
+  the machine's API. A shim before `lim` on PATH writes each call to
+  `<kind>-lim-calls.txt`.
 
 ## How to get to it (user POV)
 

@@ -98,7 +98,8 @@ async fn watch(
     // The test screen takes what an iPhone does.
     let takes = kind.unwrap_or(Kind::Iphone);
     let console = (console && out == Out::Terminal).then(|| {
-        let about = About::of(kind, machine.map_or("demo", |m| m.id.as_str()));
+        let mut about = About::of(kind, machine.map_or("demo", |m| m.id.as_str()));
+        about.reach = machine.and_then(|m| m.reach.clone());
         let wire = Wire {
             control: tx.clone(),
             asks,
@@ -161,7 +162,7 @@ async fn keep_up(
     console: Option<&Arc<Console>>,
     log: &Log,
 ) -> Result<(), String> {
-    let (kind, id) = (machine.kind, machine.id.clone());
+    let (kind, id, reach) = (machine.kind, machine.id.clone(), machine.reach.clone());
     retry(
         (machine.url.clone(), machine.token.clone()),
         async |url: &str, token: &str| {
@@ -172,8 +173,8 @@ async fn keep_up(
             link::run(url, token, screen, input, asks, heard, say).await
         },
         async || {
-            let id = id.clone();
-            tokio::task::spawn_blocking(move || lim::again(kind, &id))
+            let (id, reach) = (id.clone(), reach.clone());
+            tokio::task::spawn_blocking(move || lim::again(kind, &id, reach.as_deref()))
                 .await
                 .unwrap_or_else(|e| lim::Again::Unreachable(e.to_string()))
         },

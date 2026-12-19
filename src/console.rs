@@ -82,6 +82,8 @@ pub struct About {
     pub home: bool,
     /// None is the test screen.
     pub kind: Option<Kind>,
+    /// The machine's API, as `lim` told it at the start.
+    pub reach: Option<Arc<crate::api::Reach>>,
 }
 
 impl About {
@@ -99,6 +101,7 @@ impl About {
             id: id.to_owned(),
             home,
             kind,
+            reach: None,
         }
     }
 
@@ -475,7 +478,10 @@ impl Console {
         let api = about
             .kind
             .filter(|kind| Api::serves(*kind))
-            .map(|kind| Api::new(kind, &about.id));
+            .map(|_| Api::new(&about.id));
+        if let (Some(api), Some(reach)) = (&api, &about.reach) {
+            api.seed(reach.clone());
+        }
         if let (Some(side), Some(api)) = (&side, &api) {
             side.with_api(api.clone());
         }
@@ -3228,7 +3234,6 @@ mod tests {
     fn connect_shows_limruns_commands_with_the_token_hidden() {
         let about = About::of(Some(Kind::Android), "android_1");
         let api = Api::reached_with(
-            Kind::Android,
             &json!({"status": {"apiUrl": "https://x/i", "endpointWebSocketUrl": "wss://x/s",
                 "token": "secret", "mcpUrl": "https://x/i/mcp", "adbWebSocketUrl": "wss://x/adb"}}),
         );

@@ -819,8 +819,15 @@ def machine(run, kind, lim_kind):
     id = made["metadata"]["id"]
     lim = lambda *words: run.command("lim", lim_kind, *words, "--id", id)
     lim.id = id
+    # Every lim limview runs is written down: past the start, it asks the
+    # machine's own API.
+    shim, calls = run.evidence(f"{kind}-lim"), run.evidence(f"{kind}-lim-calls.txt")
+    shim.mkdir(exist_ok=True)
+    (shim / "lim").write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\nexec "{shutil.which("lim")}" "$@"\n')
+    (shim / "lim").chmod(0o755)
+    env = {"PATH": f"{shim}:{os.environ['PATH']}"}
     try:
-        with run.view("open", id, name=kind) as t:
+        with run.view("open", id, name=kind, env=env) as t:
             begun = time.time()
             t.picture(120)
             run.check(f"{kind}-picture", lambda: f"{time.time() - begun:.0f} s after it was asked for")
@@ -835,6 +842,12 @@ def machine(run, kind, lim_kind):
                 state = state.get("instance", state)["status"]["state"]
                 assert state == "ready", f"closing the view left it {state}"
             run.check(f"{kind}-left-running", left_running)
+
+            def lim_once():
+                said = run.text(calls).splitlines()
+                assert said == [f"{lim_kind} get {id} --json --no-create --no-daemon"], \
+                    f"limview ran lim {len(said)} times: {said[:5]}"
+            run.check(f"{kind}-lim-once", lim_once)
     finally:
         run.command("lim", lim_kind, "delete", id, "--quiet")
 
@@ -969,6 +982,17 @@ def iphone(run):
                 assert scale > 2, f"the page felt two fingers but only {felt}"
                 return felt
 
+        def inspector():
+            # Read from the machine's API, as Limrun's console reads it.
+            t.wait(lambda: re.search(r"iPhone \d+", t.text()), 15, "the model's name, from the device")
+            t.press("Logs")
+            t.wait(lambda: re.search(r"\d\d:\d\d:\d\d [A-Z] \S", t.text()), 15, "the device's log")
+            t.press("Perf")
+            t.wait(lambda: "CPU" in t.text(), 10, "the apps' numbers")
+            assert "ended" not in t.text(), "a stream ended"
+            t.press("Stats")
+
+        run.check("iphone-inspector", inspector)
         run.check("iphone-tap", tap)
         t.save(run.evidence("iphone-settings.png"))
         run.check("iphone-scroll", scroll)
