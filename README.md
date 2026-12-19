@@ -90,6 +90,17 @@ cargo build --release
 
 The first build compiles libwebrtc's bindings and takes a while.
 
+### The agent skill
+
+A skill teaches your coding agent (Claude Code, Codex, Cursor and others) when and how
+to show you the instance it uses, and what to do when limview fails:
+
+```sh
+npx skills add furkankly/limview --skill limview
+```
+
+The same instructions are at [limview.furkankly.dev](https://limview.furkankly.dev).
+
 ### The Claude Code plugin
 
 The plugin shows the machine in a pane inside Claude Code, beside the conversation,

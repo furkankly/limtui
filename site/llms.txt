@@ -94,6 +94,14 @@ limview exits non-zero and prints `limview: ` followed by the reason on stderr. 
 - `tmux runs in …, which limview cannot draw in from inside tmux`: the terminal around tmux can't show images. limview needs Ghostty, kitty or Rex.
 - `run this in a terminal`: you left out `--split`. Add `--split right`.
 
+## Keep these instructions
+
+To have them on hand without fetching this page, install them as a skill. It works in Claude Code, Codex, Cursor and other agents that read skills:
+
+```sh
+npx skills add furkankly/limview --skill limview
+```
+
 ## In Claude Code
 
 If the user has the limview plugin, don't run limview yourself. The plugin opens a pane next to the conversation whenever you run `lim <kind> create` or call Limrun's MCP tool `stream-device`. The user installs the plugin by typing this at the Claude Code prompt:
