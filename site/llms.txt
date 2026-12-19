@@ -1,0 +1,83 @@
+# limview
+
+> Show the person you work with the Limrun machine you are using (an iOS simulator, Android emulator, Windows or macOS machine), live in their terminal, beside you. They can use it with the mouse and keys while you keep working on it. limview is an OSS third-party tool and is not an official Limrun project.
+
+## Rules
+
+- limview never creates, stops or deletes a machine. Start and delete machines with `lim`, as you would without it.
+- Closing a view leaves the machine running.
+- Never give limview a token or API key. It asks `lim` for the machine's token and keeps it in memory.
+- `lim login` is your person's to run. Don't ask for their API key.
+- Your shell is not a terminal, so always open a view with `--split`: it opens in your person's terminal, beside the pane you run in.
+
+## 1. Check what is installed
+
+```sh
+limview --help    # prints its usage if installed
+lim --version     # Limrun's CLI
+```
+
+If `lim` is missing: `npm install -g lim`, then ask your person to run `lim login`.
+
+If `limview` is missing (needs Rust 1.95 or newer; the first build takes a few minutes):
+
+```sh
+cargo install --git https://github.com/furkankly/limview --locked
+```
+
+On macOS, if that build cannot find C++ headers, run it again after `export CXXFLAGS="-isystem $(xcrun --show-sdk-path)/usr/include/c++/v1"`.
+
+## 2. Check the terminal
+
+```sh
+limview demo --split right
+```
+
+Shows a test screen made on the computer: no machine, no cost. It works in Ghostty, kitty and Rex, and in tmux inside one of them. On success it prints one line:
+
+```json
+{"already":false,"id":"demo","pane":"%12","says":"shown","terminal":"tmux"}
+```
+
+Close it with `limview close demo`.
+
+## 3. Show the machine
+
+Start the machine with `lim` as usual, in this workspace. Then:
+
+```sh
+limview --split right             # the machine lim last started in this workspace
+limview open <id> --split right   # or a machine by its id
+```
+
+The side can be `right`, `left`, `down` or `up` (kitty: `right` or `down`). It prints the same `"says":"shown"` line. `"already":true` means the machine was shown already, and no second view was opened. A build machine's id (`xcode_…`, `gradle_…`) shows its builds and their logs instead.
+
+## 4. Close it
+
+```sh
+limview close <id>   # the views of one machine
+limview close        # every view
+```
+
+Prints `{"ids":[…],"says":"closed"}`. The machine runs on: delete it with `lim` when you are done. Your person can also close a view with Ctrl+Q.
+
+## When it fails
+
+limview prints `limview: ` and the reason on stderr, and exits non-zero.
+
+- `lim is not installed`: `npm install -g lim`, then ask your person to run `lim login`.
+- `no machine was created in this workspace`: start one here with `lim ios create` (or android, windows, macos), or name one: `limview open <id> --split right`.
+- `this terminal is not one limview can split`: your person's terminal is not Rex, tmux, WezTerm or kitty. Tell them to run `limview` in a pane of their own.
+- `tmux passes no pictures on`: ask them to run `tmux set -g allow-passthrough on`.
+- `tmux runs in …, which limview cannot draw in`: their terminal draws no pictures. limview needs Ghostty, kitty or Rex.
+- `run this in a terminal`: add `--split right`.
+
+## In Claude Code
+
+With the limview plugin, you run nothing: the pane follows the machine you start with `lim` or ask Limrun's MCP server to stream. Your person installs it at the prompt with `/plugin install limview --marketplace furkankly/limview`, and can type `/limview`, `/limview open <id>`, `/limview demo` or `/limview close`.
+
+## More
+
+- [README](https://raw.githubusercontent.com/furkankly/limview/main/README.md): machines, terminals, keys, buttons, the inspector, how it works
+- [Source](https://github.com/furkankly/limview)
+- [License (MIT)](https://raw.githubusercontent.com/furkankly/limview/main/LICENSE)

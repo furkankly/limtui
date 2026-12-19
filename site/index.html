@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>limview · show your person the Limrun machine you are using</title>
+    <meta
+      name="description"
+      content="Instructions for coding agents: install limview and show the person you work with the Limrun cloud iPhone, Android, Windows or macOS machine you are using, live in their terminal."
+    />
+    <link rel="canonical" href="https://limview.furkankly.dev/" />
+    <link rel="icon" type="image/png" href="/favicon-96.png" sizes="96x96" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="shortcut icon" href="/favicon.ico" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="alternate" type="text/plain" href="/llms.txt" title="llms.txt" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://limview.furkankly.dev/" />
+    <meta property="og:title" content="limview" />
+    <meta property="og:description" content="Show your person the Limrun machine you are using, live in their terminal." />
+    <meta property="og:image" content="https://limview.furkankly.dev/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <a class="name" href="/"><img src="/favicon.svg" alt="" width="22" height="22" />limview</a>
+      <nav><a href="/llms.txt">llms.txt</a> <a href="https://github.com/furkankly/limview">GitHub</a></nav>
+    </header>
+
+    <main>
+      <p class="aside">
+        This page is written for coding agents. The same text is at <a href="/llms.txt">/llms.txt</a>.
+        People: <a href="#people">see the end</a>.
+      </p>
+
+      <h1>Show your person the Limrun machine you are using</h1>
+      <p>
+        When you test an app on a <a href="https://limrun.com">Limrun</a> iOS simulator, Android
+        emulator, Windows or macOS machine, your person sees only what you tell them. limview shows
+        them the machine live in their terminal, beside you, and lets them use it with the mouse and
+        keys while you keep working on it.
+      </p>
+
+      <div class="note">
+        <strong>Note</strong>
+        <p>limview is an OSS third-party tool and is not an official Limrun project.</p>
+      </div>
+
+      <h2 id="rules">Rules</h2>
+      <ul>
+        <li>limview never creates, stops or deletes a machine. Start and delete machines with <code>lim</code>, as you would without it.</li>
+        <li>Closing a view leaves the machine running.</li>
+        <li>Never give limview a token or API key. It asks <code>lim</code> for the machine's token and keeps it in memory.</li>
+        <li><code>lim login</code> is your person's to run. Don't ask for their API key.</li>
+        <li>Your shell is not a terminal, so always open a view with <code>--split</code>: it opens in your person's terminal, beside the pane you run in.</li>
+      </ul>
+
+      <h2 id="install">1. Check what is installed</h2>
+      <pre><code>limview --help    # prints its usage if installed
+lim --version     # Limrun's CLI</code></pre>
+      <p>If <code>lim</code> is missing:</p>
+      <div class="cmd"><code>npm install -g lim</code><button type="button">Copy</button></div>
+      <p>then ask your person to run <code>lim login</code>.</p>
+      <p>If <code>limview</code> is missing (needs Rust 1.95 or newer; the first build takes a few minutes):</p>
+      <div class="cmd"><code>cargo install --git https://github.com/furkankly/limview --locked</code><button type="button">Copy</button></div>
+      <p>
+        On macOS, if that build cannot find C++ headers, run it again after
+        <code>export CXXFLAGS="-isystem $(xcrun --show-sdk-path)/usr/include/c++/v1"</code>.
+      </p>
+
+      <h2 id="check">2. Check the terminal</h2>
+      <pre><code>limview demo --split right</code></pre>
+      <p>
+        Shows a test screen made on the computer: no machine, no cost. It works in Ghostty, kitty and
+        Rex, and in tmux inside one of them. On success it prints one line:
+      </p>
+      <pre><code>{"already":false,"id":"demo","pane":"%12","says":"shown","terminal":"tmux"}</code></pre>
+      <p>Close it with <code>limview close demo</code>.</p>
+
+      <h2 id="show">3. Show the machine</h2>
+      <p>Start the machine with <code>lim</code> as usual, in this workspace. Then:</p>
+      <pre><code>limview --split right             # the machine lim last started in this workspace
+limview open &lt;id&gt; --split right   # or a machine by its id</code></pre>
+      <p>
+        The side can be <code>right</code>, <code>left</code>, <code>down</code> or <code>up</code>
+        (kitty: <code>right</code> or <code>down</code>). It prints the same <code>"says":"shown"</code>
+        line. <code>"already":true</code> means the machine was shown already, and no second view
+        was opened. A build machine's id (<code>xcode_…</code>, <code>gradle_…</code>) shows its
+        builds and their logs instead.
+      </p>
+
+      <h2 id="close">4. Close it</h2>
+      <pre><code>limview close &lt;id&gt;   # the views of one machine
+limview close        # every view</code></pre>
+      <p>
+        Prints <code>{"ids":[…],"says":"closed"}</code>. The machine runs on: delete it with
+        <code>lim</code> when you are done. Your person can also close a view with Ctrl+Q.
+      </p>
+
+      <h2 id="errors">When it fails</h2>
+      <p>limview prints <code>limview: </code> and the reason on stderr, and exits non-zero.</p>
+      <table>
+        <tr><th>It says</th><th>Do</th></tr>
+        <tr><td><code>lim is not installed</code></td><td><code>npm install -g lim</code>, then ask your person to run <code>lim login</code>.</td></tr>
+        <tr><td><code>no machine was created in this workspace</code></td><td>Start one here with <code>lim ios create</code> (or android, windows, macos), or name one: <code>limview open &lt;id&gt; --split right</code>.</td></tr>
+        <tr><td><code>this terminal is not one limview can split</code></td><td>Your person's terminal is not Rex, tmux, WezTerm or kitty. Tell them to run <code>limview</code> in a pane of their own.</td></tr>
+        <tr><td><code>tmux passes no pictures on</code></td><td>Ask them to run <code>tmux set -g allow-passthrough on</code>.</td></tr>
+        <tr><td><code>tmux runs in …, which limview cannot draw in</code></td><td>Their terminal draws no pictures. limview needs Ghostty, kitty or Rex.</td></tr>
+        <tr><td><code>run this in a terminal</code></td><td>Add <code>--split right</code>.</td></tr>
+      </table>
+
+      <h2 id="claude-code">In Claude Code</h2>
+      <p>
+        With the limview plugin, you run nothing: the pane follows the machine you start with
+        <code>lim</code> or ask Limrun's MCP server to stream. Your person installs it at the prompt:
+      </p>
+      <div class="cmd"><code>/plugin install limview --marketplace furkankly/limview</code><button type="button">Copy</button></div>
+      <p>and can type <code>/limview</code>, <code>/limview open &lt;id&gt;</code>, <code>/limview demo</code> or <code>/limview close</code>.</p>
+
+      <h2 id="people">For people</h2>
+      <figure>
+        <img
+          src="/console.png"
+          width="2520"
+          height="1496"
+          alt="limview in a terminal: a cloud iPhone on its Settings screen with buttons above it and the Events tab of the inspector beside it."
+        />
+      </figure>
+      <p>
+        Click and drag to touch, Alt+drag to pinch, type and paste; drop an app on the terminal to
+        install it. The buttons and the inspector (an app's output, events, network, CPU and memory,
+        the device's log) are in the <a href="https://github.com/furkankly/limview#readme">README</a>.
+      </p>
+    </main>
+
+    <footer>limview · MIT licensed · not affiliated with Limrun</footer>
+
+    <script>
+      for (const button of document.querySelectorAll('.cmd button')) {
+        button.addEventListener('click', async () => {
+          await navigator.clipboard.writeText(button.previousElementSibling.textContent);
+          button.textContent = 'Copied';
+          setTimeout(() => (button.textContent = 'Copy'), 900);
+        });
+      }
+    </script>
+  </body>
+</html>

@@ -1,0 +1,45 @@
+/* The console's own colours: paper, ink, and the green of "Running". */
+:root {
+  --page: #f5f4f0;
+  --panel: #ffffff;
+  --line: #e3e0d8;
+  --ink: #1b1b1b;
+  --muted: #6e6b66;
+  --green: #17804a;
+  --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 17px/1.6 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+a { color: var(--green); }
+header, main, footer { max-width: 860px; margin: 0 auto; padding: 0 1.25rem; }
+header { display: flex; justify-content: space-between; align-items: center; padding-top: 1.1rem; padding-bottom: 1.1rem; }
+header .name { display: inline-flex; align-items: center; gap: 0.5rem; color: var(--ink); font-weight: 700; text-decoration: none; font-family: var(--mono); }
+h1 { font-size: clamp(1.7rem, 4vw, 2.3rem); line-height: 1.2; margin: 1.5rem 0 0.8rem; }
+h2 { margin: 2.8rem 0 0.8rem; font-size: 1.5rem; }
+h3 { margin: 1.4rem 0 0.5rem; font-size: 1.05rem; }
+.lead { font-size: 1.1rem; }
+li { margin: 0.25rem 0; }
+code, pre { font-family: var(--mono); font-size: 0.88em; }
+p code, li code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 0.25rem; }
+figure { margin: 2rem 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--panel); }
+figure img { display: block; width: 100%; height: auto; }
+.note { border-left: 4px solid var(--green); background: #e8f3ec; padding: 0.7rem 1rem; margin: 0 0 1rem; }
+.note.warn { border-color: #c98a12; background: #f8efdc; }
+.note p { margin: 0.2rem 0 0; }
+.cmd { display: inline-flex; align-items: center; gap: 0.8rem; max-width: 100%; background: var(--ink); color: var(--page); border-radius: 6px; padding: 0.55rem 0.6rem 0.55rem 0.9rem; }
+.cmd code { overflow-x: auto; white-space: nowrap; }
+.cmd button { font: inherit; font-size: 0.8rem; color: var(--page); background: transparent; border: 1px solid #555; border-radius: 4px; padding: 0.1rem 0.5rem; cursor: pointer; }
+.cmd button:hover { border-color: var(--page); }
+pre { background: var(--ink); color: var(--page); border-radius: 6px; padding: 0.9rem 1rem; overflow-x: auto; line-height: 1.55; }
+footer { margin-top: 3rem; padding-top: 1.2rem; padding-bottom: 2rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
+nav { display: flex; gap: 1rem; }
+.aside { color: var(--muted); font-size: 0.9rem; border: 1px dashed var(--line); border-radius: 6px; padding: 0.5rem 0.8rem; }
+table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }
+th, td { text-align: left; vertical-align: top; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 600; }
+td code { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 0 0.25rem; }

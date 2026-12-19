@@ -1,0 +1,4 @@
+# Every crawler and agent is welcome. Agents: /llms.txt says what limview is
+# and how to install and use it.
+User-agent: *
+Allow: /
