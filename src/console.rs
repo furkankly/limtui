@@ -3153,6 +3153,99 @@ mod tests {
         }
     }
 
+    /// LIMVIEW_CONSOLE_PREVIEW=<file.svg> writes the console as an SVG, with
+    /// LIMVIEW_CONSOLE_PICTURE=<file.png> (the device in its frame, as a
+    /// screenshot saves it) where the picture is: for the README and the site.
+    #[test]
+    fn a_preview_of_the_console() {
+        let Some(path) = std::env::var_os("LIMVIEW_CONSOLE_PREVIEW") else {
+            return;
+        };
+        let (mut console, _asked) = console((150, 44));
+        console.ui.model = Some("iPhone 17 Pro".into());
+        console.ui.picturing = true;
+        console.ui.tab = Tab::Events;
+        let event = |at: &str, text: &str| Event {
+            at: at.into(),
+            text: text.into(),
+            error: false,
+        };
+        let seen = Seen {
+            events: vec![
+                event("22:16:02", "Tap (201, 455)"),
+                event("22:16:03", "Text settings"),
+                event("22:16:05", "Drag (603, 1800) → (603, 900)"),
+                event("22:16:09", "Key Return"),
+            ],
+            device: (1206, 2622),
+        };
+        let buffer = drawn(&mut console, &seen);
+        let (cw, ch) = (8.4_f64, 17.0_f64);
+        let rgb = |c: Color, or: Color| match if c == Color::Reset { or } else { c } {
+            Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+            _ => "#000000".into(),
+        };
+        let area = buffer.area;
+        let mut svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
+             viewBox=\"0 0 {w} {h}\" font-family=\"JetBrains Mono, SF Mono, Menlo, Apple Symbols, STIXGeneral, monospace\" \
+             font-size=\"14\">\n<rect width=\"{w}\" height=\"{h}\" fill=\"{page}\"/>\n",
+            w = f64::from(area.width) * cw,
+            h = f64::from(area.height) * ch,
+            page = rgb(PAGE, PAGE),
+        );
+        let escape = |t: &str| {
+            t.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        };
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                let cell = &buffer[(x, y)];
+                let bg = rgb(cell.bg, PAGE);
+                if bg != rgb(PAGE, PAGE) {
+                    svg += &format!(
+                        "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{ch}\" fill=\"{bg}\"/>",
+                        f64::from(x) * cw,
+                        f64::from(y) * ch,
+                        cw + 0.3
+                    );
+                }
+            }
+            for x in area.left()..area.right() {
+                let cell = &buffer[(x, y)];
+                let symbol = cell.symbol();
+                if cell.skip || symbol.trim().is_empty() {
+                    continue;
+                }
+                let bold = cell.modifier.contains(Modifier::BOLD);
+                svg += &format!(
+                    "<text x=\"{:.1}\" y=\"{:.1}\" fill=\"{}\"{}>{}</text>",
+                    f64::from(x) * cw,
+                    f64::from(y) * ch + ch * 0.76,
+                    rgb(cell.fg, TEXT),
+                    if bold { " font-weight=\"700\"" } else { "" },
+                    escape(symbol)
+                );
+            }
+            svg += "\n";
+        }
+        if let Some(picture) = std::env::var_os("LIMVIEW_CONSOLE_PICTURE") {
+            let p = console.ui.parts.picture;
+            svg += &format!(
+                "<image x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" \
+                 preserveAspectRatio=\"xMidYMid meet\" xlink:href=\"{}\"/>\n",
+                f64::from(p.x) * cw,
+                f64::from(p.y) * ch + ch * 0.5,
+                f64::from(p.width) * cw,
+                f64::from(p.height) * ch - ch,
+                picture.to_string_lossy()
+            );
+        }
+        svg += "</svg>\n";
+        std::fs::write(path, svg).unwrap();
+    }
+
     #[test]
     fn the_pictures_cells_are_left_to_it() {
         let (mut console, _asked) = console((140, 40));
