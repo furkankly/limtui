@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { limActs, machineIn } from '../hooks/lines'
+import { deletedIn, limActs, machineIn } from '../hooks/lines'
 import { asked, settle, world } from './world'
 
 const IOS = 'ios_euca_01ma2vt9v9e8ka2mqrntbhyy56'
@@ -20,6 +20,14 @@ test('lim commands are found however the agent writes them', () => {
   expect(machineIn('ios_x', 'ios')).toBeUndefined()
 })
 
+test("a delete counts only where lim says it deleted the machine", () => {
+  const ios = 'ios_euca_01abcdefghij'
+  expect(deletedIn(`Deleted iOS instance: ${ios}\n`, 'ios')).toEqual([ios])
+  expect(deletedIn(`{"ok": true, "id": "${ios}"}`, 'ios')).toEqual([ios])
+  expect(deletedIn(`lim ios delete ${ios}`, 'ios')).toEqual([])
+  expect(deletedIn(`Deleted iOS instance: ${ios}`, 'android')).toEqual([])
+})
+
 test('a machine the agent creates with lim is shown, without taking the keys', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
@@ -28,8 +36,17 @@ test('a machine the agent creates with lim is shown, without taking the keys', a
   expect(w.opened).toEqual([['limview', 'open', IOS, '--pipe']])
   expect(w.opensAsked).toEqual([{}])
 
+  // Only named in a command, or a delete that failed: it stays.
+  w.prints(`docs/a.md:3: lim ios delete ${IOS}\n`)
+  await $.tool.call({ tool: 'Bash', command: `grep -rn "lim ios delete" docs/` })
+  w.prints('Error: not signed in\n')
+  await $.tool.call({ tool: 'Bash', command: 'lim ios delete' })
+  expect(w.sent.at(-1)).not.toBe('quit')
+  expect(w.closed).toEqual([])
+
   // The agent deletes it, by lim's memory: the pane goes, and the child is not
   // left to find out.
+  w.prints(`Deleted iOS instance: ${IOS}\n`)
   await $.tool.call({ tool: 'Bash', command: 'lim ios delete' })
   expect(w.sent.at(-1)).toBe('quit')
   expect(w.closed).toEqual(['limview'])

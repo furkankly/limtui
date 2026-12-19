@@ -170,6 +170,17 @@ export function limActs(command: string): LimAct[] {
   return acts
 }
 
+/**
+ * The machines `lim <kind> delete` says it deleted: "Deleted iOS instance:
+ * <id>", or with `--json` `{"ok": true, "id": "<id>"}`. A delete that failed,
+ * or a command that only names one, says neither.
+ */
+export function deletedIn(printed: string, kind: LimKind): string[] {
+  const id = `${kind}_[a-z0-9]+_[a-z0-9]{8,}`
+  const said = new RegExp(`Deleted [\\w ]*instance: (${id})\\b|"ok"\\s*:\\s*true[^}]*"id"\\s*:\\s*"(${id})"`, 'g')
+  return [...printed.matchAll(said)].map(m => m[1] ?? m[2] ?? '').filter(Boolean)
+}
+
 /** The first machine id of a kind in some text: `ios_euca_01ma2vt9v9e8ka2mqrntbhyy56`. */
 export function machineIn(text: string, kind?: LimKind): string | undefined {
   const kinds = kind ?? LIM_KINDS.join('|')

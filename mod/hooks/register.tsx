@@ -2,6 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import {
   LIMRUN_MCP,
+  deletedIn,
   limActs,
   machineIn,
   readAsked,
@@ -62,6 +63,8 @@ const DRAWS_NEITHER = /terminal draws neither/
 let splits = false
 /** The machine last shown in a split, or `demo`. */
 let inSplit: string | undefined
+/** The splits this session opened, by what they show: only these it closes. */
+const opened = new Set<string>()
 /** Whether the last split asked for was one already open, so none opened. */
 let wasOpen = false
 
@@ -212,6 +215,9 @@ async function pump($: EngineInterface, s: Showing) {
     }
   } catch (err) {
     s.error ??= String(err).slice(0, 200)
+    // No longer read: it is not left showing the machine to no one.
+    say($, s, 'quit')
+    await $.process.close({ token: s.token }).catch(() => undefined)
   }
   if (s.moved === undefined) s.outcome ??= 'ended'
   if (showing === s) showing = undefined
@@ -252,6 +258,8 @@ async function split($: EngineInterface, words: string[]): Promise<string> {
       if (said.says === 'shown' && typeof said.id === 'string') {
         inSplit = said.id
         wasOpen = said.already === true
+        // One already shown is someone else's, the person's own maybe.
+        if (!wasOpen) opened.add(said.id)
         return ''
       }
     } catch {
@@ -261,12 +269,17 @@ async function split($: EngineInterface, words: string[]): Promise<string> {
   return last(ran.stderr).replace(/^limview: /, '') || `${binary} ended with ${ran.exitCode}`
 }
 
-/** Closes the split showing `id`, any when absent. The machine runs on. */
+/**
+ * Closes the split this session opened showing `id`, every one when absent.
+ * The machine runs on.
+ */
 async function closeSplit($: EngineInterface, id?: string) {
-  if (inSplit === undefined || (id !== undefined && id !== inSplit)) return
-  const closing = inSplit
-  inSplit = undefined
-  await $.process.run([binary, 'close', closing]).catch(() => undefined)
+  const closing = id === undefined ? [...opened] : opened.has(id) ? [id] : []
+  for (const each of closing) {
+    opened.delete(each)
+    if (inSplit === each) inSplit = undefined
+    await $.process.run([binary, 'close', each]).catch(() => undefined)
+  }
 }
 
 /** Starts the child for what was asked. Throws when it cannot be run. */
@@ -294,8 +307,8 @@ async function start($: EngineInterface, asked: Extract<Asked, { does: 'show' }>
 }
 
 /**
- * Has the child quit, which is when it deletes the machine it started. It is
- * given time for that, and ended if it takes more.
+ * Has the child quit. It is given time to save a recording it made, and
+ * ended if it takes more. The machine runs on.
  */
 function leave($: EngineInterface) {
   const s = showing
@@ -513,31 +526,34 @@ export const register: Register = (on, options) => {
   })
 
   // The agent's `lim <kind> create` and `delete`, however the command is
-  // written. Acted on once the command has run, by what it printed.
+  // written. Acted on once the command has run, by what it printed: a delete
+  // only where lim says it deleted the machine.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await next(e)
     if (e.tool !== 'Bash' || e.run_in_background) return ran
-    const acts = limActs(e.command)
-    if (acts.length === 0) return ran
-    const result = (ran as { result?: { stdout?: unknown } }).result
-    const printed = typeof result?.stdout === 'string' ? result.stdout : ''
-    const shown = showing?.machine
-    for (const act of acts) {
-      if (act.does !== 'delete') continue
-      // With no id, lim deletes the one it remembers, which is the one followed.
-      const isIt = (id: string | undefined) =>
-        id?.startsWith(`${act.kind}_`) === true && (act.id === undefined || act.id === id)
-      if (isIt(shown?.id)) {
-        leave($)
-        await $.ui.close({ id: PANE })
+    // What the agent ran is answered whatever happens here.
+    try {
+      const acts = limActs(e.command)
+      if (acts.length === 0) return ran
+      const result = (ran as { result?: { stdout?: unknown } }).result
+      const printed = typeof result?.stdout === 'string' ? result.stdout : ''
+      for (const act of acts) {
+        if (act.does !== 'delete') continue
+        const gone = deletedIn(printed, act.kind)
+        if (showing?.machine !== undefined && gone.includes(showing.machine.id)) {
+          leave($)
+          await $.ui.close({ id: PANE })
+        }
+        for (const id of gone) await closeSplit($, id)
       }
-      if (isIt(inSplit)) await closeSplit($)
-    }
-    const created = acts.findLast(act => act.does === 'create')
-    if (created !== undefined) {
-      // Its id as printed; failing that, the machine lim remembers here.
-      const id = machineIn(printed, created.kind)
-      if (id !== undefined || /\bready\b|created/i.test(printed)) await follow($, id, created.kind)
+      const created = acts.findLast(act => act.does === 'create')
+      if (created !== undefined) {
+        // Its id as printed; failing that, the machine lim remembers here.
+        const id = machineIn(printed, created.kind)
+        if (id !== undefined || /\bready\b|created/i.test(printed)) await follow($, id, created.kind)
+      }
+    } catch {
+      // The pane's trouble, not the agent's.
     }
     return ran
   })
@@ -575,7 +591,7 @@ export const register: Register = (on, options) => {
     const where =
       followed === 'split' && inSplit === asked
         ? 'live in a terminal split beside this conversation'
-        : showing?.machine?.id !== asked
+        : showing?.machine?.id !== asked || showing.isLeaving
           ? undefined
           : followed === 'waits'
             ? 'in the limview pane, which opens beside this conversation once the terminal is wide enough'
