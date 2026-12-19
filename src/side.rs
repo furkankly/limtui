@@ -1093,4 +1093,33 @@ mod tests {
         );
         assert_eq!(model_in(&json!({})), None);
     }
+
+    /// The app log capture limview started is stopped only by the reader
+    /// that has it: a reader of an earlier watch ending leaves a newer
+    /// one's alone.
+    #[test]
+    fn a_capture_is_stopped_only_by_the_reader_that_has_it() {
+        let mut side = Side::new(Kind::Android, "x", None, Arc::new(|_| {}));
+        side.watch("com.one");
+        side.take(Said::Captured(1, Some("com.one".into())));
+        assert_eq!(side.capture, Some((1, "com.one".into())));
+        // Another app: the capture goes with the new reader, which stops
+        // the one before or takes it over.
+        side.watch("com.two");
+        assert_eq!(side.capture, None);
+        side.take(Said::Captured(2, Some("com.two".into())));
+        side.take(Said::Stopped(Stream::Output(1)));
+        assert_eq!(side.capture, Some((2, "com.two".into())));
+        // Joining one limview did not start: not its to stop.
+        side.take(Said::Captured(2, None));
+        assert_eq!(side.capture, None);
+        side.take(Said::Captured(2, Some("com.two".into())));
+        // An older reader saying it joined none leaves this one's.
+        side.take(Said::Captured(1, None));
+        assert_eq!(side.capture, Some((2, "com.two".into())));
+        // Its own reader ending lets it go, and stops it.
+        side.take(Said::Ended(Stream::Output(2), "it ended".into()));
+        assert_eq!(side.capture, None);
+        assert_eq!(side.output(0).2, Some("it ended"));
+    }
 }
