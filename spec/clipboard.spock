@@ -136,6 +136,15 @@ impl State {
         }
     }
 
+    // A look with another right after it is let go: the next reads the same,
+    // and the window leaving the front again and again asks only once.
+    action merge(self) -> State {
+        require self.asked.len() >= 2;
+        require self.asked.head() == Look;
+        require self.asked[1] == Look;
+        Self { ..self, asked: self.asked.tail() }
+    }
+
     // A call fails, as without network: it changes nothing.
     action fails(self) -> State {
         require self.asked.len() > 0;
@@ -152,7 +161,8 @@ impl State {
             self.overtake(),
             self.read(),
             self.put_there(t),
-            self.look()
+            self.look(),
+            self.merge()
         }
     }
 

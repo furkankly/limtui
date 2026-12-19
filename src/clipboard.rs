@@ -54,8 +54,22 @@ impl Clipboard {
                     known.get_or_insert(text);
                     told("read", None, &known, None);
                 }
-                for ask in asked {
+                // What is asked meanwhile is taken in at once, so a look
+                // with another right after it is seen as such.
+                let mut waiting = std::collections::VecDeque::new();
+                loop {
+                    if waiting.is_empty() {
+                        let Ok(ask) = asked.recv() else { break };
+                        waiting.push_back(ask);
+                    }
+                    waiting.extend(asked.try_iter());
+                    let Some(ask) = waiting.pop_front() else {
+                        break;
+                    };
                     match ask {
+                        Ask::Look if matches!(waiting.front(), Some(Ask::Look)) => {
+                            told("merge", None, &known, None);
+                        }
                         Ask::Put(text) => {
                             if board.set(&text).is_ok() {
                                 known = Some(text.clone());
@@ -211,14 +225,20 @@ mod tests {
         phone.after(4);
         clipboard.left();
         phone.after(5);
+        // The window left again and again while a paste is put there: read
+        // once for them.
+        clipboard.paste("mine");
+        clipboard.left();
+        clipboard.left();
+        phone.after(7);
         // No network: nothing changes.
         *phone.offline.lock().unwrap() = true;
         clipboard.left();
-        phone.after(6);
+        phone.after(8);
         drop(clipboard);
         assert_eq!(*brought.lock().unwrap(), ["other"]);
         let matched = CLIPBOARD.assert_conforms(&trace);
-        for action in ["read", "paste", "put_there", "leave", "look"] {
+        for action in ["read", "paste", "put_there", "leave", "look", "merge"] {
             assert!(
                 matched.actions.contains(&format!("State::{action}")),
                 "{action}"
