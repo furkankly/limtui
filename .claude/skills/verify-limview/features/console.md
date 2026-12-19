@@ -45,8 +45,13 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
   speakers, and Stats said "playing". It needs the offer to say
   `speakerAudio: true`, as Limrun's viewer does: without it no sound comes,
   and Stats says "nothing comes".
+- Android sound, 2026-12-19: the same song, played in Chrome, came out of
+  the Mac's speakers; Stats said "playing".
+- Windows sound, 2026-12-19: Edge played the song, but the machine answers
+  with video alone, so no sound can come. limview hides Sound when the
+  answer has no audio, and Stats says "none from this machine".
 - Not seen: Perf with numbers (it lists only apps you installed, and none
-  was), an app installed for real, Android's sound.
+  was), an app installed for real, macOS's sound.
 
 ## How to get to it (user POV)
 

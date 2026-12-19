@@ -280,6 +280,8 @@ struct Ui {
     /// Whether a picture has been drawn: its cells are the picture's then.
     picturing: bool,
     seconds: VecDeque<Second>,
+    /// Whether the machine sends its sound, once its answer says.
+    sound_comes: Option<bool>,
     /// How the stream did in the last second, as the link measured it.
     how: Option<Value>,
     /// Frames the stream dropped since the last second was counted.
@@ -481,6 +483,7 @@ impl Console {
                 hover: None,
                 picturing: false,
                 seconds: VecDeque::new(),
+                sound_comes: None,
                 how: None,
                 dropped_there: 0,
                 flash: None,
@@ -599,6 +602,17 @@ impl Console {
             let mut ui = self.ui();
             ui.dropped_there += message["dropped"].as_u64().unwrap_or(0);
             ui.how = Some(message.clone());
+            return;
+        }
+        if message["type"] == crate::link::SOUND {
+            let mut ui = self.ui();
+            ui.sound_comes = message["comes"].as_bool();
+            // No Sound to click where none comes.
+            if ui.sound_comes == Some(false) {
+                ui.sound = false;
+            }
+            drop(ui);
+            self.redraw();
             return;
         }
         if message["type"] == crate::link::SAID {
@@ -1306,8 +1320,10 @@ fn buttons(about: &About, ui: &Ui) -> Vec<(Hit, &'static str, String, bool, u8)>
         add(Hit::Rotate, "⟳", "Rotate", false, 4);
         add(Hit::Inspect, "⌖", "Inspect", ui.inspect.on, 3);
     }
-    if about.kind.is_some() {
+    if about.kind.is_some() && ui.sound_comes != Some(false) {
         add(Hit::Sound, "♪", "Sound", ui.sound, 3);
+    }
+    if about.kind.is_some() {
         let recording = ui.recording.as_ref().map(|(_, at)| {
             let s = at.elapsed().as_secs();
             format!("{}:{:02}", s / 60, s % 60)
@@ -1797,6 +1813,9 @@ fn wrapped(text: &[char], room: usize) -> Vec<&[char]> {
 
 /// Whether the machine's sound reaches this computer, as Stats says it.
 fn sound(ui: &Ui) -> String {
+    if ui.sound_comes == Some(false) {
+        return "none from this machine".to_owned();
+    }
     if !ui.sound {
         return "off".to_owned();
     }
@@ -2123,6 +2142,12 @@ mod tests {
         );
         let (demo, _) = of(None, (200, 60), None);
         assert_eq!(names(&demo), [Home, Screenshot, Inspector, Close]);
+        // A machine whose answer has no sound: no Sound.
+        desktop.heard(&serde_json::json!({ "type": crate::link::SOUND, "comes": false }));
+        assert_eq!(
+            names(&desktop),
+            [Record, Open, Screenshot, Inspector, Close]
+        );
     }
 
     #[test]

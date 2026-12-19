@@ -32,6 +32,18 @@ pub const ASKING: &str = "limview.asking";
 /// What the console is to say: `{"type": SAID, "text": …}`.
 pub const SAID: &str = "limview.said";
 
+/// Whether the machine sends its sound: `{"type": SOUND, "comes": …}`.
+pub const SOUND: &str = "limview.sound";
+
+/// Whether an answer takes sound: an audio part it did not turn down (port
+/// 0). Limrun's iPhones and Androids do; its Windows machines answer with
+/// video alone.
+pub fn sends_sound(answer: &str) -> bool {
+    answer
+        .lines()
+        .any(|l| l.starts_with("m=audio ") && !l.starts_with("m=audio 0 "))
+}
+
 /// Why a connection ended, and whether it had played: one that did may be
 /// made again.
 #[derive(Debug)]
@@ -160,6 +172,7 @@ async fn connected(
                         for line in sdp.lines().filter(|l| l.starts_with("a=rtpmap")) {
                             log(line.to_owned());
                         }
+                        heard(&json!({ "type": SOUND, "comes": sends_sound(sdp) }));
                         let answer = SessionDescription::parse(sdp, SdpType::Answer).map_err(text)?;
                         v.pc.set_remote_description(answer).await.map_err(text)?;
                         answered = true;
@@ -342,10 +355,25 @@ mod tests {
         let (_input_tx, mut input) = unbounded_channel();
         let (_asks_tx, mut asks) = unbounded_channel();
         let viewing = run(&url, "t", &screen, &mut input, &mut asks, &|_| {}, |_| {});
+        // The machine first: once it has the offer it hangs up, and the
+        // view may end in the same moment.
         tokio::select! {
+            biased;
             offer = machine => offer.unwrap(),
             _ = viewing => panic!("it ended before it offered"),
         }
+    }
+
+    #[test]
+    fn an_answer_says_whether_sound_comes() {
+        let video = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 98\r\na=rtpmap:98 H264/90000\r\n";
+        assert!(!sends_sound(video));
+        assert!(!sends_sound(&format!(
+            "{video}m=audio 0 UDP/TLS/RTP/SAVPF 0\r\n"
+        )));
+        assert!(sends_sound(&format!(
+            "{video}m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\n"
+        )));
     }
 
     #[tokio::test]
