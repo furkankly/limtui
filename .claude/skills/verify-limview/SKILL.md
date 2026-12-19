@@ -1,6 +1,6 @@
 ---
 name: verify-limview
-description: Run limview as a person at a terminal does and prove what they get — the device's picture drawn right and fast, clicks, drags and keys reaching the device, and the machine only looked at: never started or deleted by limview, however the view ends. Mostly free, in a simulated terminal with a test screen; real iPhone and Windows journeys by name. Use to verify a change to limview end to end, or whenever unit tests are not enough.
+description: "Run limview as a person at a terminal does and prove what they get — the device's picture drawn right and fast, clicks, drags and keys reaching the device, and the machine only looked at: never started or deleted by limview, however the view ends. Mostly free, in a simulated terminal with a test screen; real iPhone and Windows journeys by name. Use to verify a change to limview end to end, or whenever unit tests are not enough."
 metadata:
   # For working on limview: not offered by `npx skills add`.
   internal: true
