@@ -64,10 +64,10 @@ buttons, numbers and events around it; panels hide where there is no room.
 Keys go to the machine, and a paste is typed on it (an iPhone's clipboard
 gets it too; what is copied there comes to this computer's when the window
 is left). A phone has Home, Rotate, Inspect (point at the screen to see its
-elements), Sound, Record (an mp4 where limview runs) and Open (a web address
-or an app to install), and Back and Recents on Android; the inspector has
-the phone's log and its apps' CPU and memory. An app dropped on the
-terminal installs. Ctrl+Q or Close closes the view; dragging with Alt held
+elements), Sound, Record (an mp4 where limview runs, saved when the view
+closes) and Open (a web address or an app to install), and Back and Recents
+on Android; the inspector has the phone's log and its apps' CPU and memory.
+An app dropped on the terminal installs. Ctrl+Q or Close closes the view; dragging with Alt held
 pinches, a second finger mirrored through the middle. A lost connection is
 made again. Closing the view leaves the machine running.";
 

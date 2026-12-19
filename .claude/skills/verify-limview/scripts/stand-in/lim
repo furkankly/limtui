@@ -1,6 +1,7 @@
 #!/bin/sh
 # Stands in for `lim`: writes down what it was asked, and starts nothing.
-# limview only asks: anything but get is refused, and written down.
+# limview only asks: anything but get and a recording the person asked for
+# is refused, and written down.
 # STAND_IN is a folder; its url file says where the pretend machine listens.
 echo "$*" >>"$STAND_IN/asked"
 record() {
@@ -14,5 +15,9 @@ get) case "$3" in
   -* | "") if [ -e "$STAND_IN/here-$1" ]; then record "$1"; else printf '[{"metadata":{"id":"%s_other_09"}}]' "$1"; fi ;;
   *) record "$1" ;;
   esac ;;
+# A recording: started, and on stop written to the file -o names.
+record) if [ "$3" = stop ]; then
+    while [ $# -gt 0 ]; do [ "$1" = -o ] && printf 'mp4' >"$2"; shift; done
+  fi ;;
 *) echo "stand-in: $* is not written" >&2; exit 1 ;;
 esac

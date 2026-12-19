@@ -53,14 +53,18 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
             () = told_to_stop() => Ok(()),
         }
     });
-    if let Some(console) = shown.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        console.stop();
-    }
+    let console = shown.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let saved = console.and_then(|c| c.stop());
     // Not waited for: a frame still on its way would hold it up.
     runtime.shutdown_background();
     screen::forget_in_flight();
     drop(view);
     drop(raw);
+    // Said once the terminal is its own again.
+    if let Some(saved) = saved {
+        log.note(&saved);
+        eprintln!("{saved}");
+    }
     if let Err(e) = &result {
         log.note(&format!("error: {e}"));
     }

@@ -96,6 +96,22 @@ pub fn parse(bytes: &mut Vec<u8>) -> Vec<Input> {
     found
 }
 
+/// The most a paste holds before its end comes: past it, it is typed as it
+/// comes. Each read looks through it again for the end, so it bounds that too.
+const PASTE_MOST: usize = 1 << 20;
+
+/// Where a paste's end marker is in what follows its start.
+fn pasted(body: &[u8]) -> Option<usize> {
+    let mut from = 0;
+    while let Some(at) = body[from..].iter().position(|c| *c == 0x1b) {
+        if body[from + at..].starts_with(b"\x1b[201~") {
+            return Some(from + at);
+        }
+        from += at + 1;
+    }
+    None
+}
+
 /// The first input and its length. `None`: the rest of it is still to come.
 fn one(b: &[u8]) -> Option<(usize, Option<Input>)> {
     match b {
@@ -110,11 +126,17 @@ fn one(b: &[u8]) -> Option<(usize, Option<Input>)> {
             };
             Some((end + 2, Some(Input::Shown(shown))))
         }
-        [0x1b, b'[', b'2', b'0', b'0', b'~', ..] => {
-            let end = b.windows(6).position(|w| w == b"\x1b[201~")?;
-            let text = String::from_utf8_lossy(&b[6..end]).replace("\r\n", "\n");
-            Some((end + 6, Some(Input::Paste(text.replace('\r', "\n")))))
-        }
+        [0x1b, b'[', b'2', b'0', b'0', b'~', body @ ..] => match pasted(body) {
+            Some(end) => {
+                let text = String::from_utf8_lossy(&body[..end]).replace("\r\n", "\n");
+                Some((6 + end + 6, Some(Input::Paste(text.replace('\r', "\n")))))
+            }
+            // A paste whose end has not come keeps what follows, but not
+            // forever: Ctrl+Q still quits, and past PASTE_MOST it is taken as
+            // typed, as it comes. The start is let go.
+            None if body.len() > PASTE_MOST || body.contains(&0x11) => Some((6, None)),
+            None => None,
+        },
         [0x1b, b'[', ..] => {
             let end = 2 + b[2..].iter().position(|c| (0x40..=0x7e).contains(c))?;
             Some((end + 1, csi(&b[2..end], b[end])))
@@ -269,5 +291,41 @@ mod tests {
             ]
         );
         assert_eq!(all(b"\x1b[200~half").0, []);
+    }
+
+    #[test]
+    fn a_paste_that_never_ends_lets_go() {
+        // Ctrl+Q still quits.
+        let (found, _) = all(b"\x1b[200~half\x11");
+        assert_eq!(found, [Input::Text("half".into()), Input::Quit]);
+        // Past the most a paste holds, it is typed as it comes.
+        let mut long = b"\x1b[200~".to_vec();
+        long.extend(std::iter::repeat_n(b'a', PASTE_MOST + 1));
+        let (found, rest) = all(&long);
+        assert!(
+            rest.is_empty() && matches!(&found[..], [Input::Text(t)] if t.len() == PASTE_MOST + 1)
+        );
+        // Its end, coming later, is nothing.
+        assert_eq!(all(b"\x1b[201~b").0, [Input::Text("b".into())]);
+    }
+
+    #[test]
+    fn a_long_paste_read_a_piece_at_a_time_is_quick() {
+        let since = std::time::Instant::now();
+        let mut bytes = b"\x1b[200~".to_vec();
+        let mut found = vec![];
+        for _ in 0..(PASTE_MOST / 4096 - 1) {
+            bytes.extend([b'x'; 4096]);
+            found.extend(parse(&mut bytes));
+        }
+        bytes.extend(b"\x1b[201~");
+        found.extend(parse(&mut bytes));
+        assert!(matches!(&found[..], [Input::Paste(t)] if t.len() == PASTE_MOST - 4096));
+        let took = since.elapsed();
+        eprintln!(
+            "a paste of {} KiB in reads of 4 KiB: {took:?}",
+            PASTE_MOST / 1024 - 4
+        );
+        assert!(took < std::time::Duration::from_secs(2), "{took:?}");
     }
 }

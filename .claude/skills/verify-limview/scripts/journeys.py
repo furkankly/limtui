@@ -369,7 +369,30 @@ def machines(run):
     run.check("leaves-it-on-quit", leaves(lambda t: t.quit(10)))
     run.check("leaves-it-on-closed-pane", leaves(lambda t: t.signal(signal.SIGHUP)))
     run.check("leaves-it-on-terminate", leaves(lambda t: t.signal(signal.SIGTERM)))
+    def records(end):
+        def check():
+            fresh(hangs)
+            # Wide enough for the buttons' names, not their signs alone.
+            with run.view("open", ID, env=env, columns=240) as t:
+                t.wait(lambda: "Record" in t.text(), 10, "the Record button")
+                t.press("Record")
+                t.wait(lambda: "Recording" in t.text(), 10, "the recording started")
+                end(t)
+                t.finish(20)
+            started = [a for a in asked() if " record start " in a]
+            stopped = [a for a in asked() if " record stop " in a]
+            assert len(started) == 1 and len(stopped) == 1, asked()
+            # Its own recording, by the id it started it with: never another.
+            name = started[0].split()[3]
+            assert name.startswith("limview-") and stopped[0].split()[3] == name, asked()
+            saved = Path(stopped[0].split(" -o ")[1].split()[0])
+            assert saved.read_text() == "mp4", f"not saved: {saved}"
+            saved.unlink()
+        return check
+
     run.check("token-not-in-arguments", secret)
+    run.check("saves-its-recording-on-quit", records(lambda t: t.quit(20)))
+    run.check("saves-its-recording-on-terminate", records(lambda t: t.signal(signal.SIGTERM)))
     silent.close()
 
 

@@ -35,7 +35,7 @@ An H1 and one paragraph on what a person sees, then four H2 sections:
 | [The picture](picture.md) | `picture`, `rex` | 6 pass, 2026-12-19 |
 | [The console](console.md) | `console` | 7 pass, 2026-12-19 |
 | [Mouse and keys](input.md) | `input` | 7 pass |
-| [Machines](machines.md) | `machines` | 8 pass |
+| [Machines](machines.md) | `machines` | 10 pass, 2026-12-19 |
 | [A pane that draws for itself](pipe.md) | `pipe` | 16 pass |
 | [A split beside the conversation](split.md) | `split` | 6 pass |
 | [Real devices](devices.md) | `iphone`, `windows` | 6 and 4 pass |

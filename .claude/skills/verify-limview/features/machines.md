@@ -13,7 +13,12 @@ by the agent or the person with `lim` or Limrun's MCP server.
 - `unreachable` a machine that cannot be reached ends the view with status 1,
   after one `get` with `--no-create`.
 - `leaves-it-on-quit`, `leaves-it-on-closed-pane`, `leaves-it-on-terminate`
-  however the view ends, `lim` was only asked `get`.
+  however the view ends, `lim` was only asked what it is: `get`, `info`, and
+  an iPhone's `clipboard get`.
+- `saves-its-recording-on-quit`, `saves-its-recording-on-terminate` a
+  recording the view started is stopped by its own id, never another's, and
+  saved where limview runs when the view closes, by Ctrl+Q or by
+  `limview close`.
 - `token-not-in-arguments` other programs cannot read the token.
 
 ## How to get to it (user POV)

@@ -312,6 +312,8 @@ struct Ui {
     /// The inspector's edge is being dragged.
     sizing: bool,
     link: Link,
+    /// Asks reach the machine: its signalling is open.
+    asking: bool,
     /// The pictures shown when the connection was lost: more mean it is back.
     shown_when_lost: Option<u64>,
     /// The device's model, once the machine says it.
@@ -319,8 +321,8 @@ struct Ui {
     sound: bool,
     /// On its side, as Android was last turned.
     turned: bool,
-    /// Since when, while a recording runs.
-    recording: Option<Instant>,
+    /// The recording this view started, by its id, and since when.
+    recording: Option<(String, Instant)>,
     /// A recording starting or stopping.
     recorder_busy: bool,
     /// The footer's prompt, while open, and what is typed in it.
@@ -506,6 +508,7 @@ impl Console {
                 inspector_width: INSPECTOR,
                 sizing: false,
                 link: Link::Connecting,
+                asking: false,
                 shown_when_lost: None,
                 model: None,
                 sound: false,
@@ -524,12 +527,42 @@ impl Console {
         self.ui.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Draws nothing more: the view is closing. A recording still running
-    /// goes on, on the machine.
-    pub fn stop(&self) {
+    /// Draws nothing more: the view is closing. A recording it started is
+    /// saved first, as Record would: a recording left running could not be
+    /// stopped by a later view. What became of it, to say.
+    pub fn stop(&self) -> Option<String> {
+        let saved = self.side.as_ref().and_then(|side| {
+            // One starting or saving is waited for, a while.
+            for _ in 0..100 {
+                if !self.ui().recorder_busy {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let (id, _) = self.ui().recording.clone()?;
+            self.ui().busy = Some("Saving the recording…".into());
+            self.redraw();
+            Some(self.save(side, &id))
+        });
         *self.stopped.lock().unwrap_or_else(|e| e.into_inner()) = true;
         if let Some(side) = &self.side {
             side.stop();
+        }
+        saved
+    }
+
+    /// Stops this view's recording, and saves it where limview runs.
+    fn save(&self, side: &Side, id: &str) -> String {
+        let name = format!("limview-{}-{}.mp4", self.about.id, journal::stamp());
+        let path = std::env::current_dir().unwrap_or_default().join(&name);
+        let file = path.to_string_lossy();
+        // Its own, by id: never a recording an agent started on the machine.
+        match side.run(&["record", "stop", id, "-o", file.as_ref()]) {
+            Ok(_) => {
+                self.ui().recording = None;
+                format!("Recording saved: {name}")
+            }
+            Err(e) => format!("error: could not save the recording: {e}"),
         }
     }
 
@@ -562,6 +595,9 @@ impl Console {
     /// Where the connection is.
     pub fn link(&self, link: Link) {
         let mut ui = self.ui();
+        if link == Link::Reconnecting {
+            ui.asking = false;
+        }
         if ui.link != link {
             ui.link = link;
             ui.shown_when_lost = None;
@@ -572,6 +608,10 @@ impl Console {
 
     /// What the machine says besides the connection's own.
     pub fn heard(self: &Arc<Self>, message: &Value) {
+        if message["type"] == crate::link::ASKING {
+            self.ui().asking = message["open"] == true;
+            return;
+        }
         if let Some(answer) = inspect::answer(message) {
             let mut ui = self.ui();
             let inspect = &mut ui.inspect;
@@ -690,6 +730,12 @@ impl Console {
             format!("https://{said}")
         };
         if self.about.phone() {
+            if !self.ui().asking {
+                self.flash(&format!(
+                    "error: could not open {url}: the machine cannot be asked now"
+                ));
+                return;
+            }
             self.ask(json!({ "type": "openUrl", "url": url }));
             self.flash(&format!("Opened {url}"));
             return;
@@ -740,7 +786,7 @@ impl Console {
             return;
         }
         ui.recorder_busy = true;
-        let started = ui.recording;
+        let started = ui.recording.clone();
         ui.busy = Some(
             if started.is_some() {
                 "Saving the recording…"
@@ -752,25 +798,19 @@ impl Console {
         drop(ui);
         self.redraw();
         let me = self.clone();
-        let name = format!("limview-{}-{}.mp4", self.about.id, journal::stamp());
         std::thread::spawn(move || {
-            let said = if started.is_some() {
-                let path = std::env::current_dir().unwrap_or_default().join(&name);
-                let file = path.to_string_lossy();
-                match side.run(&["record", "stop", "-o", file.as_ref()]) {
-                    Ok(_) => {
-                        me.ui().recording = None;
-                        format!("Recording saved: {name}")
+            let said = match started {
+                Some((id, _)) => me.save(&side, &id),
+                None => {
+                    // Named, so it is this view's to stop.
+                    let id = format!("limview-{}-{}", std::process::id(), journal::stamp());
+                    match side.run(&["record", "start", id.as_str()]) {
+                        Ok(_) => {
+                            me.ui().recording = Some((id, Instant::now()));
+                            "Recording".to_owned()
+                        }
+                        Err(e) => format!("error: could not start a recording: {e}"),
                     }
-                    Err(e) => format!("error: could not save the recording: {e}"),
-                }
-            } else {
-                match side.run(&["record", "start"]) {
-                    Ok(_) => {
-                        me.ui().recording = Some(Instant::now());
-                        "Recording".to_owned()
-                    }
-                    Err(e) => format!("error: could not start a recording: {e}"),
                 }
             };
             me.ui().recorder_busy = false;
@@ -812,6 +852,11 @@ impl Console {
 
     fn sound(self: &Arc<Self>) {
         let mut ui = self.ui();
+        if !ui.asking {
+            drop(ui);
+            self.flash("error: the machine's sound cannot be asked for now");
+            return;
+        }
         ui.sound = !ui.sound;
         let on = ui.sound;
         drop(ui);
@@ -1061,6 +1106,7 @@ impl Console {
             let area = Rect::new(0, 0, ui.size.0, ui.size.1);
             ui.parts = arrange(area, ui.sidebar, ui.inspector, ui.inspector_width, ui.fit);
             let reading = ui.inspect.on
+                && ui.asking
                 && ui
                     .inspect
                     .asked_at
@@ -1274,7 +1320,7 @@ fn buttons(about: &About, ui: &Ui) -> Vec<(Hit, &'static str, String, bool, u8)>
     }
     if about.kind.is_some() {
         add(Hit::Sound, "♪", "Sound", ui.sound, 3);
-        let recording = ui.recording.map(|at| {
+        let recording = ui.recording.as_ref().map(|(_, at)| {
             let s = at.elapsed().as_secs();
             format!("{}:{:02}", s / 60, s % 60)
         });
@@ -1793,7 +1839,31 @@ mod tests {
         let (control, controls) = tokio::sync::mpsc::unbounded_channel();
         let (asks, asked) = tokio::sync::mpsc::unbounded_channel();
         let (console, _) = of(Some(kind), (200, 60), Some(Wire { control, asks }));
+        // Connected: asks reach the machine.
+        console.heard(&json!({ "type": crate::link::ASKING, "open": true }));
         (console, controls, asked)
+    }
+
+    #[test]
+    fn nothing_is_asked_while_the_machine_cannot_be_asked() {
+        let (console, _controls, mut asked) = wired(Kind::Iphone);
+        console.open("example.com");
+        assert_eq!(asked.try_recv().unwrap()["type"], "openUrl");
+        // Signalling closed, the video playing on: Open says it cannot.
+        console.heard(&json!({ "type": crate::link::ASKING, "open": false }));
+        console.open("example.com");
+        console.sound();
+        assert!(asked.try_recv().is_err(), "nothing queued for later");
+        let said = console.ui().flash.clone().unwrap().0;
+        assert!(said.starts_with("error:"), "{said}");
+        // Lost, and connected again: asks reach it again.
+        console.heard(&json!({ "type": crate::link::ASKING, "open": true }));
+        console.link(Link::Reconnecting);
+        console.open("example.com");
+        assert!(asked.try_recv().is_err(), "not while reconnecting");
+        console.heard(&json!({ "type": crate::link::ASKING, "open": true }));
+        console.open("example.com");
+        assert_eq!(asked.try_recv().unwrap()["type"], "openUrl");
     }
 
     /// Laid out again, as the console does at each turn of its loop.

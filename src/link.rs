@@ -25,6 +25,10 @@ use crate::screen::Screen;
 
 const CONNECT: Duration = Duration::from_secs(20);
 
+/// What `heard` is told when asks can reach the machine, `open`, and when
+/// they cannot.
+pub const ASKING: &str = "limview.asking";
+
 /// Why a connection ended, and whether it had played: one that did may be
 /// made again.
 #[derive(Debug)]
@@ -86,6 +90,10 @@ async fn connected(
             _ => "could not reach the machine".to_owned(),
         })?;
     let (mut out, mut messages) = ws.split();
+    // What was asked while there was no connection is stale: an element tree
+    // long gone, a page no longer wanted. The console asks again.
+    while asks.try_recv().is_ok() {}
+    heard(&json!({ "type": ASKING, "open": true }));
     let session = format!("limview-{}", std::process::id());
     let mut send = async |mut message: Value| {
         message["sessionId"] = json!(session);
@@ -114,7 +122,12 @@ async fn connected(
             message = messages.next(), if signalling => {
                 let Some(Ok(message)) = message else {
                     // The video can go on without it, once it plays.
-                    if *open { signalling = false; log("signalling closed".into()); continue; }
+                    if *open {
+                        signalling = false;
+                        log("signalling closed".into());
+                        heard(&json!({ "type": ASKING, "open": false }));
+                        continue;
+                    }
                     return Err("the machine closed the connection".into());
                 };
                 let Message::Text(body) = message else { continue };
@@ -200,7 +213,12 @@ async fn connected(
                     let _ = v.control.send(&message, true);
                 }
             }
-            Some(ask) = asks.recv(), if signalling => {
+            Some(ask) = asks.recv() => {
+                // Nowhere to send it: let go, never kept for later.
+                if !signalling {
+                    log(format!("not asked, without signalling: {}", ask["type"]));
+                    continue;
+                }
                 // The machine's sound plays through this computer's speakers
                 // from the first time it is asked for; it is muted, not
                 // unplugged, after.

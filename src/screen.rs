@@ -395,12 +395,22 @@ impl Place {
         {
             return None;
         }
-        // The terminal may draw the picture larger or smaller than it is.
-        let along = |at: i32, from: u32, shown: u32, size: u32| {
-            i64::from(at - from as i32) * i64::from(size) / i64::from(shown)
+        // The terminal may draw the picture larger or smaller than it is: in
+        // tmux, fitted to whole cells with its shape kept, in their middle.
+        let (iw, ih) = (
+            f64::from(self.image.0.max(1)),
+            f64::from(self.image.1.max(1)),
+        );
+        let scale = (f64::from(self.width) / iw).min(f64::from(self.height) / ih);
+        let (ox, oy) = (
+            (f64::from(self.width) - iw * scale) / 2.0,
+            (f64::from(self.height) - ih * scale) / 2.0,
+        );
+        let along = |at: i32, from: u32, offset: f64| {
+            ((f64::from(at) - f64::from(from) - offset) / scale).floor() as i64
         };
-        let x = along(x, self.x, self.width, self.image.0) - i64::from(self.screen.x);
-        let y = along(y, self.y, self.height, self.image.1) - i64::from(self.screen.y);
+        let x = along(x, self.x, ox) - i64::from(self.screen.x);
+        let y = along(y, self.y, oy) - i64::from(self.screen.y);
         let (w, h) = (i64::from(self.screen.width), i64::from(self.screen.height));
         let (x, y) = if clamp {
             (x.clamp(0, w - 1), y.clamp(0, h - 1))
@@ -1158,6 +1168,46 @@ mod tests {
         // From the middle of the screen, cut at its edge.
         assert_eq!((at(20, 20), at(21, 21), at(29, 29)), (255, 255, 255));
         assert_eq!((at(19, 19), at(30, 30), at(25, 25)), (0, 0, 51));
+    }
+
+    #[test]
+    fn a_picture_fitted_to_whole_cells_is_pointed_at_where_it_is_drawn() {
+        // A box of cells 100×200 pixels, holding a picture of 50×80: drawn
+        // twice its size, 100×160, with 20 pixels above and below it.
+        let place = Place {
+            x: 10,
+            y: 30,
+            width: 100,
+            height: 200,
+            image: (50, 80),
+            screen: Rect {
+                x: 0,
+                y: 0,
+                width: 50,
+                height: 80,
+            },
+            device: (500, 800),
+            ..Place::default()
+        };
+        let at = |x, y| place.point(x, y, false).map(|p| (p.x, p.y));
+        assert_eq!(at(10, 50), Some((0, 0)), "the picture's top left");
+        assert_eq!(at(109, 209), Some((490, 790)), "its bottom right");
+        assert_eq!(at(60, 130), Some((250, 400)), "its middle");
+        assert_eq!(
+            at(60, 40),
+            None,
+            "the box above the picture is not the device"
+        );
+        // Drawn at its own size, as outside tmux: as before.
+        let own = Place {
+            width: 50,
+            height: 80,
+            ..place
+        };
+        assert_eq!(
+            own.point(35, 70, false).map(|p| (p.x, p.y)),
+            Some((250, 400))
+        );
     }
 
     #[test]
