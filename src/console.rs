@@ -3215,7 +3215,7 @@ mod tests {
             for x in area.left()..area.right() {
                 let cell = &buffer[(x, y)];
                 let symbol = cell.symbol();
-                if cell.skip || symbol.trim().is_empty() {
+                if skipped(&buffer, x, y) || symbol.trim().is_empty() {
                     continue;
                 }
                 let bold = cell.modifier.contains(Modifier::BOLD);
