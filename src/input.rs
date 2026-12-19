@@ -80,6 +80,52 @@ impl Key {
     }
 }
 
+/// Reads the terminal's input, whole inputs at a time.
+pub struct Reader {
+    bytes: Vec<u8>,
+    chunk: [u8; 4096],
+}
+
+/// How long an Escape waits for what would make it a sequence, a read cut
+/// after it.
+const ESCAPE_WAIT_MS: i32 = 30;
+
+impl Reader {
+    pub fn new() -> Self {
+        Self {
+            bytes: vec![],
+            chunk: [0; 4096],
+        }
+    }
+
+    /// The inputs read next, maybe none; None once nothing more can be read.
+    pub fn next(&mut self, from: &mut impl std::io::Read) -> Option<Vec<Input>> {
+        match from.read(&mut self.chunk) {
+            Ok(n) if n > 0 => self.bytes.extend(&self.chunk[..n]),
+            _ => return None,
+        }
+        let mut found = parse(&mut self.bytes);
+        // An Escape alone is the key, unless the rest of a sequence follows
+        // at once.
+        if self.bytes == [0x1b] && !readable(ESCAPE_WAIT_MS) {
+            self.bytes.clear();
+            found.push(Input::Key(Key::Escape));
+        }
+        Some(found)
+    }
+}
+
+/// Whether the terminal has sent more within `ms`.
+fn readable(ms: i32) -> bool {
+    let mut fd = libc::pollfd {
+        fd: libc::STDIN_FILENO,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: one pollfd, owned here, for the length of the call.
+    unsafe { libc::poll(&mut fd, 1, ms) > 0 }
+}
+
 /// Takes every whole input off the front of `bytes`.
 pub fn parse(bytes: &mut Vec<u8>) -> Vec<Input> {
     let mut found = vec![];
@@ -112,11 +158,20 @@ fn pasted(body: &[u8]) -> Option<usize> {
     None
 }
 
+/// The most a terminal's answer about a picture holds.
+const ANSWER_MOST: usize = 4096;
+
 /// The first input and its length. `None`: the rest of it is still to come.
 fn one(b: &[u8]) -> Option<(usize, Option<Input>)> {
     match b {
-        [0x1b, b'_', ..] => {
-            let end = b.windows(2).position(|w| w == b"\x1b\\")?;
+        // What the terminal says of a picture: `ESC _ G … ESC \`. Typed,
+        // `ESC _` is Alt+_, and a third byte tells them apart.
+        [0x1b, b'_'] => None,
+        [0x1b, b'_', b'G', ..] => {
+            let Some(end) = b.windows(2).position(|w| w == b"\x1b\\") else {
+                // Never ending, it is no answer: let go of its start.
+                return (b.len() > ANSWER_MOST || b.contains(&0x11)).then_some((1, None));
+            };
             let body = String::from_utf8_lossy(&b[2..end]);
             let said = body.split_once(';').map_or("", |(_, said)| said);
             let shown = if said == "OK" {
@@ -142,8 +197,9 @@ fn one(b: &[u8]) -> Option<(usize, Option<Input>)> {
             Some((end + 1, csi(&b[2..end], b[end])))
         }
         [0x1b, b'O', letter, ..] => Some((3, named(b"", *letter).map(Input::Key))),
-        // Alone it is the key. A sequence comes with its rest.
-        [0x1b] => Some((1, Some(Input::Key(Key::Escape)))),
+        // Alone it may be the key, or a sequence cut by the read: the
+        // reader waits a moment to tell.
+        [0x1b] => None,
         [0x1b, ..] => Some((1, None)),
         [0x11, ..] => Some((1, Some(Input::Quit))), // Ctrl+Q
         [b'\r', ..] => Some((1, Some(Input::Key(Key::Enter)))),
@@ -160,7 +216,9 @@ fn one(b: &[u8]) -> Option<(usize, Option<Input>)> {
                 Err(e) if e.error_len().is_none() && e.valid_up_to() > 0 => {
                     std::str::from_utf8(&run[..e.valid_up_to()]).unwrap_or("")
                 }
-                Err(e) if e.error_len().is_none() => return None,
+                // Its rest may still come; not after a key that is not it.
+                Err(e) if e.error_len().is_none() && end.is_none() => return None,
+                Err(e) if e.error_len().is_none() => return Some((1, None)),
                 Err(_) => return Some((1, None)),
             };
             Some((whole.len(), Some(Input::Text(whole.to_owned()))))
@@ -243,13 +301,34 @@ mod tests {
         assert_eq!(all(b"\x1b[<0;1"), (vec![], b"\x1b[<0;1".to_vec()));
         assert_eq!(all(b"\x1b_Gi=1;E").1, b"\x1b_Gi=1;E");
         assert_eq!(all("a\u{15f}".as_bytes()[..2].as_ref()).1, [0xc5]);
+        assert_eq!(all(b"\x1b").1, b"\x1b");
+    }
+
+    #[test]
+    fn what_cannot_be_whole_never_holds_up_what_follows() {
+        // A character's start, then a key: it never ends.
+        assert_eq!(
+            all(b"\xc5\rb").0,
+            [Input::Key(Key::Enter), Input::Text("b".into())]
+        );
+        // Alt+_ typed, which is no answer about a picture.
+        assert_eq!(all(b"\x1b_ab").0, [Input::Text("_ab".into())]);
+        // An answer that never ends lets go, for Ctrl+Q at once.
+        assert_eq!(
+            all(b"\x1b_Gi=1;\x11").0,
+            [Input::Text("_Gi=1;".into()), Input::Quit]
+        );
+        let mut long = b"\x1b_G".to_vec();
+        long.extend(std::iter::repeat_n(b'a', ANSWER_MOST));
+        assert!(all(&long).1.is_empty());
     }
 
     #[test]
     fn keys_have_names() {
         use Key::*;
+        // An Escape last waits for the reader to tell it is alone.
         let (found, rest) = all(b"\x1b[A\x1bOB\x1b[H\x1b[3~\t\x03\x1b");
-        assert_eq!(rest, b"");
+        assert_eq!(rest, b"\x1b");
         let key = Input::Key;
         assert_eq!(
             found,
@@ -260,7 +339,6 @@ mod tests {
                 key(Delete),
                 key(Tab),
                 Input::Control('c'),
-                key(Escape)
             ]
         );
     }

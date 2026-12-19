@@ -21,6 +21,7 @@ mod pipe;
 mod placeholder;
 mod player;
 mod screen;
+mod settings;
 mod shown;
 mod side;
 mod split;
@@ -89,6 +90,8 @@ middle. A lost connection is made again. Closing the view leaves the machine
 running.";
 
 fn main() -> ExitCode {
+    // A split's settings, handed over in a file: read before anything else.
+    settings::read();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
@@ -165,21 +168,22 @@ fn run(args: &[String]) -> Result<(), String> {
         [] | ["here"] => {
             check()?;
             let machine = lim::here()?;
+            // Noted as shown, as an opened one is: `close` ends it, and
+            // `--split` opens no second view of it.
+            let id = machine.id.clone();
+            let (_entry, machine) = shown(&id, out, in_split, || Ok(machine))?;
             told(
                 "machine",
                 json!({ "id": machine.id, "kind": machine.kind.name() }),
             );
             player::play(&machine, out, console)
         }
-        ["open", id] if builder::Builder::of_id(id).is_some() => {
+        ["open", id] if let Some(b) = builder::Builder::of_id(id) => {
             if out == Out::Pipe {
                 return Err("a build machine has no screen to name to a host".into());
             }
-            let (_entry, ()) = shown(id, out, in_split, || Ok(()))?;
-            builder::run(
-                builder::Builder::of_id(id).unwrap_or(builder::Builder::Xcode),
-                id,
-            )
+            let (_entry, first) = shown(id, out, in_split, || builder::first(b, id))?;
+            builder::run(b, id, first)
         }
         ["open", id] => {
             let (_entry, machine) = shown(id, out, in_split, || {
@@ -295,18 +299,20 @@ fn in_a_split(words: &[&str], to: split::Direction, plain: bool) -> Result<(), S
     let terminal = split::detect(&|name: &str| std::env::var(name).ok())?;
     let me = std::env::current_exe().map_err(|e| format!("where is limview? {e}"))?;
     // The terminal starts the split's program with its own environment, not
-    // this one: what the view needs of this one goes with it. `lim` is found
-    // on PATH, and LIM… and LIMVIEW… settings are its and the view's.
+    // this one: what the view needs of this one goes with it. PATH, where
+    // `lim` is found, and TMPDIR, where the caller learns that the view
+    // shows, on its command line; `lim`'s and the view's settings, which may
+    // hold a key, in a file only this user reads, which the view reads and
+    // removes at once. Never a key on a command line.
     let mut program = vec!["/usr/bin/env".to_owned()];
     program.extend(
-        std::env::vars()
-            // TMPDIR too: the caller learns from the view's note there when
-            // it shows.
-            .filter(|(name, _)| {
-                matches!(name.as_str(), "PATH" | "TMPDIR") || name.starts_with("LIM")
-            })
-            .map(|(name, value)| format!("{name}={value}")),
+        ["PATH", "TMPDIR"]
+            .iter()
+            .filter_map(|name| Some(format!("{name}={}", std::env::var(name).ok()?))),
     );
+    if let Some(file) = settings::write()? {
+        program.push(format!("{}={}", settings::VAR, file.display()));
+    }
     program.push(me.to_string_lossy().into_owned());
     program.extend(if id == "demo" {
         vec!["demo".to_owned()]
@@ -320,11 +326,16 @@ fn in_a_split(words: &[&str], to: split::Direction, plain: bool) -> Result<(), S
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     // A phone is tall and narrow; a desktop wants room.
     let share = if desktop { 55 } else { 35 };
+    // A view that failed before, still showing why, is not the new one.
+    let before: Vec<u32> = shown::of(&id).iter().map(|v| v.pid).collect();
     let pane = terminal.open(to, share, &cwd.to_string_lossy(), &program)?;
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
-        let views = shown::of(&id);
+        let views: Vec<_> = shown::of(&id)
+            .into_iter()
+            .filter(|v| !before.contains(&v.pid))
+            .collect();
         if views.iter().any(|v| v.state == shown::State::Showing) {
             said(false, terminal.name(), &pane);
             return Ok(());

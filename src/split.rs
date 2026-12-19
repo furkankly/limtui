@@ -130,7 +130,10 @@ impl Terminal {
                 if to.first() {
                     argv.push("-b".into());
                 }
-                argv.extend(words(&["-t", pane, "-l", &format!("{share}%"), "-c", cwd]));
+                // tmux reads `-c` as a format, where `#(…)` runs a command:
+                // a folder's `#` is written `##`.
+                let cwd = cwd.replace('#', "##");
+                argv.extend(words(&["-t", pane, "-l", &format!("{share}%"), "-c", &cwd]));
                 argv
             }
             Self::Wezterm { pane } => {
@@ -183,9 +186,14 @@ impl Terminal {
         cwd: &str,
         program: &[String],
     ) -> Result<String, String> {
-        if let Self::Kitty { .. } = self {
-            // vsplit and hsplit are the splits layout's alone.
-            let _ = run(&words(&["kitten", "@", "goto-layout", "splits"]).collect::<Vec<_>>());
+        if let Self::Kitty { window } = self {
+            // vsplit and hsplit are the splits layout's alone: in the tab
+            // that holds this window, not whichever is in front.
+            let tab = format!("window_id:{window}");
+            let _ = run(
+                &words(&["kitten", "@", "goto-layout", "--match", &tab, "splits"])
+                    .collect::<Vec<_>>(),
+            );
         }
         let said = run(&self.command(to, share, cwd, program)?)?;
         Ok(match self {
@@ -257,12 +265,23 @@ impl Place {
         let out = Command::new(&argv[0])
             .args(&argv[1..])
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
             .output()
             .ok()?;
         if !out.status.success() {
-            // Rex and kitty know no such pane; tmux, no such pane or server.
-            return Some(false);
+            // Gone only where the terminal says the pane is: a refusal, or a
+            // terminal that cannot be asked, says nothing of it.
+            let said = String::from_utf8_lossy(&out.stderr).to_lowercase();
+            let gone = [
+                "no such",
+                "can't find",
+                "cannot find",
+                "no matching",
+                "not found",
+                "no server",
+            ]
+            .iter()
+            .any(|w| said.contains(w));
+            return gone.then_some(false);
         }
         let said = String::from_utf8_lossy(&out.stdout);
         let json = || serde_json::from_str::<serde_json::Value>(&said).ok();

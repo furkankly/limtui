@@ -6,7 +6,6 @@
 //! ends. Like a device, the machine is only looked at.
 
 use std::collections::HashSet;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -32,7 +31,8 @@ use crate::split;
 
 /// The most lines of a build's log kept.
 const LINES: usize = 20_000;
-/// How often its builds are asked for.
+/// How long to wait before asking the machine's stream again while no build
+/// runs.
 const ASK: Duration = Duration::from_secs(3);
 /// How often Limrun's list of builds is asked for again.
 const RELIST: Duration = Duration::from_secs(5);
@@ -102,6 +102,8 @@ struct Build {
     log: Vec<String>,
     /// Its whole log is here, as Limrun keeps it once the build is over.
     whole: bool,
+    /// Lines were dropped from its start, past LINES, while it was followed.
+    cut: bool,
     /// When it ended, in milliseconds since 1970: as Limrun's list says,
     /// else when this view saw it end.
     ended_ms: Option<i64>,
@@ -270,6 +272,10 @@ struct Seen {
     /// The build its live stream tells of now.
     following: Option<String>,
     asking: HashSet<String>,
+    /// Builds whose log could not be had: not asked again till chosen again.
+    unfetched: HashSet<String>,
+    /// The build the scroll, mark and jump belong to.
+    viewing: Option<String>,
     /// The first look at its builds is done: those after are new.
     looked: bool,
     /// Limrun's list is being asked for; when it last answered; when to
@@ -277,8 +283,6 @@ struct Seen {
     listing: bool,
     listed_at: Option<Instant>,
     relist_at: Option<Instant>,
-    /// The view is closing: nothing is followed after.
-    closing: bool,
     /// Builds seen to end, to notify of; and how many were.
     notices: Vec<(String, String)>,
     notified: usize,
@@ -310,6 +314,10 @@ impl Seen {
 
     /// Chooses a build, its log shown from its end.
     fn choose(&mut self, id: Option<String>) {
+        if let Some(id) = &id {
+            // Chosen again: its log is asked for again.
+            self.unfetched.remove(id);
+        }
         let newest = self.builds.first().map(|b| &b.id);
         self.chosen = id.filter(|id| Some(id) != newest);
         (self.top, self.mark, self.jump) = (None, None, None);
@@ -349,8 +357,8 @@ fn land(s: &mut Seen, mut new: Build) -> Option<(String, String)> {
             // A running build's snapshot is not put over the lines followed;
             // a list's entry, with no log, over none.
             let fuller = new.over() || (!followed && new.log.len() >= old.log.len());
-            if !new.log.is_empty() && fuller {
-                (old.log, old.whole) = (std::mem::take(&mut new.log), new.whole);
+            if (!new.log.is_empty() || new.whole) && fuller {
+                (old.log, old.whole, old.cut) = (std::mem::take(&mut new.log), new.whole, new.cut);
             }
             // An ended build stays ended: a list asked before its end can
             // come in after it, saying it runs (spec/builds.spock).
@@ -443,18 +451,24 @@ fn told(s: &mut Seen, event: Exec) {
                 };
                 take_in(s, running);
             }
-            // It is told from its start.
-            if let Some(b) = s.builds.iter_mut().find(|b| b.id == id) {
+            // It is told from its start, unless its whole log is here.
+            if let Some(b) = s.builds.iter_mut().find(|b| b.id == id)
+                && !b.whole
+            {
                 b.log.clear();
+                b.cut = false;
             }
             s.following = Some(id);
             traced(s, "meta", None);
         }
         Exec::Line(line) => {
             let id = s.following.clone();
-            if let Some(b) = s.builds.iter_mut().find(|b| Some(&b.id) == id.as_ref()) {
+            if let Some(b) = s.builds.iter_mut().find(|b| Some(&b.id) == id.as_ref())
+                && !b.whole
+            {
                 if b.log.len() >= LINES {
-                    b.log.remove(0);
+                    b.log.drain(..LINES / 10);
+                    b.cut = true;
                 }
                 b.log.push(shown(&line));
             }
@@ -467,8 +481,9 @@ fn told(s: &mut Seen, event: Exec) {
                 .find(|b| Some(&b.id) == id.as_ref())
                 .cloned();
             if let Some(mut build) = ended {
+                // Cut while followed, its whole log is fetched.
                 (build.status, build.exit, build.whole) =
-                    (status_of(code).to_owned(), Some(code), true);
+                    (status_of(code).to_owned(), Some(code), !build.cut);
                 take_in(s, build);
             }
             // Its record, with how long it took, is in the list soon.
@@ -576,14 +591,24 @@ fn answered(s: &mut Seen, machine: &str, msg: Msg) -> bool {
     match msg {
         Msg::Input(_) => {}
         Msg::Record(Ok(Some(record))) => (s.record, s.trouble) = (Some(record), None),
-        Msg::Record(Ok(None)) => s.trouble = Some(format!("Limrun no longer knows {machine}")),
+        Msg::Record(Ok(None)) => {
+            s.trouble = Some(format!(
+                "Limrun no longer knows {machine}, or refuses its token"
+            ))
+        }
         Msg::Record(Err(e)) => s.trouble = Some(e),
         Msg::Listed(listed) => {
             (s.listing, s.listed_at) = (false, Some(Instant::now()));
-            let all = listed.unwrap_or_else(|e| {
-                s.trouble = Some(e);
-                vec![]
-            });
+            let all = match listed {
+                Ok(all) => all,
+                // Asked again in a while. Till a list comes in, nothing is
+                // told: what it holds ended before it was seen.
+                Err(e) => {
+                    s.trouble = Some(e);
+                    traced(s, "fail_list", None);
+                    return false;
+                }
+            };
             for log in &all {
                 take_in(s, Build::listed(log));
             }
@@ -609,24 +634,33 @@ fn answered(s: &mut Seen, machine: &str, msg: Msg) -> bool {
                         exit: exit.or(b.exit),
                         log,
                         whole: true,
+                        cut: false,
                         ..b
                     };
                     take_in(s, build);
                 }
-                None => s.say(format!("error: no log of {id} could be had"), None),
+                None => {
+                    s.unfetched.insert(id.clone());
+                    s.say(format!("error: no log of {id} could be had"), None);
+                }
             }
         }
     }
     false
 }
 
-/// Shows a build machine till Ctrl+Q or Close.
-pub fn run(builder: Builder, id: &str) -> Result<(), String> {
-    // It must be there: never made in its place.
+/// The build machine's record, from `lim`, once it is known to run: it
+/// holds the machine's API address and token. Never one made in its place.
+pub fn first(builder: Builder, id: &str) -> Result<Value, String> {
     let first = ask(builder, id)?;
     if let Some(state) = gone(&first) {
         return Err(format!("{id} has {state}"));
     }
+    Ok(first)
+}
+
+/// Shows a build machine till Ctrl+Q or Close, from its record.
+pub fn run(builder: Builder, id: &str, first: Value) -> Result<(), String> {
     let _raw = screen::Raw::enter()?;
     let _view = screen::View::open();
     // The machine's own API, as Limrun's page reads it.
@@ -675,22 +709,16 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
     });
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
-        let (mut bytes, mut chunk) = (vec![], [0; 4096]);
-        loop {
-            match stdin.read(&mut chunk) {
-                Ok(n) if n > 0 => bytes.extend(&chunk[..n]),
-                // Nothing more can be typed: the terminal is gone.
-                _ => {
-                    let _ = keys.send(Msg::Input(Input::Quit));
-                    return;
-                }
-            }
-            for input in input::parse(&mut bytes) {
+        let mut reader = input::Reader::new();
+        while let Some(read) = reader.next(&mut stdin) {
+            for input in read {
                 if keys.send(Msg::Input(input)).is_err() {
                     return;
                 }
             }
         }
+        // Nothing more can be typed: the terminal is gone.
+        let _ = keys.send(Msg::Input(Input::Quit));
     });
 
     let size = screen::size().unwrap_or((80, 24));
@@ -726,10 +754,18 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
             list_asked(&mut s);
             ask_list(&tx, &way);
         }
-        // An older build's log, fetched when it is chosen.
+        // A build shown anew is shown from its end.
+        let shown = s.shown().map(|b| b.id.clone());
+        if shown != s.viewing {
+            (s.top, s.mark, s.jump) = (None, None, None);
+            s.viewing = shown;
+        }
+        // An ended build's whole log, fetched when it is shown: not while
+        // its stream still tells it, nor again once it could not be had.
         let missing = s
             .shown()
             .filter(|b| b.over() && !b.whole)
+            .filter(|b| s.following.as_ref() != Some(&b.id) && !s.unfetched.contains(&b.id))
             .map(|b| (b.id.clone(), b.download.clone()));
         if let Some((build, link)) = missing
             && s.asking.insert(build.clone())
@@ -743,7 +779,7 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
         let first = match rx.recv_timeout(Duration::from_millis(250)) {
             Ok(first) => first,
             Err(RecvTimeoutError::Timeout) => continue,
-            Err(RecvTimeoutError::Disconnected) => return finish(&mut s, &closing),
+            Err(RecvTimeoutError::Disconnected) => return finish(&closing),
         };
         for msg in std::iter::once(first).chain(rx.try_iter()) {
             changed = true;
@@ -758,7 +794,7 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
                 continue;
             };
             let hit = match input {
-                Input::Quit => return finish(&mut s, &closing),
+                Input::Quit => return finish(&closing),
                 Input::Pixels(on) => {
                     pixels = on;
                     None
@@ -826,7 +862,14 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
                     }
                     None
                 }
-                Input::Text(text) | Input::Paste(text) => {
+                // Pasted text is a search, never keys.
+                Input::Paste(text) => {
+                    if let Some(typing) = s.typing.as_mut() {
+                        typing.push_str(&text.replace(['\n', '\r'], " "));
+                    }
+                    continue;
+                }
+                Input::Text(text) => {
                     if let Some(typing) = s.typing.as_mut() {
                         typing.push_str(&text.replace(['\n', '\r'], " "));
                         continue;
@@ -874,7 +917,7 @@ pub fn run(builder: Builder, id: &str) -> Result<(), String> {
             if let Some(hit) = hit
                 && act(&mut s, &drawn, hit)
             {
-                return finish(&mut s, &closing);
+                return finish(&closing);
             }
         }
     }
@@ -1021,9 +1064,8 @@ fn find(s: &mut Seen, onward: bool) {
     }
 }
 
-fn finish(s: &mut Seen, closing: &AtomicBool) -> Result<(), String> {
+fn finish(closing: &AtomicBool) -> Result<(), String> {
     closing.store(true, Relaxed);
-    s.closing = true;
     Ok(())
 }
 
@@ -1112,8 +1154,14 @@ fn spots(line: &str) -> Vec<(usize, usize, String, u32)> {
 /// synced it from. lim syncs the folder it runs in to `…/workspaces/<its
 /// name>/`; else the deepest end of the path found here.
 fn local_of(remote: &Path, here: &Path) -> Option<PathBuf> {
-    if remote.is_file() {
-        return Some(remote.to_owned());
+    // Only a file of this folder: a path in a log never opens one elsewhere.
+    let root = here.canonicalize().ok()?;
+    let under = |p: PathBuf| {
+        let c = p.canonicalize().ok()?;
+        (c.starts_with(&root) && c.is_file()).then_some(p)
+    };
+    if let Some(found) = under(remote.to_owned()) {
+        return Some(found);
     }
     let text = remote.to_string_lossy();
     if let Some(at) = text.find("/workspaces/") {
@@ -1124,7 +1172,7 @@ fn local_of(remote: &Path, here: &Path) -> Option<PathBuf> {
                 ours.then(|| here.join(inside)),
                 Some(here.join(name).join(inside)),
             ];
-            if let Some(found) = tries.into_iter().flatten().find(|p| p.is_file()) {
+            if let Some(found) = tries.into_iter().flatten().find_map(under) {
                 return Some(found);
             }
         }
@@ -1135,7 +1183,7 @@ fn local_of(remote: &Path, here: &Path) -> Option<PathBuf> {
         .collect();
     (1..parts.len())
         .map(|from| parts[from..].iter().fold(here.to_owned(), |p, c| p.join(c)))
-        .find(|p| p.is_file())
+        .find_map(under)
 }
 
 /// Opens a file at a line: in the editor `$VISUAL` or `$EDITOR` names, a
@@ -1510,7 +1558,7 @@ fn activity(f: &mut Frame, s: &Seen, area: Rect, drawn: &mut Drawn) {
         }
         if let Some(trouble) = &s.trouble {
             lines.push(Line::styled(
-                format!("Could not ask lim: {trouble}"),
+                format!("Could not ask Limrun: {trouble}"),
                 fg(STOPPED),
             ));
         }
@@ -1527,9 +1575,11 @@ fn activity(f: &mut Frame, s: &Seen, area: Rect, drawn: &mut Drawn) {
 /// A time as Limrun gives it, `2026-12-19T17:47:09Z`, shortly: `12-19 17:47 UTC`.
 fn moment(value: &str) -> Option<String> {
     let (date, time) = value.split_once('T')?;
-    let ok =
-        date.len() == 10 && date.as_bytes()[4] == b'-' && time.ends_with('Z') && time.len() >= 6;
-    ok.then(|| format!("{} {} UTC", &date[5..], &time[..5]))
+    let ok = date.len() == 10 && date.is_ascii() && date.as_bytes()[4] == b'-';
+    let clock = time
+        .get(..5)
+        .filter(|t| t.is_ascii() && time.ends_with('Z'))?;
+    ok.then(|| format!("{} {clock} UTC", &date[5..]))
 }
 
 /// Characters lowered one for one, so places in them are places in the line.
@@ -1671,7 +1721,7 @@ fn log(
 
     if lines.is_empty() {
         let said = if build.over() {
-            "Getting its log from lim…"
+            "Getting its log…"
         } else {
             "Starting…"
         };
@@ -2025,6 +2075,11 @@ mod tests {
             Some(here.join("Tiny/TinyApp.swift"))
         );
         assert_eq!(local_of(Path::new("/nowhere/Else.swift"), &here), None);
+        // Never a file outside the folder, by its whole path or by `..`.
+        std::fs::write(root.join("outside.swift"), "").unwrap();
+        assert_eq!(local_of(&root.join("outside.swift"), &here), None);
+        let up = "/x/workspaces/tiny/../outside.swift";
+        assert_eq!(local_of(Path::new(up), &here), None);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -2091,7 +2146,7 @@ mod tests {
                 .any(|(_, h)| *h == Hit::Build("build-1797000000000000000".into()))
         );
         // The next error, then the older build chosen.
-        act(&mut Seen::default(), &drawn, Hit::Errors);
+        act(&mut s, &drawn, Hit::Errors);
         s.choose(Some("build-1797000000000000000".into()));
         terminal
             .draw(|f| drawn = draw(f, Builder::Xcode, "xcode_1", &mut s))
@@ -2233,6 +2288,68 @@ mod tests {
         });
         assert_eq!(s.notified, 0);
         BUILDS.assert_conforms(&trace);
+    }
+
+    #[test]
+    fn a_failed_first_list_tells_nothing_of_what_ended_before() {
+        let (s, trace) = steps(|s| {
+            list_asked(s);
+            assert!(!answered(s, "m", Msg::Listed(Err("offline".into()))));
+            assert!(!s.looked, "no look yet");
+            list_asked(s);
+            assert!(answered(s, "m", listed("SUCCEEDED")), "the first list");
+        });
+        assert_eq!(s.notified, 0);
+        let matched = BUILDS.assert_conforms(&trace);
+        assert!(matched.actions.contains("State::fail_list"));
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_had_is_not_asked_again_till_chosen() {
+        let (mut s, _) = steps(|s| {
+            list_asked(s);
+            answered(s, "m", listed("SUCCEEDED"));
+        });
+        assert!(s.asking.insert(ID.into()));
+        answered(
+            &mut s,
+            "m",
+            Msg::Fetched {
+                id: ID.into(),
+                log: None,
+                exit: None,
+            },
+        );
+        assert!(s.unfetched.contains(ID) && s.asking.is_empty());
+        s.choose(Some(ID.into()));
+        assert!(!s.unfetched.contains(ID), "chosen again, asked again");
+        // An empty log, fetched, is whole: not asked again either.
+        answered(
+            &mut s,
+            "m",
+            Msg::Fetched {
+                id: ID.into(),
+                log: Some(vec![]),
+                exit: Some(0),
+            },
+        );
+        assert!(s.builds[0].whole);
+    }
+
+    #[test]
+    fn a_long_build_followed_is_fetched_whole_at_its_end() {
+        let (s, _) = steps(|s| {
+            list_asked(s);
+            answered(s, "m", Msg::Listed(Ok(vec![])));
+            answered(s, "m", Msg::Exec(Exec::Meta(ID.into())));
+            for n in 0..LINES + 5 {
+                answered(s, "m", Msg::Exec(Exec::Line(format!("line {n}"))));
+            }
+            answered(s, "m", Msg::Exec(Exec::Exit(0)));
+        });
+        let b = &s.builds[0];
+        assert!(b.cut && !b.whole, "its start was dropped: fetched whole");
+        assert!(b.log.len() <= LINES);
     }
 
     #[test]
