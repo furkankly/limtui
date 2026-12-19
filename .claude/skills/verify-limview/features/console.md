@@ -50,6 +50,8 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
 - Windows sound, 2026-12-19: Edge played the song, but the machine answers
   with video alone, so no sound can come. limview hides Sound when the
   answer has no audio, and Stats says "none from this machine".
+  Limrun's own console shows a Sound button there, but with it on its page
+  got no audio track either (checked in the browser, the same day).
 - Not seen: Perf with numbers (it lists only apps you installed, and none
   was), an app installed for real, macOS's sound.
 
