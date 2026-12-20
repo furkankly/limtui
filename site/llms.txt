@@ -90,6 +90,7 @@ limtui exits non-zero and prints `limtui: ` followed by the reason on stderr. Ma
 - `lim is not installed`: run `npm install -g lim`, then ask the user to run `lim login`.
 - `no machine was created in this workspace`: no instance was created from this git repository or worktree. Create one here with `lim ios create` (or `android`, `windows`, `macos`), or name one: `limtui open <id> --split right`.
 - `this terminal is not one limtui can split`: you aren't running inside Rex, tmux, WezTerm or kitty. Ask the user to run `limtui open <id>` in a terminal pane of their own.
+- `kitten made no split`: kitty's remote control is off, as it ships. Ask the user to add `allow_remote_control yes` to kitty.conf and restart kitty, then try again.
 - `tmux passes no pictures on`: ask the user to run `tmux set -g allow-passthrough on`, then try again.
 - `tmux runs in …, which limtui cannot draw in from inside tmux`: the terminal around tmux can't show images. limtui needs Ghostty, kitty or Rex.
 - `run this in a terminal`: you left out `--split`. Add `--split right`.

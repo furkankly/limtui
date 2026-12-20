@@ -57,7 +57,7 @@ real picture at full frame rate, not character art.
 | Terminal | Draws in place | `--split` |
 | --- | --- | --- |
 | [Ghostty](https://ghostty.org) | yes | |
-| [kitty](https://sw.kovidgoyal.net/kitty/) | yes | right or down |
+| [kitty](https://sw.kovidgoyal.net/kitty/) | yes | right or down, with `allow_remote_control yes` in kitty.conf |
 | Rex | yes | any side |
 | [tmux](https://github.com/tmux/tmux), inside one of the above | yes, with `tmux set -g allow-passthrough on` | any side |
 | [WezTerm](https://wezterm.org) | not tested | any side |
