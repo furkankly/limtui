@@ -1594,14 +1594,9 @@ pub(crate) fn open_here(opens: &Opens) -> std::io::Result<()> {
             return Err(std::io::Error::other("only a web address opens here"));
         }
     }
+    // limtui runs on macOS and Linux only.
     let mut opener = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
-    } else if cfg!(windows) {
-        // Not `cmd /C start`, which would read `&` in a path or address as
-        // another command.
-        let mut start = std::process::Command::new("rundll32");
-        start.arg("url.dll,FileProtocolHandler");
-        start
     } else {
         std::process::Command::new("xdg-open")
     };
