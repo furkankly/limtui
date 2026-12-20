@@ -578,11 +578,7 @@ impl Looks {
         } else {
             self.window.cell()
         };
-        if self.mouse_in_pixels {
-            (x / cw as i32, y / ch as i32)
-        } else {
-            (x, y)
-        }
+        crate::tui::in_cells((x, y), self.mouse_in_pixels, (cw, ch))
     }
 
     /// The device's point at a part of the picture, each from 0 to 1.

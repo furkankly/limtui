@@ -14,22 +14,21 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ratatui::backend::CrosstermBackend;
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use serde_json::Value;
 
 use crate::api::{self, Exec, Reach};
-use crate::console::Held;
 use crate::desktop::{self, Opens};
-use crate::input::{self, Input, Key};
+use crate::input::{Input, Key};
 use crate::screen;
 use crate::side::plain;
 use crate::split;
 use crate::theme;
+use crate::tui;
 
 /// The most lines of a build's log kept.
 const LINES: usize = 20_000;
@@ -663,8 +662,7 @@ pub fn first(builder: Builder, id: &str) -> Result<Value, String> {
 
 /// Shows a build machine till Ctrl+Q or Close, from its record.
 pub fn run(builder: Builder, id: &str, first: Value) -> Result<(), String> {
-    let _raw = screen::Raw::enter()?;
-    let _view = screen::View::open();
+    let _taken = tui::take()?;
     // The machine's own API, as Limrun's page reads it.
     let reach = Arc::new(Reach::of_builder(&first)?);
     let way = Way {
@@ -694,54 +692,30 @@ pub fn run(builder: Builder, id: &str, first: Value) -> Result<(), String> {
         }
     });
 
-    // The terminal's keys and mouse.
-    let keys = tx.clone();
     // `limtui close`, or a closed terminal, closes it as Ctrl+Q does, so
     // the log followed ends with it.
-    let told = keys.clone();
-    std::thread::spawn(move || {
-        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
-            .enable_io()
-            .build()
-        else {
-            return;
-        };
-        runtime.block_on(crate::player::told_to_stop());
+    let told = tx.clone();
+    tui::on_stop(move || {
         let _ = told.send(Msg::Input(Input::Quit));
     });
-    std::thread::spawn(move || {
-        let mut stdin = std::io::stdin().lock();
-        let mut reader = input::Reader::new();
-        while let Some(read) = reader.next(&mut stdin) {
-            for input in read {
-                if keys.send(Msg::Input(input)).is_err() {
-                    return;
-                }
-            }
-        }
-        // Nothing more can be typed: the terminal is gone.
-        let _ = keys.send(Msg::Input(Input::Quit));
-    });
-
-    let size = screen::size().unwrap_or((80, 24));
-    let mut terminal = Terminal::with_options(
-        CrosstermBackend::new(Held(vec![], None)),
-        TerminalOptions {
-            viewport: Viewport::Fixed(Rect::new(0, 0, size.0, size.1)),
+    // The terminal's keys and mouse; when nothing more can be typed, the
+    // terminal is gone.
+    let (keys, gone) = (tx.clone(), tx.clone());
+    tui::read_keys(
+        move |input| keys.send(Msg::Input(input)).is_ok(),
+        move || {
+            let _ = gone.send(Msg::Input(Input::Quit));
         },
-    )
-    .map_err(|e| e.to_string())?;
-    let mut size = size;
+    );
+
+    let mut size = screen::size().unwrap_or((80, 24));
+    let mut terminal = tui::tui(size, None)?;
     let mut drawn = Drawn::default();
     let mut pixels = false;
-    let cell = || screen::cell_pixels();
     // Drawn when something changed, once for all that came at once.
     let mut changed = true;
     loop {
-        if let Some(now) = screen::size().filter(|s| *s != size) {
-            (size, changed) = (now, true);
-            let _ = terminal.resize(Rect::new(0, 0, size.0, size.1));
-        }
+        changed |= tui::fit(&mut terminal, &mut size);
         if s.flash
             .as_ref()
             .is_some_and(|(_, at, _)| at.elapsed() > FLASH)
@@ -809,12 +783,7 @@ pub fn run(builder: Builder, id: &str, first: Value) -> Result<(), String> {
                     y,
                     released,
                 } => {
-                    let (x, y) = if pixels {
-                        let (cw, ch) = cell();
-                        (x / cw as i32, y / ch as i32)
-                    } else {
-                        (x, y)
-                    };
+                    let (x, y) = tui::in_cells((x, y), pixels, screen::cell_pixels());
                     match code {
                         64 => s.scroll(-3),
                         65 => s.scroll(3),
@@ -2095,6 +2064,7 @@ mod tests {
 
     #[test]
     fn it_shows_its_builds_and_the_chosen_ones_output_as_limruns_page() {
+        use ratatui::Terminal;
         use ratatui::backend::TestBackend;
         let mut s = Seen::default();
         land(

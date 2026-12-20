@@ -8,18 +8,16 @@
 //! inspecting. Panels hide when the terminal is too narrow for them.
 
 use std::collections::VecDeque;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ratatui::backend::CrosstermBackend;
+use ratatui::Frame;
 use ratatui::buffer::CellDiffOption;
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
-use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -38,6 +36,7 @@ use crate::screen::{self, Counts, Mark, Screen, Stage};
 use crate::side::{self, Device, Side};
 use crate::split;
 use crate::theme::*;
+use crate::tui::{self, Tui};
 
 mod actions;
 mod chrome;
@@ -382,7 +381,7 @@ pub struct Console {
     screen: Screen,
     tell: crate::Tell<Said>,
     /// None once the view closes: nothing is drawn after.
-    terminal: Option<Drawn>,
+    terminal: Option<Tui>,
     /// What the picture's thread last said it did, and a cell's pixels.
     counts: Counts,
     cell: (u32, u32),
@@ -403,36 +402,6 @@ pub struct Console {
     redraw: bool,
     again: bool,
 }
-
-/// What ratatui writes, held and written to the terminal in one go when it
-/// flushes, so no picture lands in the middle of it: through the picture's
-/// thread, where a view has one.
-pub(crate) struct Held(pub(crate) Vec<u8>, pub(crate) Option<Screen>);
-
-impl Write for Held {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        if self.0.is_empty() {
-            return Ok(());
-        }
-        let mut out = b"\x1b[?2026h".to_vec();
-        out.append(&mut self.0);
-        out.extend_from_slice(b"\x1b[?2026l");
-        match &self.1 {
-            Some(screen) => {
-                screen.write(out);
-                Ok(())
-            }
-            None => screen::write(&out),
-        }
-    }
-}
-
-type Drawn = Terminal<CrosstermBackend<Held>>;
 
 impl Console {
     /// The console, drawn at its first turn, which gives the screen its
@@ -484,14 +453,7 @@ impl Console {
                 console.clipboard = Some(Clipboard::start(device, bring));
             }
         }
-        let area = Rect::new(0, 0, size.0, size.1);
-        console.terminal = Terminal::with_options(
-            CrosstermBackend::new(Held(vec![], Some(console.screen.clone()))),
-            TerminalOptions {
-                viewport: Viewport::Fixed(area),
-            },
-        )
-        .ok();
+        console.terminal = tui::tui(size, Some(console.screen.clone())).ok();
         console
     }
 
@@ -843,12 +805,10 @@ impl Console {
         self.terminal = Some(terminal);
     }
 
-    fn turn(&mut self, terminal: &mut Drawn) {
+    fn turn(&mut self, terminal: &mut Tui) {
         let mut redraw = std::mem::take(&mut self.redraw);
         let mut again = std::mem::take(&mut self.again);
-        if let Some(size) = screen::size().filter(|s| *s != self.ui.size) {
-            self.ui.size = size;
-            let _ = terminal.resize(Rect::new(0, 0, size.0, size.1));
+        if tui::fit(terminal, &mut self.ui.size) {
             (redraw, again) = (true, true);
         }
         let mark = logo::columns(screen::cell_pixels());

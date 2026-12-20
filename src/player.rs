@@ -13,7 +13,6 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use libwebrtc::peer_connection_factory::{PeerConnectionFactory, RtcConfiguration};
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{Notify, oneshot};
 
@@ -23,7 +22,8 @@ use crate::input::{self, Input};
 use crate::journal::Journal;
 use crate::lim::{self, Kind, Machine};
 use crate::pipe::{self, Said};
-use crate::screen::{self, Counts, Looks, Out, Screen, Told};
+use crate::screen::{Counts, Looks, Out, Screen, Told};
+use crate::tui;
 use crate::{demo, link, peer};
 
 /// What reaches the view's loop.
@@ -74,11 +74,7 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
     }));
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     // A host draws for itself, and its pipe is no terminal.
-    let raw = match out {
-        Out::Terminal => Some(screen::Raw::enter()?),
-        Out::Pipe => None,
-    };
-    let view = (out == Out::Terminal).then(screen::View::open);
+    let taken = (out == Out::Terminal).then(tui::take).transpose()?;
     let clock = machine.is_none().then(demo::Clock::new);
     let kind = machine.map(|m| m.kind);
     let pictures = Arc::new(Notify::new());
@@ -113,7 +109,16 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
         .as_str(),
     );
     match out {
-        Out::Terminal => read_terminal(tell.clone()),
+        Out::Terminal => {
+            let (each, ended) = (tell.clone(), tell.clone());
+            tui::read_keys(
+                move |input| {
+                    each(Msg::Input(input));
+                    true
+                },
+                move || ended(Msg::Ended),
+            );
+        }
         Out::Pipe => read_host(tell.clone()),
     }
     // Closes when the person quits, so that works while still connecting:
@@ -150,7 +155,7 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
             result = &mut connected => return result,
             let_go = &mut quitted => let_go,
             // A closed pane or window ends here; the machine runs on.
-            () = told_to_stop() => {
+            () = tui::told_to_stop() => {
                 tell(Msg::Close);
                 (&mut quitted).await
             }
@@ -166,8 +171,7 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
     let saved = looped.join().unwrap_or(None);
     // Not waited for: a frame still on its way would hold it up.
     runtime.shutdown_background();
-    drop(view);
-    drop(raw);
+    drop(taken);
     // Said once the terminal is its own again.
     if let Some(saved) = saved {
         journal.note(&saved);
@@ -177,35 +181,6 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
         journal.note(&format!("error: {e}"));
     }
     result
-}
-
-pub(crate) async fn told_to_stop() {
-    let kinds = [
-        SignalKind::hangup(),
-        SignalKind::terminate(),
-        SignalKind::interrupt(),
-    ];
-    let mut signals: Vec<_> = kinds.into_iter().filter_map(|k| signal(k).ok()).collect();
-    let each = signals.iter_mut().map(|s| Box::pin(s.recv()));
-    tokio::select! {
-        _ = futures_util::future::select_all(each) => {}
-        // `limtui close`, maybe asked before this listened.
-        () = crate::shown::asked_to_close().notified() => {}
-    }
-}
-
-/// Reads the terminal, an input at a time, till it ends.
-fn read_terminal(tell: Tell) {
-    std::thread::spawn(move || {
-        let mut stdin = std::io::stdin().lock();
-        let mut reader = input::Reader::new();
-        while let Some(read) = reader.next(&mut stdin) {
-            for input in read {
-                tell(Msg::Input(input));
-            }
-        }
-        tell(Msg::Ended);
-    });
 }
 
 /// Reads the host's lines till they end.

@@ -32,6 +32,7 @@ mod shown;
 mod side;
 mod split;
 mod theme;
+mod tui;
 
 use std::process::ExitCode;
 
