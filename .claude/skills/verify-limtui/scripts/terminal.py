@@ -221,6 +221,13 @@ class Terminal:
             self.send(f"\x1b[<{code};{x};{y}{end}")
             time.sleep(0.05)
 
+    def hover(self, word):
+        """Rests the pointer on the middle of a word, with no button down."""
+        at = self.wait(lambda: self.find(word), 5, f"{word} on the screen")
+        x = (at[0] + len(word) // 2) * self.CELL[0] + self.CELL[0] // 2 + 1
+        y = at[1] * self.CELL[1] + self.CELL[1] // 2 + 1
+        self.send(f"\x1b[<35;{x};{y}M")
+
     def drag(self, start, end, seconds=0.4):
         self.mouse(0, *start)
         steps = max(2, int(seconds / 0.016))

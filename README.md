@@ -160,6 +160,7 @@ and `/limtui close`.
 **The buttons**
 
 - Home, Rotate, Inspect (point at the screen to see its elements), Sound, Record (an mp4, saved and opened when pressed again), Screenshot, and Open (a web address, or an app to install). Back and Recents on Android.
+- Rest the pointer on a button and the footer says what it does, also where the view is narrow and only its icon shows.
 
 **The inspector**
 

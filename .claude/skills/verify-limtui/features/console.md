@@ -33,6 +33,8 @@ machine (`xcode_…`, `gradle_…`) shows its state and its log instead.
   showing it gives it back.
 - `console-events` the Events tab lists what happened in plain words; how it
   connects is in the log only.
+- `console-hover` a header button under the pointer says its name and what it
+  does in the footer; off the buttons, the footer's hint is back.
 - `console-screenshot` Screenshot saves the framed picture as a PNG in
   `~/Downloads/limtui` (`LIMTUI_SAVES` where set), opens it at once, and
   the footer says where it is: a link that opens it again.

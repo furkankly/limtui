@@ -371,6 +371,46 @@ fn clicks_on_the_console_are_its_own_and_on_the_picture_the_machines() {
 }
 
 #[test]
+fn a_button_under_the_pointer_says_what_it_does_in_the_footer() {
+    let (mut console, _) = console((140, 40));
+    let bottom = |b: &ratatui::buffer::Buffer| text(b).lines().last().unwrap().to_owned();
+    let idle = bottom(&drawn(&mut console, &seen()));
+    assert!(idle.contains("Ctrl+Q closes"), "{idle}");
+    // Every button of the header has words, so an icon alone is never all.
+    for hit in names(&console) {
+        assert!(told(hit, &console.ui).is_some(), "{hit:?} says nothing");
+    }
+    console.mouse(32 + 3, at(&console, Hit::Open), false, false, None);
+    let said = bottom(&drawn(&mut console, &seen()));
+    assert!(
+        said.starts_with(" Open · a web address on the device"),
+        "{said}"
+    );
+    // What a click said stays until it goes: the hover waits for it.
+    console.flash("Opened https://example.com");
+    let flashed = bottom(&drawn(&mut console, &seen()));
+    assert!(flashed.contains("Opened https://example.com"), "{flashed}");
+    console.ui.flash = None;
+    // Off the buttons: the hint again.
+    let p = console.ui.parts.picture;
+    console.mouse(
+        32 + 3,
+        (i32::from(p.x + 1), i32::from(p.y + 1)),
+        false,
+        false,
+        None,
+    );
+    assert_eq!(bottom(&drawn(&mut console, &seen())), idle);
+    // Narrow, where only icons fit, the words are cut to the footer.
+    let (mut narrow, _) = self::console((60, 40));
+    drawn(&mut narrow, &seen());
+    narrow.mouse(32 + 3, at(&narrow, Hit::Close), false, false, None);
+    let said = bottom(&drawn(&mut narrow, &seen()));
+    assert!(said.starts_with(" Close · close this view"), "{said}");
+    assert!(said.trim_end().chars().count() <= 60, "{said}");
+}
+
+#[test]
 fn the_events_tab_shows_the_newest() {
     let (mut console, _asked) = console((140, 24));
     console.ui.tab = Tab::Events;

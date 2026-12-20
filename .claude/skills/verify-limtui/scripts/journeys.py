@@ -166,6 +166,15 @@ def console(run):
                 assert word not in t.text(), f"Events still says {word!r}"
             t.press("Stats")
 
+        def hover():
+            # A button under the pointer says what it does in the footer, and
+            # the hint comes back off it.
+            footer = lambda: t.text().split("\n")[-1]
+            t.hover("Screenshot")
+            t.wait(lambda: "Screenshot · save a picture of the screen" in footer(), 3, "the button's words in the footer")
+            t.hover("Playback stats")
+            t.wait(lambda: "Ctrl+Q closes" in footer(), 3, "the hint back in the footer")
+
         def screenshot():
             t.press("Screenshot")
             saved = t.wait(lambda: list(run.folder.glob("limtui-demo-*.png")), 5, "a screenshot saved")
@@ -198,6 +207,7 @@ def console(run):
         (run.folder / "console.txt").write_text(t.text())
         run.check("console-inspector", inspector)
         run.check("console-events", events)
+        run.check("console-hover", hover)
         run.check("console-screenshot", screenshot)
         run.check("console-taps", tap_still_reaches_it)
         run.check("console-mark-resize", mark_after_resize)

@@ -113,9 +113,79 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui, area: Rect, drawn: &mut Drawing) {
             None => Span::styled(fitted(said), fg(ACCENT)),
         },
         (None, Some(busy)) => Span::styled(format!(" {busy}"), fg(WAITING)),
-        (None, None) => Span::styled(hint, fg(MUTED)),
+        (None, None) => match ui.hover.and_then(|hit| told(hit, ui)) {
+            // The button under the pointer, said in words: where only its
+            // icon fits, this is all that names it.
+            Some((name, what)) => {
+                let line = Line::from(vec![
+                    Span::styled(format!(" {name}"), fg(TEXT).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        format!(
+                            " · {}",
+                            cut(what, room.saturating_sub(name.chars().count() + 3))
+                        ),
+                        fg(MUTED),
+                    ),
+                ]);
+                f.render_widget(line, area);
+                return;
+            }
+            None => Span::styled(hint, fg(MUTED)),
+        },
     };
     f.render_widget(Paragraph::new(said), area);
+}
+
+/// What a button of the header does, for the footer while the pointer is on
+/// it: its name, and what a click does.
+pub(super) fn told(hit: Hit, ui: &Ui) -> Option<(&'static str, &'static str)> {
+    Some(match hit {
+        Hit::Back => ("Back", "Android's Back button"),
+        Hit::Home => ("Home", "go to the Home screen"),
+        Hit::Recents => ("Recents", "Android's recent apps"),
+        Hit::Rotate => ("Rotate", "turn the device on its side, or upright again"),
+        Hit::Inspect => (
+            "Inspect",
+            "point at the screen to see each element in the inspector",
+        ),
+        Hit::Sound => (
+            "Sound",
+            "play the device's sound on this computer's speakers",
+        ),
+        Hit::Record if ui.recording.is_some() => (
+            "Stop recording",
+            "save the video on this computer and open it",
+        ),
+        Hit::Record => (
+            "Record",
+            "record the screen; click again to save it and open it",
+        ),
+        Hit::Open => (
+            "Open",
+            "a web address on the device, or an app file to install (or drop one on the terminal)",
+        ),
+        Hit::Screenshot => (
+            "Screenshot",
+            "save a picture of the screen on this computer",
+        ),
+        Hit::Connect => (
+            "Connect",
+            "Limrun's commands to use this machine from a terminal or an agent",
+        ),
+        Hit::Inspector => ("Inspector", "show or hide the panel on the right"),
+        Hit::Close => ("Close", "close this view; the machine keeps running"),
+        _ => return None,
+    })
+}
+
+/// `text` in at most `room` characters, its end cut where it must be.
+fn cut(text: &str, room: usize) -> String {
+    if text.chars().count() <= room {
+        text.to_owned()
+    } else {
+        let kept: String = text.chars().take(room.saturating_sub(1)).collect();
+        format!("{}…", kept.trim_end())
+    }
 }
 
 pub(super) fn buttons(about: &About, ui: &Ui) -> Vec<Button> {
