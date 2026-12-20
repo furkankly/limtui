@@ -11,6 +11,7 @@ use libwebrtc::rtp_transceiver::{RtpTransceiverDirection, RtpTransceiverInit};
 use libwebrtc::session_description::SessionDescription;
 use libwebrtc::video_stream::native::NativeVideoStream;
 use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::watch;
 
 use crate::screen::Screen;
 
@@ -25,11 +26,14 @@ pub enum Event {
 pub struct Viewer {
     pub pc: PeerConnection,
     pub control: DataChannel,
+    /// Dropped with the viewer, which ends the thread drawing its video:
+    /// closing the connection does not end the track's stream, and a thread
+    /// waiting on it would wait for ever.
+    _drawn: watch::Sender<()>,
 }
 
 impl Drop for Viewer {
-    /// However the connection ends: its video track ends with it, and so the
-    /// thread drawing it.
+    /// However the connection ends: the thread drawing its video ends with it.
     fn drop(&mut self) {
         self.control.close();
         self.pc.close();
@@ -56,16 +60,25 @@ impl Viewer {
 
         let runtime = tokio::runtime::Handle::current();
         let screen = screen.clone();
+        let (drawn, ended) = watch::channel(());
         pc.on_track(Some(Box::new(move |event| {
             let MediaStreamTrack::Video(track) = event.track else {
                 return;
             };
-            let (runtime, screen) = (runtime.clone(), screen.clone());
+            let (runtime, screen, mut ended) = (runtime.clone(), screen.clone(), ended.clone());
             // Drawing waits for the terminal, so it gets a thread. The stream
             // keeps one frame, the newest: a slow terminal skips, never lags.
             std::thread::spawn(move || {
                 let mut frames = NativeVideoStream::new(track);
-                while let Some(frame) = runtime.block_on(frames.next()) {
+                loop {
+                    let frame = runtime.block_on(async {
+                        tokio::select! {
+                            frame = frames.next() => frame,
+                            // Nothing is ever sent: this is the viewer's end.
+                            _ = ended.changed() => None,
+                        }
+                    });
+                    let Some(frame) = frame else { break };
                     screen.show(&frame);
                 }
             });
@@ -114,7 +127,11 @@ impl Viewer {
         control.on_message(Some(Box::new(move |m| {
             let _ = tx.send(Event::Said(m.data.to_vec()));
         })));
-        Ok(Self { pc, control })
+        Ok(Self {
+            pc,
+            control,
+            _drawn: drawn,
+        })
     }
 
     pub async fn offer(&self) -> Result<SessionDescription, String> {
