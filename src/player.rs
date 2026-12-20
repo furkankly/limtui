@@ -355,16 +355,22 @@ impl Player {
                 };
                 match left {
                     None => vec![],
-                    // As Limrun's viewer pastes on a Mac: on its clipboard,
-                    // then Cmd+V. Any text, at once.
-                    Some(text) if kind == Kind::Macos => {
-                        pasted_on_mac(&text).unwrap_or_else(|| {
-                            self.journal
-                                .note("error: the paste is over 1 MB, and was not sent");
-                            vec![]
-                        })
-                    }
-                    Some(text) if desktop => {
+                    // As Limrun's viewer pastes on a Mac and an iPhone: on its
+                    // clipboard, and pasted. Any text, at once.
+                    Some(text) if kind == Kind::Macos => pasted(kind, &text).unwrap_or_else(|| {
+                        self.journal
+                            .note("error: the paste is over 256 KB, and was not sent");
+                        vec![]
+                    }),
+                    // An Android closes its control channel at the clipboard
+                    // message Limrun's viewer sends it (tried, 2026-12-21),
+                    // and a paste past one message's room is typed: in pieces.
+                    Some(text) if !desktop => match pasted(kind, &text) {
+                        Some(sent) if kind == Kind::Iphone => sent,
+                        _ => typed_on_phone(&text),
+                    },
+                    // Windows, which Limrun's viewer pastes nothing on: typed.
+                    Some(text) => {
                         if text.chars().nth(TYPED_MOST).is_some() {
                             self.journal.note(&format!(
                                 "error: typed the first {TYPED_MOST} characters of the paste"
@@ -372,9 +378,6 @@ impl Player {
                         }
                         typed_on_desktop(&text)
                     }
-                    // Typed: Limrun's clipboard message closes a phone's
-                    // control channel.
-                    Some(text) => typed_on_phone(&text),
                 }
             }
             Input::Key(key) => pressed(kind, Struck::Named(key), Mods::default()),
@@ -775,8 +778,10 @@ const TYPED_PIECE: usize = 300;
 /// The most characters typed on a desktop, two to four messages each: past
 /// it a paste is cut, never millions of keys.
 const TYPED_MOST: usize = 10_000;
-/// The most a Mac is pasted at once, as Limrun's viewer allows.
-const PASTED_MOST: usize = 1 << 20;
+/// The most text a clipboard message carries: the control channel takes
+/// messages of 256 KiB at most, and closes at a larger one (tried on an
+/// iPhone, 2026-12-21). Limrun's viewer lets larger ones go.
+const PASTED_MOST: usize = (256 << 10) - 14;
 
 /// Text typed, as the machine takes it: from the terminal and from a host
 /// alike.
@@ -884,17 +889,22 @@ fn typed_on_phone(text: &str) -> Vec<Vec<u8>> {
     pieces
 }
 
-/// Desktops take keys, not text. What a US keyboard lacks is left out, and
-/// what is past TYPED_MOST.
-/// A paste on a Mac: put on its clipboard, then Cmd+V. None when too large.
-fn pasted_on_mac(text: &str) -> Option<Vec<Vec<u8>>> {
+/// A paste, as Limrun's viewer sends it: on a Mac's clipboard, then Cmd+V;
+/// on an iPhone's, which pastes it too. None when one message cannot carry it.
+fn pasted(kind: Kind, text: &str) -> Option<Vec<Vec<u8>>> {
     (text.len() <= PASTED_MOST).then(|| {
-        let mut out = vec![control::clipboard(text, false)];
-        out.extend(control::desktop_key(control::V, &[control::COMMAND]));
-        out
+        if kind.is_desktop() {
+            let mut out = vec![control::clipboard(text, false)];
+            out.extend(control::desktop_key(control::V, &[control::COMMAND]));
+            out
+        } else {
+            vec![control::clipboard(text, true)]
+        }
     })
 }
 
+/// Desktops take keys, not text. What a US keyboard lacks is left out, and
+/// what is past TYPED_MOST.
 fn typed_on_desktop(text: &str) -> Vec<Vec<u8>> {
     text.chars()
         .take(TYPED_MOST)
@@ -1319,15 +1329,23 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_on_a_mac_goes_on_its_clipboard_whole_and_cmd_v_pastes_it() {
+    fn a_paste_goes_on_a_mac_s_or_an_iphone_s_clipboard_whole_in_one_message() {
         let text = "dünya ✓ 日本語";
-        let sent = pasted_on_mac(text).unwrap();
+        let sent = pasted(Kind::Macos, text).unwrap();
         assert_eq!(sent[0], control::clipboard(text, false));
         assert_eq!(
             sent[1..],
             control::desktop_key(control::V, &[control::COMMAND])
         );
-        assert!(pasted_on_mac(&"a".repeat(PASTED_MOST + 1)).is_none());
+        // The largest is one message of 256 KiB, the most the channel takes.
+        let most = "a".repeat(PASTED_MOST);
+        assert_eq!(pasted(Kind::Macos, &most).unwrap()[0].len(), 256 << 10);
+        assert!(pasted(Kind::Macos, &"a".repeat(PASTED_MOST + 1)).is_none());
+        // An iPhone's clipboard takes it, and pastes it.
+        assert_eq!(
+            pasted(Kind::Iphone, text),
+            Some(vec![control::clipboard(text, true)])
+        );
     }
 
     #[test]
