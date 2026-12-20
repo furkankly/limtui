@@ -43,6 +43,9 @@ import type { ViewProps } from './view'
 //   lines.ts   the child's lines and the overlay's, read and written
 //   view.tsx   the overlay on the picture, which takes the pointer and keys
 
+/** The hover groups of the pane's buttons, each with the words it reveals. */
+const HOVERS = { home: 'limtui-home', close: 'limtui-close' } as const
+
 /** The pane, and the picture in it. */
 const PANE = 'limtui'
 const VIEW = 'view'
@@ -487,22 +490,35 @@ export const register: Register = (on, options) => {
         )}
         <Box flexDirection="row" columnGap={2}>
           {s.isDesktop ? null : (
-            <Button key="home" plain onPress={() => say($, s, 'key home')}>
-              <Text backgroundColor="subtle" color="text">{' home '}</Text>
-            </Button>
+            <Box key="home-at" hover={{ scope: HOVERS.home }}>
+              <Button key="home" plain onPress={() => say($, s, 'key home')}>
+                <Text backgroundColor="subtle" color="text">{' home '}</Text>
+              </Button>
+            </Box>
           )}
           {/* No hotkey: a letter pressed before a click has given the machine
               the keys would close it. */}
-          <Button
-            key="close"
-            plain
-            onPress={() => {
-              leave($)
-              void $.ui.close({ id: PANE })
-            }}
-          >
-            <Text backgroundColor="subtle" color="text">{' close '}</Text>
-          </Button>
+          <Box key="close-at" hover={{ scope: HOVERS.close }}>
+            <Button
+              key="close"
+              plain
+              onPress={() => {
+                leave($)
+                void $.ui.close({ id: PANE })
+              }}
+            >
+              <Text backgroundColor="subtle" color="text">{' close '}</Text>
+            </Button>
+          </Box>
+          {/* What a button does, shown after them while the pointer is on it. */}
+          {s.isDesktop ? null : (
+            <Box display="none" hover={{ display: 'flex', scope: HOVERS.home }}>
+              <Text dimColor wrap="truncate-end">go to the Home screen</Text>
+            </Box>
+          )}
+          <Box display="none" hover={{ display: 'flex', scope: HOVERS.close }}>
+            <Text dimColor wrap="truncate-end">close this pane; the machine keeps running</Text>
+          </Box>
         </Box>
       </Box>
     )

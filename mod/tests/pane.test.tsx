@@ -52,6 +52,37 @@ test('the first frame is drawn, and those after it are swapped in', async ($, on
   await ui.unmount()
 })
 
+test("the pane's buttons say what they do while the pointer is on them", async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(asked('demo'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  w.say(`${frame(1)}\n`)
+  await settle()
+  // Each button's words, hidden till its own hover group is lit: the
+  // button's Box joins the group, and the words are revealed by it.
+  type Drawn = { props?: Record<string, unknown>; hover?: { scope?: string; display?: string }; children?: unknown[] }
+  const all: Drawn[] = []
+  const walk = (node: unknown) => {
+    if (typeof node !== 'object' || node === null) return
+    all.push(node as Drawn)
+    for (const child of (node as Drawn).children ?? []) walk(child)
+  }
+  walk(await ui.drawn())
+  const scopeOf = (key: string) => all.find(n => n.props?.key === key)?.hover?.scope
+  const revealed = all.filter(n => n.props?.display === 'none')
+  const words = (n: Drawn) => JSON.stringify(n.children).match(/"([a-z][^"]+)"\]/)?.[1]
+  expect(revealed.map(words)).toEqual(['go to the Home screen', 'close this pane; the machine keeps running'])
+  expect(revealed.map(n => n.hover)).toEqual([
+    { display: 'flex', scope: scopeOf('home-at') },
+    { display: 'flex', scope: scopeOf('close-at') },
+  ])
+  expect(scopeOf('home-at')).not.toBe(scopeOf('close-at'))
+  w.exit()
+  await settle()
+  await ui.unmount()
+})
+
 test('a frame the terminal will not take is dropped, and the pane says why', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
