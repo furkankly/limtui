@@ -1,32 +1,32 @@
-// Fingers on a phone, as limview puts them down and lifts them.
+// Fingers on a phone, as limtui puts them down and lifts them.
 //
-// The terminal tells limview when a mouse button goes down or up and when
-// the mouse moves. limview turns that into touches: the primary button is a
+// The terminal tells limtui when a mouse button goes down or up and when
+// the mouse moves. limtui turns that into touches: the primary button is a
 // finger, and with Alt held it is two, a pinch. A terminal does not always
 // tell: a button let go in another window, or after the window lost the
 // front, comes up unseen. The phone takes a finger down only when it is up,
 // and moves or lifts only one that is down.
 //
-// Checked against limview's runs by `src/player.rs`'s tests, from the
+// Checked against limtui's runs by `src/player.rs`'s tests, from the
 // `spock::fingers` tracing events `pointed` emits.
 
 type Button = | Primary | Secondary | Middle
 type Finger = | One | Two
 type Touch = | Down(Finger) | Move(Finger) | Up(Finger)
 
-// Whether limview lifts what it holds down when a button it thinks is
+// Whether limtui lifts what it holds down when a button it thinks is
 // already down goes down again, and when the window loses the front.
 const RECOVERS: Bool;
 
 struct State {
-    // What the person holds: limview does not see it.
+    // What the person holds: limtui does not see it.
     holding: Set<Button>,
-    // What limview was told is down.
+    // What limtui was told is down.
     held: Set<Button>,
     pinch: Bool,
     // The phone's fingers down.
     down: Set<Finger>,
-    // What limview sent for the last thing the terminal told it.
+    // What limtui sent for the last thing the terminal told it.
     said: Seq<Touch>,
     // The phone got a touch it cannot take.
     broken: Bool,
@@ -70,7 +70,7 @@ impl State {
         }
     }
 
-    // limview sends touches, and now holds `held`.
+    // limtui sends touches, and now holds `held`.
     fn sent(self, held: Set<Button>, pinch: Bool, touches: Seq<Touch>) -> State {
         Self {
             ..self,
@@ -82,7 +82,7 @@ impl State {
         }
     }
 
-    // limview hears a button come up.
+    // limtui hears a button come up.
     fn lifted(self, b: Button) -> State {
         let none: Seq<Touch> = [];
         if self.pinch {
@@ -98,7 +98,7 @@ impl State {
         }
     }
 
-    // limview hears a button go down; with Alt the primary one pinches.
+    // limtui hears a button go down; with Alt the primary one pinches.
     fn pressed(self, b: Button, alt: Bool) -> State {
         let none: Seq<Touch> = [];
         if self.pinch {
@@ -114,7 +114,7 @@ impl State {
     action press(self, b: Button, alt: Bool) -> State {
         require !(b in self.holding);
         let s = Self { ..self, holding: self.holding | {b}, said: [] };
-        // Down already, for limview: it came up unseen, so up it goes first.
+        // Down already, for limtui: it came up unseen, so up it goes first.
         let lost = RECOVERS && b in s.held;
         let r = if lost { s.lifted(b) } else { s };
         r.pressed(b, alt)
@@ -171,13 +171,13 @@ impl State {
         !self.broken
     }
 
-    // A finger is down only while limview holds the primary button.
+    // A finger is down only while limtui holds the primary button.
     fn no_finger_without_a_button(self) -> Bool {
         self.down.len() > 0 ==> Primary in self.held
     }
 
-    // The phone's fingers are those limview thinks are down.
-    fn down_as_limview_thinks(self) -> Bool {
+    // The phone's fingers are those limtui thinks are down.
+    fn down_as_limtui_thinks(self) -> Bool {
         if self.pinch {
             self.down == {One, Two}
         } else if Primary in self.held {
@@ -188,23 +188,23 @@ impl State {
     }
 }
 
-model limview {
+model limtui {
     const RECOVERS = true;
     init = State::init;
     next = State::next;
     invariants = [
         State::phone_takes_it,
         State::no_finger_without_a_button,
-        State::down_as_limview_thinks,
+        State::down_as_limtui_thinks,
     ];
     hidden = [State::lose];
     deadlock = false;
 }
 
-// As limview was before it recovered: a button let go unseen and pressed
+// As limtui was before it recovered: a button let go unseen and pressed
 // again puts a finger down on one already down.
 model unseen_release {
-    ..limview;
+    ..limtui;
     const RECOVERS = false;
     expect = invariant(State::phone_takes_it);
 }

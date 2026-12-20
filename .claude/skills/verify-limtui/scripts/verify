@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drives limview as a person at a terminal does. See ../SKILL.md."""
+"""Drives limtui as a person at a terminal does. See ../SKILL.md."""
 import contextlib, json, os, shutil, subprocess, sys, time
 from pathlib import Path
 
@@ -10,7 +10,7 @@ from journeys import FREE, PAID  # noqa: E402
 from terminal import Terminal  # noqa: E402
 
 ROOT = HERE.parents[3]
-BINARY = ROOT / "target/release/limview"
+BINARY = ROOT / "target/release/limtui"
 os.environ["LIM_DISABLE_TELEMETRY"] = "1"
 
 
@@ -45,7 +45,7 @@ class Run:
     @contextlib.contextmanager
     def view(self, *words, env=None, name=None, **options):
         log = self.evidence(f"{name or words[0]}.log")
-        terminal = Terminal([str(BINARY), *words], {"LIMVIEW_LOG": str(log), **(env or {})}, **options)
+        terminal = Terminal([str(BINARY), *words], {"LIMTUI_LOG": str(log), **(env or {})}, **options)
         try:
             yield terminal
         finally:
@@ -87,7 +87,7 @@ def doctor():
     signed_in = lim and subprocess.run(["lim", "ios", "list", "--json"], capture_output=True).returncode == 0
     print(f"{'ok   ' if signed_in else 'info '} lim is {'signed in' if signed_in else 'missing or signed out: no paid journeys'}")
     if signed_in:
-        # limview starts no machine; the paid journeys start them with lim, so ask lim.
+        # limtui starts no machine; the paid journeys start them with lim, so ask lim.
         left = {kind: subprocess.run(["lim", kind, "list", "--json"], capture_output=True, text=True)
                 for kind in ("ios", "windows")}
         unread = [kind for kind, done in left.items() if done.returncode != 0]

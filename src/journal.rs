@@ -1,4 +1,4 @@
-//! What happens: written to the file LIMVIEW_LOG names, and kept for the
+//! What happens: written to the file LIMTUI_LOG names, and kept for the
 //! console's Events tab.
 
 use std::collections::VecDeque;
@@ -27,7 +27,7 @@ pub struct Event {
 impl Journal {
     /// `follower` is told each event, for the Events tab.
     pub fn new(follower: Option<crate::Tell<Event>>) -> Self {
-        let file = std::env::var_os("LIMVIEW_LOG")
+        let file = std::env::var_os("LIMTUI_LOG")
             .and_then(|p| std::fs::File::create(p).ok())
             .map(Arc::new);
         Self { file, follower }

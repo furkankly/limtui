@@ -1,4 +1,4 @@
-# Every crawler and agent is welcome. Agents: /llms.txt says what limview is
+# Every crawler and agent is welcome. Agents: /llms.txt says what limtui is
 # and how to install and use it.
 User-agent: *
 Allow: /

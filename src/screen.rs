@@ -899,7 +899,7 @@ impl Painter {
         }
 
         self.frames += 1;
-        let name = format!("/limview-{}-{}", std::process::id(), self.frames % 64);
+        let name = format!("/limtui-{}-{}", std::process::id(), self.frames % 64);
         if let Err(e) = share(&name, &pixels) {
             self.counts.refused += 1;
             self.counts.refusal = e;
@@ -1056,7 +1056,7 @@ pub fn check() -> Result<(), String> {
     if in_tmux() {
         return check_tmux();
     }
-    let name = format!("/limview-{}-check", std::process::id());
+    let name = format!("/limtui-{}-check", std::process::id());
     share(&name, &[0; 4])?;
     // Every terminal answers the second question, so the wait is short.
     let ask = format!(
@@ -1097,7 +1097,7 @@ fn check_tmux() -> Result<(), String> {
     let draws = ["ghostty", "kitty", "rex", "wezterm"];
     if !draws.iter().any(|name| outside.contains(name)) {
         return Err(format!(
-            "tmux runs in {}, which limview cannot draw in from inside tmux. \
+            "tmux runs in {}, which limtui cannot draw in from inside tmux. \
              Ghostty, kitty, Rex and WezTerm can",
             if outside.is_empty() {
                 "a terminal that did not say which"

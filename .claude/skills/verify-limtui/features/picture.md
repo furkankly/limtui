@@ -17,7 +17,7 @@ nothing.
 
 ## How to get to it (user POV)
 
-- Run `limview demo`, or any command that shows a machine.
+- Run `limtui demo`, or any command that shows a machine.
 
 ## Driving it with verify
 
@@ -32,7 +32,7 @@ Preconditions: none.
 
 - Pixels go through shared memory, so the terminal must be on the same
   computer: not over SSH. Sending them inside the escape sequences was tried
-  and measured (commit a9a91af): 4 to 5 times limview's CPU, 16 to 24 ms more
+  and measured (commit a9a91af): 4 to 5 times limtui's CPU, 16 to 24 ms more
   a picture, 28 MB/s even compressed.
 - A real device sends a new picture only when its screen changes, so a low
   number there is not slowness. Measure while it scrolls.

@@ -27,13 +27,13 @@ const FIRST_PICTURE: Duration = Duration::from_secs(40);
 
 /// What `heard` is told when asks can reach the machine, `open`, and when
 /// they cannot.
-pub const ASKING: &str = "limview.asking";
+pub const ASKING: &str = "limtui.asking";
 
 /// What the console is to say: `{"type": SAID, "text": …}`.
-pub const SAID: &str = "limview.said";
+pub const SAID: &str = "limtui.said";
 
 /// Whether the machine sends its sound: `{"type": SOUND, "comes": …}`.
-pub const SOUND: &str = "limview.sound";
+pub const SOUND: &str = "limtui.sound";
 
 /// Whether an answer takes sound: an audio part it did not turn down (port
 /// 0). Limrun's iPhones and Androids do; its Windows machines answer with
@@ -113,7 +113,7 @@ async fn connected(
     // long gone, a page no longer wanted. The console asks again.
     while asks.try_recv().is_ok() {}
     heard(&json!({ "type": ASKING, "open": true }));
-    let session = format!("limview-{}", std::process::id());
+    let session = format!("limtui-{}", std::process::id());
     let mut send = async |mut message: Value| {
         message["sessionId"] = json!(session);
         let sent = out.send(Message::text(message.to_string())).await;
@@ -339,7 +339,7 @@ mod tests {
     use super::*;
     use crate::screen::Out;
 
-    /// A machine's signalling, as far as the offer: what limview offered.
+    /// A machine's signalling, as far as the offer: what limtui offered.
     async fn offered() -> Value {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}/", listener.local_addr().unwrap());

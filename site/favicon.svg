@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <!-- limview's mark: one terminal split in two, the agent's text on the
+  <!-- limtui's mark: one terminal split in two, the agent's text on the
        left and a live device on the right. -->
   <rect x="3" y="7" width="58" height="50" rx="9" fill="#1B1B1B"/>
   <line x1="30" y1="12" x2="30" y2="52" stroke="#6E6B66" stroke-width="2"/>

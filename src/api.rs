@@ -2,7 +2,7 @@
 //! device's log, its apps' output and numbers, what is done on it, what
 //! passes through a tunnel, a build machine's builds, and the machine's
 //! record. All of it opens with the machine's token, which `lim` hands over
-//! once as the view starts; limview keeps it in memory only, and never
+//! once as the view starts; limtui keeps it in memory only, and never
 //! writes it to the log, the screen or an error.
 //!
 //! One HTTP client serves the whole view. Limrun documents the token, the
@@ -172,7 +172,7 @@ pub enum Said {
     Tunnel(Tunnel),
     /// A request through a tunnel, by the tunnel's id.
     Request(String, Request),
-    /// limview started the device's event capture, and stops it.
+    /// limtui started the device's event capture, and stops it.
     EventsStarted,
 }
 
@@ -457,7 +457,7 @@ fn request(entry: &Value) -> Option<Request> {
 fn har(entries: Vec<Value>) -> String {
     let log = json!({ "log": {
         "version": "1.2",
-        "creator": { "name": "limview", "version": env!("CARGO_PKG_VERSION") },
+        "creator": { "name": "limtui", "version": env!("CARGO_PKG_VERSION") },
         "entries": entries,
     }});
     serde_json::to_string_pretty(&log).unwrap_or_default()
@@ -857,8 +857,8 @@ pub fn run(reach: &Reach, line: &str) -> Result<(), String> {
 }
 
 /// Asks the machine to tell what is done on it, as Limrun's console does
-/// when it opens. Whether limview started it: one already running, Limrun's
-/// console's say, tells all the same, and is not limview's to stop.
+/// when it opens. Whether limtui started it: one already running, Limrun's
+/// console's say, tells all the same, and is not limtui's to stop.
 fn start_events(reach: &Reach) -> Result<bool, String> {
     match ask(reach, "startEventCapture", json!({ "persist": false })) {
         Err(why) if why.contains("already") => Ok(false),
@@ -950,7 +950,7 @@ fn ask_within(
     mut params: Value,
     wait: Duration,
 ) -> Result<Value, String> {
-    let id = format!("limview-{kind}");
+    let id = format!("limtui-{kind}");
     params["type"] = json!(kind);
     params["id"] = json!(id);
     let result = format!("{kind}Result");
@@ -992,7 +992,7 @@ pub fn shell(reach: &Reach, command: &str) -> Result<String, String> {
 /// Runs `simctl` on an iPhone's machine, as `lim ios simctl` does: what it
 /// printed. Its output comes in pieces, the last with its exit code.
 pub fn simctl(reach: &Reach, args: &[&str], stdin: Option<&str>) -> Result<String, String> {
-    let id = "limview-simctl";
+    let id = "limtui-simctl";
     let mut request = json!({ "type": "simctl", "id": id, "args": args });
     if let Some(stdin) = stdin {
         request["stdin"] = json!(base64(stdin.as_bytes()));
@@ -1020,7 +1020,7 @@ pub fn simctl(reach: &Reach, args: &[&str], stdin: Option<&str>) -> Result<Strin
 }
 
 /// The name of the event a reader is told each time its stream opens.
-const OPENED: &str = "limview:opened";
+const OPENED: &str = "limtui:opened";
 
 /// Reads server-sent events from `path` till `stop`, opening it again when
 /// it drops, as `lim` keeps following. `each` is told OPENED each time it
@@ -1115,7 +1115,7 @@ pub fn performance(
 /// The iPhone's log, a line at a time, till `stop`: subscribed to over its
 /// control socket, and again should the socket drop.
 pub fn syslog(reach: &Reach, stop: &AtomicBool, each: &mut dyn FnMut(&str)) -> Result<(), String> {
-    let id = "limview-syslog";
+    let id = "limtui-syslog";
     runtime()?.block_on(async {
         while !stop.load(Relaxed) {
             let mut ws = connect(reach, Duration::from_secs(10)).await?;
@@ -1260,9 +1260,9 @@ fn already_for(why: &str) -> Option<String> {
 }
 
 /// Starts an Android app's log capture, as `lim android app-log --follow`
-/// does: one runs at a time. `ours`: the app of the one limview started, if
+/// does: one runs at a time. `ours`: the app of the one limtui started, if
 /// one runs. One for another app is stopped first; one for this app is
-/// joined. `captured` is told the app of the capture limview has from then
+/// joined. `captured` is told the app of the capture limtui has from then
 /// on, or none where it joined one not its own.
 fn capture(
     reach: &Reach,
@@ -1300,7 +1300,7 @@ fn capture(
     Err("the app's log capture would not start".into())
 }
 
-/// Stops the app log capture that runs: limview's, as only the view that
+/// Stops the app log capture that runs: limtui's, as only the view that
 /// started one asks.
 pub fn stop_capture(reach: &Reach) {
     let _ = ask_within(reach, "stopAppLogCapture", json!({}), STOPPING);
@@ -1608,10 +1608,10 @@ mod tests {
 
     #[test]
     fn base64_goes_both_ways() {
-        for text in ["", "a", "ab", "abc", "limview probe", "çay ☕"] {
+        for text in ["", "a", "ab", "abc", "limtui probe", "çay ☕"] {
             assert_eq!(unbase64(&base64(text.as_bytes())), text.as_bytes());
         }
-        assert_eq!(base64(b"limview probe"), "bGltdmlldyBwcm9iZQ==");
+        assert_eq!(base64(b"limtui probes"), "bGltdHVpIHByb2Jlcw==");
     }
 
     #[test]

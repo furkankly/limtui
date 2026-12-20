@@ -103,7 +103,7 @@ def picture(run):
 def console(run):
     """Limrun's console around the picture: its panels, and its buttons."""
     # `open` is a stand-in: a screenshot opens nothing on the person's screen.
-    env = {"PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}", "LIMVIEW_SAVES": str(run.folder)}
+    env = {"PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}", "LIMTUI_SAVES": str(run.folder)}
     with run.view("demo", name="console", cwd=run.folder, env=env) as t:
         t.picture()
         t.screen_in = screen_in("ios", PHONE)
@@ -114,7 +114,7 @@ def console(run):
             t.wait(lambda: re.search(r"Last second\s+Dropped.*\n.*\b(5\d|6\d) fps", t.text()), 3, "the frames a second")
 
         def stream():
-            # The stream as Limrun's console tells it, and none of limview's own workings.
+            # The stream as Limrun's console tells it, and none of limtui's own workings.
             t.wait(lambda: re.search(r"Round trip\s*\n.*(<1|\d+) ms", t.text()), 5, "the round trip")
             t.wait(lambda: re.search(r"Bitrate\s+Buffer delay\s*\n\s*│?\s*\d[\d.]* [kM]bps\s+(<1|\d+) ms", t.text()), 5, "the bitrate and the buffer's delay")
             t.wait(lambda: re.search(r"Freezes\s+Sound\s*\n\s*│?\s*0\s+off", t.text()), 5, "no freezes, and sound off")
@@ -140,7 +140,7 @@ def console(run):
 
         def screenshot():
             t.press("Screenshot")
-            saved = t.wait(lambda: list(run.folder.glob("limview-demo-*.png")), 5, "a screenshot saved")
+            saved = t.wait(lambda: list(run.folder.glob("limtui-demo-*.png")), 5, "a screenshot saved")
             with open(saved[0], "rb") as file:
                 head = file.read(24)
             w, h = struct.unpack(">II", head[16:24])
@@ -294,7 +294,7 @@ def input(run):
         run.check("quit-restores", restored)
 
 
-# What limview may ask `lim` of a machine unbidden: where it streams, with
+# What limtui may ask `lim` of a machine unbidden: where it streams, with
 # its token. The rest it reads from the machine's API. Never to make, stop or
 # change one.
 ASKS = {"get"}
@@ -306,7 +306,7 @@ def verb(asked):
 
 
 def machines(run):
-    """How a machine is found, and that limview only looks: it never starts or
+    """How a machine is found, and that limtui only looks: it never starts or
     deletes one, however it ends. `lim` is a stand-in, so this costs nothing."""
 
     def asked():
@@ -326,7 +326,7 @@ def machines(run):
             assert "--no-create" in a or "--id" in a.split(), f"lim may make a machine in its place: {a}"
 
     env = {"STAND_IN": str(run.stand_in), "PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}",
-           "LIMVIEW_SAVES": str(run.folder)}
+           "LIMTUI_SAVES": str(run.folder)}
     ID = "ios_standin_01"
 
     # Takes the connection and says nothing, as a machine that hangs.
@@ -403,7 +403,7 @@ def machines(run):
             assert len(started) == 1 and len(stopped) == 1, asked()
             # Its own recording, by the id it started it with: never another.
             name = started[0].split()[3]
-            assert name.startswith("limview-") and stopped[0].split()[3] == name, asked()
+            assert name.startswith("limtui-") and stopped[0].split()[3] == name, asked()
             saved = Path(stopped[0].split(" -o ")[1].split()[0])
             assert saved.parent == run.folder, f"saved in {saved.parent}, not the saves folder"
             assert saved.read_text() == "mp4", f"not saved: {saved}"
@@ -420,7 +420,7 @@ def pipe(run):
     """`--pipe`, for a host that draws for itself, as an agent's pane does. This
     plays the host: no terminal is there at all."""
     log = run.evidence("pipe.log")
-    host = Host([str(run.binary), "demo", "--pipe"], {"LIMVIEW_LOG": str(log)})
+    host = Host([str(run.binary), "demo", "--pipe"], {"LIMTUI_LOG": str(log)})
     logged = lambda line: line in run.log("pipe")
     try:
         def waits():
@@ -454,7 +454,7 @@ def pipe(run):
             host.wait(lambda: host.frame[1:] == (280, 600), 3, "frame for the old room")
 
         def dropped():
-            # A frame the host could not draw is removed by limview.
+            # A frame the host could not draw is removed by limtui.
             host.answer = "dropped"
             seen = len(host.frames)
             host.wait(lambda: len(host.frames) >= seen + 3, 3, "frames")
@@ -638,8 +638,8 @@ def rex(run):
         return run.skip("rex-shows", "not in a Rex pane")
     log = run.evidence("rex.log")
     out = subprocess.run(
-        ["rex", "run", "--focus=false", "--json", "--shell=none", "--label", "verify-limview",
-         "--env", f"LIMVIEW_LOG={log}", "--", str(run.binary), "demo"],
+        ["rex", "run", "--focus=false", "--json", "--shell=none", "--label", "verify-limtui",
+         "--env", f"LIMTUI_LOG={log}", "--", str(run.binary), "demo"],
         capture_output=True, text=True)
     made = json.loads(out.stdout)
     run.evidence("rex.json").write_text(out.stdout)
@@ -662,7 +662,7 @@ def rex(run):
 
 
 def split(run):
-    """`--split`: limview has the terminal it runs in open a pane beside it and
+    """`--split`: limtui has the terminal it runs in open a pane beside it and
     shows there, as the plugin does where Claude Code draws no pictures. Each
     terminal is driven in a background Rex tab that only this run closes."""
     binary = str(run.binary)
@@ -707,7 +707,7 @@ def split(run):
         return json.loads(out.stdout)["blocks"][0]["block_id"]
 
     def said(path, wait=20):
-        """The JSON line `limview … --split` printed, once it has."""
+        """The JSON line `limtui … --split` printed, once it has."""
         end = time.time() + wait
         while time.time() < end:
             for line in run.text(path).splitlines():
@@ -728,14 +728,14 @@ def split(run):
 
     # Rex: the split is a pane of the caller's tab.
     log, first, again = run.evidence("split-rex.log"), run.evidence("split-1.out"), run.evidence("split-2.out")
-    window = tab("verify-limview-split", (
-        f"export TMPDIR={tmp}; LIMVIEW_LOG={log} {binary} demo --split right > {first} 2>&1; "
+    window = tab("verify-limtui-split", (
+        f"export TMPDIR={tmp}; LIMTUI_LOG={log} {binary} demo --split right > {first} 2>&1; "
         f"sleep 3; {binary} demo --split right > {again} 2>&1; sleep 60"))
     try:
         def rex_split():
             told = said(first)
             assert told["says"] == "shown" and told["terminal"] == "rex", told
-            assert panes(window) == ["verify-limview-split", "limview"], panes(window)
+            assert panes(window) == ["verify-limtui-split", "limtui"], panes(window)
             return draws(log)
         run.check("split-rex", rex_split)
 
@@ -752,18 +752,18 @@ def split(run):
             end = time.time() + 10
             while len(panes(window)) > 1 and time.time() < end:
                 time.sleep(0.2)
-            assert panes(window) == ["verify-limview-split"], panes(window)
+            assert panes(window) == ["verify-limtui-split"], panes(window)
         run.check("split-close", closes)
 
         def replaces_leftover():
             # A view that outlived its closed pane: registered as showing, in
-            # a pane Rex no longer has. Asked again, limview ends it and opens
+            # a pane Rex no longer has. Asked again, limtui ends it and opens
             # a split, where it once said "already shown" and opened none.
-            # Where views listen, as limview picks it: under /tmp where the
+            # Where views listen, as limtui picks it: under /tmp where the
             # socket's path would be too long.
-            folder = tmp / f"limview-shown-{os.getuid()}"
+            folder = tmp / f"limtui-shown-{os.getuid()}"
             if len(str(folder)) + 16 > 100:
-                folder = Path("/tmp") / f"limview-shown-{os.getuid()}"
+                folder = Path("/tmp") / f"limtui-shown-{os.getuid()}"
             folder.mkdir(mode=0o700, exist_ok=True)
             # A view answers on `<pid>.sock` what it shows, and closes when asked.
             listens = ("import json, os, socket, sys\n"
@@ -799,9 +799,9 @@ def split(run):
     # tmux, in Rex: tmux shows no pictures, so they pass through it to Rex.
     if shutil.which("tmux") is None:
         return run.skip("split-tmux", "no tmux")
-    server = f"verify-limview-{os.getpid()}"
+    server = f"verify-limtui-{os.getpid()}"
     log, out = run.evidence("split-tmux.log"), run.evidence("split-tmux.out")
-    window = tab("verify-limview-tmux", f"tmux -L {server} new-session -s v")
+    window = tab("verify-limtui-tmux", f"tmux -L {server} new-session -s v")
     try:
         def tmux_split():
             tmux = lambda *words: subprocess.run(["tmux", "-L", server, *words], capture_output=True, text=True)
@@ -809,11 +809,11 @@ def split(run):
             while tmux("has-session", "-t", "v").returncode and time.time() < end:
                 time.sleep(0.2)
             tmux("set", "-g", "allow-passthrough", "on")
-            tmux("send-keys", "-t", "v", f"TMPDIR={tmp} LIMVIEW_LOG={log} {binary} demo --split right > {out} 2>&1", "Enter")
+            tmux("send-keys", "-t", "v", f"TMPDIR={tmp} LIMTUI_LOG={log} {binary} demo --split right > {out} 2>&1", "Enter")
             told = said(out)
             assert told["says"] == "shown" and told["terminal"] == "tmux", told
             listed = tmux("list-panes", "-t", "v", "-F", "#{pane_current_command}").stdout.split()
-            assert listed[-1] == "limview", listed
+            assert listed[-1] == "limtui", listed
             return draws(log)
         run.check("split-tmux", tmux_split)
     finally:
@@ -827,7 +827,7 @@ def split(run):
 @contextlib.contextmanager
 def machine(run, kind, lim_kind):
     """A machine started with lim, as an agent starts one, shown by its id,
-    and deleted with lim after: limview leaves it running when it closes."""
+    and deleted with lim after: limtui leaves it running when it closes."""
     made = json.loads(run.command(
         "lim", lim_kind, "create", "--json", "--quiet", "--no-open",
         "--inactivity-timeout", "5m", "--hard-timeout", "15m",
@@ -836,7 +836,7 @@ def machine(run, kind, lim_kind):
     id = made["metadata"]["id"]
     lim = lambda *words: run.command("lim", lim_kind, *words, "--id", id)
     lim.id = id
-    # Every lim limview runs is written down: past the start, it asks the
+    # Every lim limtui runs is written down: past the start, it asks the
     # machine's own API.
     shim, calls = run.evidence(f"{kind}-lim"), run.evidence(f"{kind}-lim-calls.txt")
     shim.mkdir(exist_ok=True)
@@ -863,7 +863,7 @@ def machine(run, kind, lim_kind):
             def lim_once():
                 said = run.text(calls).splitlines()
                 assert said == [f"{lim_kind} get {id} --json --no-create --no-daemon"], \
-                    f"limview ran lim {len(said)} times: {said[:5]}"
+                    f"limtui ran lim {len(said)} times: {said[:5]}"
             run.check(f"{kind}-lim-once", lim_once)
     finally:
         run.command("lim", lim_kind, "delete", id, "--quiet")

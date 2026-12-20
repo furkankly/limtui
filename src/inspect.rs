@@ -68,7 +68,7 @@ impl Tree {
 
 /// What to send for a reading; `n` tells the answers apart.
 pub fn ask(iphone: bool, n: u64) -> Value {
-    let id = format!("limview-tree-{n}");
+    let id = format!("limtui-tree-{n}");
     if iphone {
         json!({ "type": "elementTree", "id": id })
     } else {
@@ -242,7 +242,7 @@ mod tests {
             ]
         }]);
         let message =
-            json!({"type": "elementTreeResult", "id": "limview-tree-1", "json": tree.to_string()});
+            json!({"type": "elementTreeResult", "id": "limtui-tree-1", "json": tree.to_string()});
         let tree = answer(&message).unwrap().unwrap();
         assert_eq!(tree.screen, (402.0, 874.0));
         // The root, the screen's own size, is no element.
@@ -262,7 +262,7 @@ mod tests {
 
     #[test]
     fn androids_nodes_are_read() {
-        let message = json!({"type": "getElementTreeResult", "id": "limview-tree-2", "payload": {"nodes": [
+        let message = json!({"type": "getElementTreeResult", "id": "limtui-tree-2", "payload": {"nodes": [
             {"parsedBounds": {"left": 0, "top": 0, "right": 1080, "bottom": 2400}, "className": "android.widget.FrameLayout"},
             {"parsedBounds": {"left": 40, "top": 200, "right": 540, "bottom": 300}, "className": "android.widget.TextView",
              "text": "Hello", "resourceId": "com.example:id/title"},

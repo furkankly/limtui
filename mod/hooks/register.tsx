@@ -17,7 +17,7 @@ import type { ViewProps } from './view'
 
 // A machine's screen in a pane, live, with the person's mouse and keys.
 //
-// The work is the binary's: `limview [open <id>] --pipe` connects to a
+// The work is the binary's: `limtui [open <id>] --pipe` connects to a
 // machine, decodes its video, and puts each frame in shared memory under a
 // name it writes on a line. This module is the host of that pipe. It hands
 // each name to the terminal, which reads the pixels itself, so none crosses
@@ -34,7 +34,7 @@ import type { ViewProps } from './view'
 //
 // Where Claude Code says it cannot draw pictures in this terminal at all,
 // though the terminal can (Rex is one), the machine moves to a split the
-// terminal makes beside the conversation, `limview … --split right`, which
+// terminal makes beside the conversation, `limtui … --split right`, which
 // draws for itself; and so does every machine shown after it this session.
 // Claude Code's own answer decides, not the terminal's name: a pane is
 // used wherever it draws.
@@ -43,14 +43,14 @@ import type { ViewProps } from './view'
 //   view.tsx   the overlay on the picture, which takes the pointer and keys
 
 /** The pane, and the picture in it. */
-const PANE = 'limview'
+const PANE = 'limtui'
 const VIEW = 'view'
 
 /**
  * The binary, unless the `binary` option names another. A default here and
  * not only in the manifest: nothing promises an unset option arrives.
  */
-const DEFAULT_BINARY = 'limview'
+const DEFAULT_BINARY = 'limtui'
 let binary = DEFAULT_BINARY
 
 /**
@@ -101,11 +101,11 @@ const QUIT_MS = 120_000
 const DENIED_MS = 250
 
 const HELP =
-  '/limview              show the Limrun machine the agent uses in this workspace\n' +
-  '/limview open <id>    show a Limrun machine by its id\n' +
-  '/limview demo         a test screen made on this computer, to check that limview\n' +
-  '                      shows here. Needs no Limrun machine\n' +
-  '/limview close        close the pane, or the split; the machine runs on\n' +
+  '/limtui              show the Limrun machine the agent uses in this workspace\n' +
+  '/limtui open <id>    show a Limrun machine by its id\n' +
+  '/limtui demo         a test screen made on this computer, to check that limtui\n' +
+  '                     shows here. Needs no Limrun machine\n' +
+  '/limtui close        close the pane, or the split; the machine runs on\n' +
   '\n' +
   'Where Claude Code draws no pictures in this terminal, the machine is shown in\n' +
   'a split beside the conversation instead: in Rex, tmux, WezTerm or kitty.'
@@ -239,7 +239,7 @@ async function moveToSplit($: EngineInterface, s: Showing): Promise<string> {
   leave($)
   await $.ui.close({ id: PANE })
   const why = await split($, s.machine === undefined ? s.words : ['open', s.machine.id])
-  if (why) $.ui.toast(`limview: ${why}`)
+  if (why) $.ui.toast(`limtui: ${why}`)
   return why
 }
 
@@ -269,7 +269,7 @@ async function split($: EngineInterface, words: string[]): Promise<string> {
       // Not its answer: said below.
     }
   }
-  return last(ran.stderr).replace(/^limview: /, '') || `${binary} ended with ${ran.exitCode}`
+  return last(ran.stderr).replace(/^limtui: /, '') || `${binary} ended with ${ran.exitCode}`
 }
 
 /**
@@ -338,7 +338,7 @@ async function follow(
   if (!follows || surface !== 'terminal') return
   if (splits) {
     const why = await split($, id === undefined ? [] : ['open', id])
-    if (why) $.ui.toast(`limview: ${why}`)
+    if (why) $.ui.toast(`limtui: ${why}`)
     return why ? undefined : 'split'
   }
   if (showing !== undefined) return
@@ -349,7 +349,7 @@ async function follow(
     isDesktop: kind === 'windows' || kind === 'macos',
   }
   const text = await open($, asked, false)
-  if (text.startsWith('could not run')) $.ui.toast(`limview ${text}`)
+  if (text.startsWith('could not run')) $.ui.toast(`limtui ${text}`)
   return showing === undefined ? undefined : text ? 'waits' : 'shown'
 }
 
@@ -365,7 +365,7 @@ async function open($: EngineInterface, asked: Extract<Asked, { does: 'show' }>,
   if (showing !== undefined) {
     return showing.isLeaving
       ? `${showing.title} is still closing; try again in a moment`
-      : `${showing.title} is shown already: /limview close first`
+      : `${showing.title} is shown already: /limtui close first`
   }
   try {
     await start($, asked)
@@ -374,7 +374,7 @@ async function open($: EngineInterface, asked: Extract<Asked, { does: 'show' }>,
   }
   const placed = await $.ui.open({
     id: PANE,
-    title: `limview · ${asked.title}`,
+    title: `limtui · ${asked.title}`,
     ...(focus ? { focus: true as const } : {}),
     ...(asked.isDesktop ? DESKTOP : PHONE),
   })
@@ -388,7 +388,7 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     surface = e.surface ?? undefined
     await $.command.register({
-      name: 'limview',
+      name: 'limtui',
       description: 'Show a cloud machine or phone live in a pane, and use it with the mouse and keys',
       argumentHint: '[demo | open <id> | close]',
       immediate: true,
@@ -396,7 +396,7 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
-  on('command.run', { command: 'limview' }, async ($, e) => {
+  on('command.run', { command: 'limtui' }, async ($, e) => {
     const asked = readAsked(e.args)
     if (asked.does === 'help') return { text: HELP }
     if (asked.does === 'close') {
@@ -413,14 +413,14 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     if (e.surface !== 'terminal') {
       const { Text } = $.ui.resolve(e)
-      return <Text dimColor>limview draws in a terminal that shows pictures: Ghostty, kitty or Rex.</Text>
+      return <Text dimColor>limtui draws in a terminal that shows pictures: Ghostty, kitty or Rex.</Text>
     }
     const { Box, Button, Client, Image, Text } = $.ui.resolve(e)
     const s = showing
     if (s === undefined) {
       return (
         <Text dimColor wrap="wrap">
-          {ended ? `it ended: ${ended}` : 'nothing is shown: /limview shows the agent\'s machine'}
+          {ended ? `it ended: ${ended}` : 'nothing is shown: /limtui shows the agent\'s machine'}
         </Text>
       )
     }
@@ -597,8 +597,8 @@ export const register: Register = (on, options) => {
         : showing?.machine?.id !== asked || showing.isLeaving
           ? undefined
           : followed === 'waits'
-            ? 'in the limview pane, which opens beside this conversation once the terminal is wide enough'
-            : 'live in the limview pane beside this conversation'
+            ? 'in the limtui pane, which opens beside this conversation once the terminal is wide enough'
+            : 'live in the limtui pane beside this conversation'
     // Shown just now, or before; not the person's own other machine.
     if (surface !== 'terminal' || where === undefined) return ran
     const there = followed === 'split' ? 'the split' : 'the pane'

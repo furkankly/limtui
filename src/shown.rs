@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::split::Place;
 
-/// The longest path a socket takes, on any of the systems limview runs on.
+/// The longest path a socket takes, on any of the systems limtui runs on.
 const SOCKET_PATH_MOST: usize = 100;
 
 /// How long a view has to answer.
@@ -31,7 +31,7 @@ fn folder() -> Option<PathBuf> {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
     let me = unsafe { libc::getuid() };
-    let name = format!("limview-shown-{me}");
+    let name = format!("limtui-shown-{me}");
     let mut folder = base.join(&name);
     // Room for "/4294967295.sock".
     if folder.as_os_str().len() + 16 > SOCKET_PATH_MOST {
@@ -48,7 +48,7 @@ pub struct View {
     pub pid: u32,
     pub state: State,
     pub error: Option<String>,
-    /// Its pane, in a terminal limview splits.
+    /// Its pane, in a terminal limtui splits.
     pub place: Option<Place>,
     socket: PathBuf,
 }

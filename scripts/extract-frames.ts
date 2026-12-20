@@ -4,7 +4,7 @@
 //
 //   bun scripts/extract-frames.ts [the @limrun/ui package's folder]
 //
-// writes assets/frames/*.webp and assets/frames/frames.json, which limview
+// writes assets/frames/*.webp and assets/frames/frames.json, which limtui
 // builds into itself. Without a folder the newest package is fetched with npm
 // into a temporary one. The package ships the frames inside its bundle, as
 // data URLs, so they are read from there.

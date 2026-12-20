@@ -1,11 +1,11 @@
 import { expect, test } from 'claude-code/testing'
 import { asked, frame, PANE, settle, world } from './world'
 
-test('/limview demo runs the child for a host, and tells it the room', async ($, on) => {
+test('/limtui demo runs the child for a host, and tells it the room', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.command.run(asked('demo'))
-  expect(w.opened).toEqual([['limview', 'demo', '--pipe']])
+  expect(w.opened).toEqual([['limtui', 'demo', '--pipe']])
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   // 32 rows less the two under the picture, in cells of 10 by 20.
@@ -28,7 +28,7 @@ test('the first frame is drawn, and those after it are swapped in', async ($, on
   w.say(`${frame(1)}\n`)
   await settle()
   const image = await ui.find({ type: 'Image', key: 'view' })
-  expect(image?.props.source).toEqual({ shm: '/limview-1-1', format: 'rgba', width: 280, height: 600 })
+  expect(image?.props.source).toEqual({ shm: '/limtui-1-1', format: 'rgba', width: 280, height: 600 })
   expect([image?.props.columns, image?.props.rows]).toEqual([28, 30])
   expect(w.sent.filter(l => l === 'shown')).toHaveLength(1)
   expect(w.blits).toEqual([])
@@ -38,7 +38,7 @@ test('the first frame is drawn, and those after it are swapped in', async ($, on
   w.say(`${frame(2)}\n${third.slice(0, 20)}`)
   w.say(`${third.slice(20)}\n`)
   await settle()
-  expect(w.blits).toEqual(['/limview-1-2', '/limview-1-3'])
+  expect(w.blits).toEqual(['/limtui-1-2', '/limtui-1-3'])
   expect(w.sent.filter(l => l === 'shown')).toHaveLength(3)
 
   // Another size needs a drawing, and the drawing answers for it.
@@ -112,7 +112,7 @@ test('the wheel over the picture scrolls the machine, and the pane elsewhere', a
   w.say(`${frame(1, 40, 22)}\n`)
   await settle()
   expect(await ui.find({ type: 'Image', key: 'view' })).toBeDefined()
-  const scroll = { component: 'Pane' as const, requestId: 'limview', offset: 0, bodyRows: 32, contentRows: 24 }
+  const scroll = { component: 'Pane' as const, requestId: 'limtui', offset: 0, bodyRows: 32, contentRows: 24 }
   const over = await $.ui.scroll({ ...scroll, by: 2, origin: { kind: 'person' }, pointer: { column: 19, row: 10 } })
   expect(w.sent.at(-1)).toBe('scroll 0.4875 0.4773 2')
   expect(over).toEqual({})
@@ -129,14 +129,14 @@ test('closing the pane has the child quit', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.command.run(asked(''))
-  expect(w.opened).toEqual([['limview', '--pipe']])
+  expect(w.opened).toEqual([['limtui', '--pipe']])
   const second = await $.command.run(asked('open android_euca_01abcdefgh'))
   expect(second.text).toMatch(/shown already/)
   expect(w.opened).toHaveLength(1)
 
   await $.command.run(asked('close'))
   expect(w.sent.at(-1)).toBe('quit')
-  expect(w.closed).toEqual(['limview'])
+  expect(w.closed).toEqual(['limtui'])
   const again = await $.command.run(asked('demo'))
   expect(again.text).toMatch(/still closing/)
   w.exit()
@@ -158,7 +158,7 @@ test('a child that ends by itself says why in the pane', async ($, on) => {
   await ui.unmount()
   // Its pane still closes.
   await $.command.run(asked('close'))
-  expect(w.closed).toEqual(['limview'])
+  expect(w.closed).toEqual(['limtui'])
 })
 
 test('words it cannot act on are help, and nothing is started', async ($, on) => {
@@ -167,7 +167,7 @@ test('words it cannot act on are help, and nothing is started', async ($, on) =>
   // Machines are started through Limrun, never here.
   for (const args of ['help', 'iphone', 'windows', 'iphone --keep', 'open', 'open a b', 'open ../x', 'demo now']) {
     const said = await $.command.run(asked(args))
-    expect(said.text, args).toMatch(/\/limview open <id>/)
+    expect(said.text, args).toMatch(/\/limtui open <id>/)
   }
   expect(w.opened).toEqual([])
 })

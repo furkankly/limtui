@@ -1,13 +1,13 @@
 {
-  "name": "limview",
+  "name": "limtui",
   "version": "0.0.1",
   "description": "Shows a cloud machine or phone live in a pane beside the conversation, and passes it your mouse and keys",
   "author": {
     "name": "Furkan Kalaycioglu",
     "url": "https://furkankly.dev"
   },
-  "homepage": "https://limview.furkankly.dev",
-  "repository": "https://github.com/furkankly/limview",
+  "homepage": "https://limtui.furkankly.dev",
+  "repository": "https://github.com/furkankly/limtui",
   "license": "MIT",
   "keywords": [
     "remote desktop",
@@ -20,9 +20,9 @@
   "userConfig": {
     "binary": {
       "type": "string",
-      "title": "limview binary",
-      "description": "Path to the limview binary, or its name if it is on PATH",
-      "default": "limview"
+      "title": "limtui binary",
+      "description": "Path to the limtui binary, or its name if it is on PATH",
+      "default": "limtui"
     },
     "follow": {
       "type": "boolean",

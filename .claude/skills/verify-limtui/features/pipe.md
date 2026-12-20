@@ -1,8 +1,8 @@
 # A pane that draws for itself
 
-`limview … --pipe` draws nothing. It names each frame on stdout, as shared
+`limtui … --pipe` draws nothing. It names each frame on stdout, as shared
 memory a host reads, and takes the room, the pointer and the keys on stdin.
-The Claude Code mod in `mod/` is such a host: `/limview demo` shows the
+The Claude Code mod in `mod/` is such a host: `/limtui demo` shows the
 test screen in a pane.
 
 ## Sub-features
@@ -28,8 +28,8 @@ test screen in a pane.
 
 ## How to get to it (user POV)
 
-- In Claude Code with the mod loaded: `/limview` (the workspace's machine),
-  `/limview open <id>`, `/limview demo`; `/limview close` or the pane's close
+- In Claude Code with the mod loaded: `/limtui` (the workspace's machine),
+  `/limtui open <id>`, `/limtui demo`; `/limtui close` or the pane's close
   button closes the pane, and the machine runs on. Nothing starts a machine.
 - The agent gets no tool of ours. Following it: when it runs `lim <kind>
   create`, or calls Limrun's MCP `stream-device`, the pane opens on that
@@ -46,8 +46,8 @@ Preconditions: none.
   the `device got […]` lines in `pipe.log`.
 - The mod: `claude plugin test mod` and `claude plugin validate mod`. These
   stand in for the engine and the child.
-- The mod in a real Claude Code: run `claude --plugin-dir mod "/limview demo"`
-  in Ghostty, with `target/release` on `PATH` and `LIMVIEW_LOG` set. Proof: the
+- The mod in a real Claude Code: run `claude --plugin-dir mod "/limtui demo"`
+  in Ghostty, with `target/release` on `PATH` and `LIMTUI_LOG` set. Proof: the
   log's `fps` line, with `refused` no higher than 1. By hand, 2026-12-18: 60 a
   second, 80 ms from filmed to drawn.
 
@@ -56,7 +56,7 @@ Preconditions: none.
 - Claude Code (2.1.345) draws pane pictures in kitty and Ghostty, not in Rex.
   In Rex the pane shows its alt text, "the terminal draws neither kitty
   placeholder images (probe: graphics reply OK, terminal rex 1.0.1) nor iTerm2
-  inline images", and every frame is dropped, which is correct for limview.
+  inline images", and every frame is dropped, which is correct for limtui.
   Rex itself does draw kitty placeholder images: on 2026-12-18 a red picture
   drawn with U=1 and U+10EEEE cells showed in a Rex split beside an ordinary
   green one. So the refusal is Claude Code's choice for Rex, by name after its
@@ -65,11 +65,11 @@ Preconditions: none.
 - **A fake `lim` on `PATH` does not reach a live agent.** Claude Code's Bash
   loads the person's shell profile, which puts the real `lim` first. On
   2026-12-18 a test agent so created a real iPhone (deleted a minute later).
-  Following was proven on it: `lim ios create` opened `limview open <id>`,
+  Following was proven on it: `lim ios create` opened `limtui open <id>`,
   and `lim ios delete <id>` ended it. Drive following through
   `claude plugin test mod` instead, or with a real machine on purpose.
 - Through Limrun's MCP server, on a real iPhone (2026-12-18, about 3 minutes):
-  the test agent's `stream-device` call opened `limview open <id>`, which
+  the test agent's `stream-device` call opened `limtui open <id>`, which
   connected (control open; no frames, as Claude Code draws no pane pictures in Rex). `stream-device`
   answers only `{instanceId, consoleUrl}`: no stream address or token. The
   agent's `delete-instance` then ended the viewer; closing the pane on it was

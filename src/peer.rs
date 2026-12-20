@@ -148,7 +148,7 @@ pub fn text(e: impl std::fmt::Debug) -> String {
 }
 
 /// What `How` is told as, to the console.
-pub const HOW: &str = "limview.how";
+pub const HOW: &str = "limtui.how";
 
 /// How the stream is doing, in totals since it began: told as each second's
 /// change, as Limrun's console says it.

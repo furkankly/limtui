@@ -49,7 +49,7 @@ fn sequence(how: How, title: &str, body: &str) -> Option<String> {
     match how {
         How::Osc9 => Some(format!("\x1b]9;{title}: {body}\x07")),
         How::Kitty => Some(format!(
-            "\x1b]99;i=limview:d=0;{title}\x1b\\\x1b]99;i=limview:d=1:p=body;{body}\x1b\\"
+            "\x1b]99;i=limtui:d=0;{title}\x1b\\\x1b]99;i=limtui:d=1:p=body;{body}\x1b\\"
         )),
         How::Mac | How::Linux => None,
     }

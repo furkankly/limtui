@@ -1,7 +1,7 @@
 # Specs
 
-[spock](https://github.com/leostera/spock) specs of limview's stateful
-parts. Each has the model limview follows, and a model of how limview was
+[spock](https://github.com/leostera/spock) specs of limtui's stateful
+parts. Each has the model limtui follows, and a model of how limtui was
 before, which spock shows breaking:
 
 | Spec | What holds | Before |
@@ -11,12 +11,12 @@ before, which spock shows breaking:
 | `reconnect.spock` | A view ends only when the machine never showed, is gone, or shows nothing for six tries in a row; a deleted machine's view always ends. | `one_blip_ends_it` |
 | `builds.spock` | A build machine's view notifies a build's end once, and never for one that ended before the view opened, even when a list asked before the end arrives after it. | `stale_list` |
 
-limview tells what it does as `tracing` events, target `spock::<spec>`, and
+limtui tells what it does as `tracing` events, target `spock::<spec>`, and
 `cargo test` checks its runs against the specs with `spock_trace`. Nothing
 is made of the events unless a test listens.
 
 ```console
 $ cargo install --locked spock-cli   # 0.18
 $ spock check spec/                  # every model, against its `expect`
-$ cargo test                         # the specs, and limview's runs against them
+$ cargo test                         # the specs, and limtui's runs against them
 ```

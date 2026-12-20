@@ -1,43 +1,43 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/furkankly/limview/main/assets/icon.svg" alt="" width="80">
+  <img src="https://raw.githubusercontent.com/furkankly/limtui/main/assets/icon.svg" alt="" width="80">
 </p>
 
-<h1 align="center">limview</h1>
+<h1 align="center">limtui</h1>
 
 <p align="center">
   <em>See and use a Limrun cloud machine or phone from your terminal, beside your agent.</em>
 </p>
 
 <p align="center">
-  <a href="https://github.com/furkankly/limview/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-1e9e5a?style=flat&labelColor=1b1b1b" alt="MIT license"></a>
+  <a href="https://github.com/furkankly/limtui/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-1e9e5a?style=flat&labelColor=1b1b1b" alt="MIT license"></a>
   <img src="https://img.shields.io/badge/MSRV-1.95-1e9e5a?style=flat&labelColor=1b1b1b&logo=Rust&logoColor=white" alt="minimum supported Rust version">
   <img src="https://img.shields.io/badge/Claude%20Code-plugin-1e9e5a?style=flat&labelColor=1b1b1b" alt="Claude Code plugin">
 </p>
 
 <p align="center">
-  <a href="https://limview.furkankly.dev"><b>limview.furkankly.dev</b></a> · <a href="https://limview.furkankly.dev/llms.txt">llms.txt</a> for coding agents
+  <a href="https://limtui.furkankly.dev"><b>limtui.furkankly.dev</b></a> · <a href="https://limtui.furkankly.dev/llms.txt">llms.txt</a> for coding agents
 </p>
 
 > [!NOTE]
 >
-> _limview_ is an OSS third-party tool and is not an official Limrun project.
+> _limtui_ is an OSS third-party tool and is not an official Limrun project.
 
 > [!IMPORTANT]
 >
-> limview needs Limrun's [`lim`](https://www.npmjs.com/package/lim) CLI, installed and logged in.
+> limtui needs Limrun's [`lim`](https://www.npmjs.com/package/lim) CLI, installed and logged in.
 > It shows machines; it never starts or deletes one. `lim` (or an agent using Limrun's
 > skills) does that.
 
 When an agent tests an app on a [Limrun](https://limrun.com) iPhone, Android phone,
 Windows or macOS machine, the machine is somewhere in the cloud and you see only what the
-agent tells you. limview draws that machine live in your terminal, in a pane beside the
+agent tells you. limtui draws that machine live in your terminal, in a pane beside the
 agent, and passes it your mouse and keys. Tap through the app yourself, watch the agent
 do it, read the device's log and the app's output, and close the view when you are done:
 the machine keeps running for the agent.
 
 Built on [ratatui](https://ratatui.rs) and [libwebrtc](https://webrtc.org).
 
-![A terminal split in two: on the left a coding agent creates an iOS simulator with lim, opens limview beside itself and taps Settings; on the right limview shows the iPhone live, with its buttons above it and the tap in the inspector's Events tab](https://raw.githubusercontent.com/furkankly/limview/main/assets/readme/limview.png)
+![A terminal split in two: on the left a coding agent creates an iOS simulator with lim, opens limtui beside itself and taps Settings; on the right limtui shows the iPhone live, with its buttons above it and the tap in the inspector's Events tab](https://raw.githubusercontent.com/furkankly/limtui/main/assets/readme/limtui.png)
 
 ## Supported machines
 
@@ -51,7 +51,7 @@ Built on [ratatui](https://ratatui.rs) and [libwebrtc](https://webrtc.org).
 
 ## Supported terminals
 
-limview draws with the kitty graphics protocol and shared memory, so the picture is a
+limtui draws with the kitty graphics protocol and shared memory, so the picture is a
 real picture at full frame rate, not character art.
 
 | Terminal | Draws in place | `--split` |
@@ -62,8 +62,8 @@ real picture at full frame rate, not character art.
 | [tmux](https://github.com/tmux/tmux), inside one of the above | yes, with `tmux set -g allow-passthrough on` | any side |
 | [WezTerm](https://wezterm.org) | not tested | any side |
 
-`limview demo` draws a test screen made on your computer, with no machine and no cost,
-to check that your terminal can show limview.
+`limtui demo` draws a test screen made on your computer, with no machine and no cost,
+to check that your terminal can show limtui.
 
 ## Installation
 
@@ -76,16 +76,16 @@ to check that your terminal can show limview.
 ### Build from source
 
 ```sh
-cargo install --git https://github.com/furkankly/limview --locked
+cargo install --git https://github.com/furkankly/limtui --locked
 ```
 
 or from a clone:
 
 ```sh
-git clone https://github.com/furkankly/limview
-cd limview
+git clone https://github.com/furkankly/limtui
+cd limtui
 cargo build --release
-# the binary is target/release/limview
+# the binary is target/release/limtui
 ```
 
 The first build compiles libwebrtc's bindings and takes a while.
@@ -93,13 +93,13 @@ The first build compiles libwebrtc's bindings and takes a while.
 ### The agent skill
 
 A skill teaches your coding agent (Claude Code, Codex, Cursor and others) when and how
-to show you the instance it uses, and what to do when limview fails:
+to show you the instance it uses, and what to do when limtui fails:
 
 ```sh
-npx skills add furkankly/limview --skill limview
+npx skills add furkankly/limtui --skill limtui
 ```
 
-The same instructions are at [limview.furkankly.dev/llms.txt](https://limview.furkankly.dev/llms.txt).
+The same instructions are at [limtui.furkankly.dev/llms.txt](https://limtui.furkankly.dev/llms.txt).
 
 ### The Claude Code plugin
 
@@ -108,43 +108,43 @@ and follows the agent: when it starts a machine with `lim`, or asks Limrun's MCP
 to stream one, the pane shows it. At the prompt of a Claude Code session:
 
 ```
-/plugin install limview --marketplace furkankly/limview
+/plugin install limtui --marketplace furkankly/limtui
 ```
 
 Answer `y` to add the marketplace, then pick a scope. From a shell:
 
 ```sh
-claude plugin install limview --marketplace furkankly/limview
+claude plugin install limtui --marketplace furkankly/limtui
 ```
 
-Two options can be set as it installs: `binary`, the path to `limview` if it is not on
+Two options can be set as it installs: `binary`, the path to `limtui` if it is not on
 your `PATH`, and `follow` (on by default), whether the pane follows the agent.
 
-Where Claude Code draws no pictures in your terminal, the plugin opens limview in a
+Where Claude Code draws no pictures in your terminal, the plugin opens limtui in a
 split beside the conversation instead: in Rex, tmux, WezTerm or kitty.
 
 ## Usage
 
 ```sh
-limview                    # the machine lim last started in this workspace: the one an agent here uses
-limview open <id>          # a machine by its id; a build machine's (xcode_…, gradle_…) lists its builds
-limview demo               # a test screen made on this computer, no machine needed
-limview close [<id>]       # close the views of a machine, or all; the machine runs on
+limtui                    # the machine lim last started in this workspace: the one an agent here uses
+limtui open <id>          # a machine by its id; a build machine's (xcode_…, gradle_…) lists its builds
+limtui demo               # a test screen made on this computer, no machine needed
+limtui close [<id>]       # close the views of a machine, or all; the machine runs on
 
-limview --split right      # in a new split beside this pane (right, left, down or up)
-limview open <id> --plain  # the picture alone, without the console around it
-limview --pipe             # draw nothing: name each frame on stdout for a host that draws it
+limtui --split right      # in a new split beside this pane (right, left, down or up)
+limtui open <id> --plain  # the picture alone, without the console around it
+limtui --pipe             # draw nothing: name each frame on stdout for a host that draws it
 ```
 
-In Claude Code, the same commands are `/limview`, `/limview open <id>`, `/limview demo`
-and `/limview close`.
+In Claude Code, the same commands are `/limtui`, `/limtui open <id>`, `/limtui demo`
+and `/limtui close`.
 
 ### Environment
 
 | Variable | What it does |
 | --- | --- |
-| `LIMVIEW_SAVES` | where screenshots, recordings and saved logs go (default `~/Downloads/limview`) |
-| `LIMVIEW_LOG` | a file limview writes what happens to, and how it connects |
+| `LIMTUI_SAVES` | where screenshots, recordings and saved logs go (default `~/Downloads/limtui`) |
+| `LIMTUI_LOG` | a file limtui writes what happens to, and how it connects |
 | `LIMRUN_BASE_URL` | Limrun's account API, https only (default `https://api.limrun.com`) |
 
 ## Features
@@ -174,7 +174,7 @@ and `/limview close`.
 
 **Builds**
 
-- `limview open xcode_…` or `gradle_…` lists the machine's builds with how each ended and shows the chosen build's log: `/` finds, `e` goes to the next error, a click on an error opens its file at its line in `$EDITOR`.
+- `limtui open xcode_…` or `gradle_…` lists the machine's builds with how each ended and shows the chosen build's log: `/` finds, `e` goes to the next error, a click on an error opens its file at its line in `$EDITOR`.
 
 **Notices**
 
@@ -198,7 +198,7 @@ In a build's log: `/` finds, `e` the next error, `c` copies, `s` saves and opens
 - **The picture thread owns the terminal.** It alone writes to it: frames through shared memory with the kitty graphics protocol, and the console's cells drawn by ratatui around them.
 - **WebRTC to the machine.** The video comes over the machine's own WebRTC stream, as in Limrun's web console, and input goes back on its data channel.
 - **The machine's own API.** The inspector reads the machine's API directly, with the token `lim` gives as the view starts. The token is kept in memory only: never written to disk, a log or the screen.
-- **limview never creates or deletes a machine.** Closing the view, however it ends, leaves the machine as it was.
+- **limtui never creates or deletes a machine.** Closing the view, however it ends, leaves the machine as it was.
 
 ## Contributing
 
@@ -212,14 +212,14 @@ Pull requests are welcome.
 
 ## License
 
-[MIT](https://github.com/furkankly/limview/blob/main/LICENSE).
+[MIT](https://github.com/furkankly/limtui/blob/main/LICENSE).
 
 The device frames in `assets/frames/` are Limrun's, taken from
 [`@limrun/ui`](https://www.npmjs.com/package/@limrun/ui) under its MIT license.
 
 ## Acknowledgements
 
-- [Limrun](https://limrun.com) for the machines, `lim`, and the web console limview follows.
+- [Limrun](https://limrun.com) for the machines, `lim`, and the web console limtui follows.
 - [ratatui](https://github.com/ratatui/ratatui) for the terminal UI framework.
 - [LiveKit's libwebrtc bindings](https://github.com/livekit/rust-sdks) for the stream.
 - [kitty](https://sw.kovidgoyal.net/kitty/graphics-protocol/) for the graphics protocol the picture is drawn with.

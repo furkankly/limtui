@@ -40,16 +40,16 @@ const USAGE: &str = "\
 See and use a Limrun machine from your terminal.
 
 Usage:
-  limview              Show the machine lim last started in this workspace:
-                       the one an agent here uses
-  limview open <id>    Show a machine by its id. A build machine's (xcode_…,
-                       gradle_…) lists its builds, each with how it ended, and
-                       shows the chosen one's log: / finds, e goes to the
-                       next error, a click on an error opens its file at its
-                       line in $EDITOR, c copies, s saves and opens it in less
-  limview demo         A test screen made on this computer, to check that this
-                       terminal can show limview. Needs no Limrun machine
-  limview close [<id>] Close the views of a machine, or all; it runs on
+  limtui              Show the machine lim last started in this workspace:
+                      the one an agent here uses
+  limtui open <id>    Show a machine by its id. A build machine's (xcode_…,
+                      gradle_…) lists its builds, each with how it ended, and
+                      shows the chosen one's log: / finds, e goes to the
+                      next error, a click on an error opens its file at its
+                      line in $EDITOR, c copies, s saves and opens it in less
+  limtui demo         A test screen made on this computer, to check that this
+                      terminal can show limtui. Needs no Limrun machine
+  limtui close [<id>] Close the views of a machine, or all; it runs on
 
 Machines are started and deleted with Limrun's lim (lim ios create, lim ios
 delete, and so on for android, windows and macos), or by an agent through
@@ -92,8 +92,8 @@ The inspector reads the machine's own API, as Limrun's console does, with
 the token lim gives as the view starts; the token is kept in memory only.
 
 Environment:
-  LIMVIEW_SAVES    where files are saved (default ~/Downloads/limview)
-  LIMVIEW_LOG      a file the view writes what happens to, and how it
+  LIMTUI_SAVES    where files are saved (default ~/Downloads/limtui)
+  LIMTUI_LOG      a file the view writes what happens to, and how it
                    connects
   LIMRUN_BASE_URL  Limrun's account API, https only (default
                    https://api.limrun.com)";
@@ -108,7 +108,7 @@ fn main() -> ExitCode {
             if args.iter().any(|a| a == "--pipe") {
                 pipe::say("error", json!({ "text": message }));
             }
-            eprintln!("limview: {message}");
+            eprintln!("limtui: {message}");
             ExitCode::FAILURE
         }
     }
@@ -242,7 +242,7 @@ fn shown<T>(
                 entry.set(shown::State::Failed, Some(&why));
             }
             if in_split {
-                println!("limview: {why}\r\n\r\nAny key closes this.\r");
+                println!("limtui: {why}\r\n\r\nAny key closes this.\r");
                 if let Ok(_raw) = screen::Raw::enter() {
                     screen::wait_for_key(std::time::Duration::from_secs(120));
                 }
@@ -274,7 +274,7 @@ fn in_a_split(words: &[&str], to: split::Direction, plain: bool) -> Result<(), S
         }
         _ => {
             return Err(format!(
-                "--split shows a machine: limview [open <id> | demo] --split right\n\n{USAGE}"
+                "--split shows a machine: limtui [open <id> | demo] --split right\n\n{USAGE}"
             ));
         }
     };
@@ -296,7 +296,7 @@ fn in_a_split(words: &[&str], to: split::Direction, plain: bool) -> Result<(), S
                 said(true, &place.terminal, &place.pane);
                 return Ok(());
             }
-            // In a terminal limview does not split: the person's own view.
+            // In a terminal limtui does not split: the person's own view.
             None => {
                 said(true, "", "");
                 return Ok(());
@@ -304,7 +304,7 @@ fn in_a_split(words: &[&str], to: split::Direction, plain: bool) -> Result<(), S
         }
     }
     let terminal = split::detect(&|name: &str| std::env::var(name).ok())?;
-    let me = std::env::current_exe().map_err(|e| format!("where is limview? {e}"))?;
+    let me = std::env::current_exe().map_err(|e| format!("where is limtui? {e}"))?;
     // The terminal starts the split's program with its own environment, not
     // this one: what the view needs of this one goes with it. PATH, where
     // `lim` is found, and TMPDIR, where the caller learns that the view
@@ -356,7 +356,7 @@ fn in_a_split(words: &[&str], to: split::Direction, plain: bool) -> Result<(), S
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     Err(format!(
-        "the {} split opened, but limview did not start in it",
+        "the {} split opened, but limtui did not start in it",
         terminal.name()
     ))
 }

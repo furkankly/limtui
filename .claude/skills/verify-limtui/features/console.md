@@ -7,7 +7,7 @@ Back and Recents on Android, Home, Rotate, Inspect, Sound, Record, Open;
 then Screenshot, Connect, Inspector, Close), an
 inspector (dragged wider by its edge) with Limrun's tabs in Limrun's order:
 Console (one app's output, the app chosen from the device's list), Events
-(what is done on the device, by anyone, and limview's own notes), Network
+(what is done on the device, by anyone, and limtui's own notes), Network
 (the requests a `lim … tunnel` carries), Perf (each app's CPU and memory;
 one app's charts of its last ten minutes, as Limrun's Performance tab),
 Stats; then the phone's whole log, the element under the pointer while
@@ -25,13 +25,13 @@ machine (`xcode_…`, `gradle_…`) shows its state and its log instead.
 - `console-reads` its words are on the screen, the frames a second among them.
 - `console-stream` Stats tells how the stream does, as Limrun's console
   does: the screen's size, frames a second, dropped frames, round trip,
-  bitrate, buffer delay, freezes and sound; none of limview's workings.
+  bitrate, buffer delay, freezes and sound; none of limtui's workings.
 - `console-inspector` hiding the inspector gives the picture its room, and
   showing it gives it back.
 - `console-events` the Events tab lists what happened in plain words; how it
   connects is in the log only.
 - `console-screenshot` Screenshot saves the framed picture as a PNG in
-  `~/Downloads/limview` (`LIMVIEW_SAVES` where set), opens it at once, and
+  `~/Downloads/limtui` (`LIMTUI_SAVES` where set), opens it at once, and
   the footer says where it is: a link that opens it again.
 - `console-taps` a tap on the picture still reaches the device.
 - `console-close` Close ends the view.
@@ -65,7 +65,7 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
   the first error; a click on `[x] …/workspaces/tiny/Tiny/TinyApp.swift:6:28`
   opened this computer's copy in vim, in a split, at line 6. Choosing an
   older build fetched its log; Copy took its 238 lines; Save wrote it to
-  `~/Downloads/limview` and opened less below; `/missing` found 1 of 4, n
+  `~/Downloads/limtui` and opened less below; `/missing` found 1 of 4, n
   the next; deleting the machine showed Terminated (UserRequested).
 - Gradle build machine: its details, a command's log as it ran, its state
   when deleted. Not seen: a Gradle build in the build view.
@@ -78,7 +78,7 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
 
 ## How to get to it (user POV)
 
-- Run `limview demo`, or any command that shows a machine. `--plain` for
+- Run `limtui demo`, or any command that shows a machine. `--plain` for
   the picture alone.
 
 ## Driving it with verify
@@ -86,14 +86,14 @@ Checked by hand on real machines, 2026-12-19 (each deleted after):
 Preconditions: none.
 
 - Run `$V run console`. Proof: `console.txt`, the screen's text;
-  `console.png`, the picture; the saved `limview-demo-….png`; `console.log`.
+  `console.png`, the picture; the saved `limtui-demo-….png`; `console.log`.
 
 ## Gotchas
 
 - The simulated terminal keeps text, not colours: the theme is checked by
   eye, in a real terminal.
-- limview's own workings (the picture's size, how it is drawn, draw and
-  terminal time) are in the log `LIMVIEW_LOG` names, each second.
+- limtui's own workings (the picture's size, how it is drawn, draw and
+  terminal time) are in the log `LIMTUI_LOG` names, each second.
 - `lim` is asked once, `get`, as the view opens: it gives the machine's
   API address and its token, which stays in memory only. The stream's own
   token opens none of the API (403). Everything else is read from the
@@ -130,7 +130,7 @@ Preconditions: none.
 - Sound needs the offer to say `speakerAudio: true`, as Limrun's viewer
   does: without it no sound comes.
 - Android closes the picture's control channel at Limrun's clipboard and
-  rotate messages: limview types pastes, and turns it by its own setting.
+  rotate messages: limtui types pastes, and turns it by its own setting.
 - An iPhone's syslog starts when it is asked for; Android's log gives old
   lines first, so its crashes count from the device's time.
 - No lock anywhere: each view holds its state in one loop. The device

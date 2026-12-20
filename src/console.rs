@@ -504,7 +504,7 @@ pub const RECORDING_WAIT: Duration = Duration::from_secs(60);
 
 /// Stops a recording, by its id, and saves it in the saves folder.
 fn save(device: &Device, machine: &str, id: &str) -> (String, Option<PathBuf>) {
-    let name = format!("limview-{machine}-{}.mp4", journal::stamp());
+    let name = format!("limtui-{machine}-{}.mp4", journal::stamp());
     let path = place(&name);
     let file = path.to_string_lossy();
     // Its own, by id: never a recording an agent started on the machine.
@@ -1039,7 +1039,7 @@ impl Console {
             }
             None => {
                 // Named, so it is this view's to stop.
-                let id = format!("limview-{}-{}", std::process::id(), journal::stamp());
+                let id = format!("limtui-{}-{}", std::process::id(), journal::stamp());
                 let started = device.run(&["record", "start", id.as_str()]);
                 tell(Said::Started(started.map(|_| id)));
             }
@@ -1187,7 +1187,7 @@ impl Console {
             Some(Hit::Home) => return Chrome::Home,
             Some(Hit::Close) => return Chrome::Quit,
             Some(Hit::Screenshot) => {
-                let name = format!("limview-{}-{}.png", self.about.id, journal::stamp());
+                let name = format!("limtui-{}-{}.png", self.about.id, journal::stamp());
                 self.screen.screenshot(place(&name));
             }
             Some(Hit::Inspector) => ui.inspector = Some(ui.parts.inspector.width == 0),
@@ -1316,7 +1316,7 @@ impl Console {
                     self.flash("error: watch an app first");
                     return;
                 };
-                let path = here.join(format!("limview-{app}-{stamp}.log"));
+                let path = here.join(format!("limtui-{app}-{stamp}.log"));
                 (
                     path.clone(),
                     side.save_output(&path),
@@ -1324,7 +1324,7 @@ impl Console {
                 )
             }
             Tab::Logs => {
-                let path = here.join(format!("limview-{id}-log-{stamp}.log"));
+                let path = here.join(format!("limtui-{id}-log-{stamp}.log"));
                 (
                     path.clone(),
                     side.save_logs(&path),
@@ -1335,7 +1335,7 @@ impl Console {
                 let Some(api) = &self.api else {
                     return;
                 };
-                let path = here.join(format!("limview-{id}-{stamp}.har"));
+                let path = here.join(format!("limtui-{id}-{stamp}.har"));
                 let count = api.requests().1.len();
                 let saved = std::fs::write(&path, api.har());
                 let said = match saved {
@@ -1568,15 +1568,15 @@ pub(crate) fn open_here(opens: &Opens) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Where the files limview saves go, made when first needed:
-/// `~/Downloads/limview`, or `LIMVIEW_SAVES` where it is set.
+/// Where the files limtui saves go, made when first needed:
+/// `~/Downloads/limtui`, or `LIMTUI_SAVES` where it is set.
 pub(crate) fn saves() -> PathBuf {
-    let folder = std::env::var_os("LIMVIEW_SAVES")
+    let folder = std::env::var_os("LIMTUI_SAVES")
         .filter(|f| !f.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
             let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-            Some(PathBuf::from(home).join("Downloads").join("limview"))
+            Some(PathBuf::from(home).join("Downloads").join("limtui"))
         })
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     // Should it not be made, saving there says why.
@@ -1584,7 +1584,7 @@ pub(crate) fn saves() -> PathBuf {
     folder
 }
 
-/// Where a file limview saves goes: a screenshot, a recording, a log.
+/// Where a file limtui saves goes: a screenshot, a recording, a log.
 pub(crate) fn place(name: &str) -> PathBuf {
     saves().join(name)
 }
@@ -1712,7 +1712,7 @@ fn footer(f: &mut Frame, ui: &Ui, area: Rect, drawn: &mut Drawing) {
         (None, None) => Span::styled(hint, fg(MUTED)),
     };
     // Whose view this is, at the right, where what is said leaves room.
-    let mark = "limview ";
+    let mark = "limtui ";
     let room_for_mark = said.width() + mark.len() + 2 <= usize::from(area.width);
     f.render_widget(Paragraph::new(said), area);
     if room_for_mark {
@@ -3147,18 +3147,18 @@ mod tests {
             "Playback stats",
             "1206×2622",
             "Ctrl+Q",
-            "limview",
+            "limtui",
         ] {
             assert!(shown.contains(words), "no {words} in\n{shown}");
         }
     }
 
-    /// LIMVIEW_CONSOLE_PREVIEW=<file.svg> writes the console as an SVG, with
-    /// LIMVIEW_CONSOLE_PICTURE=<file.png> (the device in its frame, as a
+    /// LIMTUI_CONSOLE_PREVIEW=<file.svg> writes the console as an SVG, with
+    /// LIMTUI_CONSOLE_PICTURE=<file.png> (the device in its frame, as a
     /// screenshot saves it) where the picture is: for the README.
     #[test]
     fn a_preview_of_the_console() {
-        let Some(path) = std::env::var_os("LIMVIEW_CONSOLE_PREVIEW") else {
+        let Some(path) = std::env::var_os("LIMTUI_CONSOLE_PREVIEW") else {
             return;
         };
         let (mut console, _asked) = console((150, 44));
@@ -3225,7 +3225,7 @@ mod tests {
             }
             svg += "\n";
         }
-        if let Some(picture) = std::env::var_os("LIMVIEW_CONSOLE_PICTURE") {
+        if let Some(picture) = std::env::var_os("LIMTUI_CONSOLE_PICTURE") {
             let p = console.ui.parts.picture;
             svg += &format!(
                 "<image x=\"{:.1}\" y=\"{:.1}\" width=\"{:.1}\" height=\"{:.1}\" \
@@ -3559,7 +3559,7 @@ mod tests {
         let tree = json!({"frame": {"x": 0, "y": 0, "width": 400, "height": 800},
             "children": [{"frame": {"x": 0, "y": 0, "width": 200, "height": 100}, "AXLabel": "Search", "type": "Button"}]});
         console.heard(
-            &json!({"type": "elementTreeResult", "id": "limview-tree-1", "json": tree.to_string()}),
+            &json!({"type": "elementTreeResult", "id": "limtui-tree-1", "json": tree.to_string()}),
         );
         let p = console.ui.parts.picture;
         let middle = (i32::from(p.x + p.width / 2), i32::from(p.y + p.height / 2));

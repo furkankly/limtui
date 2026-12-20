@@ -1,7 +1,7 @@
-# limview verification map
+# limtui verification map
 
-The maintained source for what a person gets from limview. `$V` is
-`.claude/skills/verify-limview/scripts/verify`, run from the repository
+The maintained source for what a person gets from limtui. `$V` is
+`.claude/skills/verify-limtui/scripts/verify`, run from the repository
 root.
 
 ## Baseline preconditions
@@ -11,7 +11,7 @@ root.
 
 ## Driving conventions
 
-- Free journeys use the test screen (`limview demo`) or the stand-in for
+- Free journeys use the test screen (`limtui demo`) or the stand-in for
   `lim` (`scripts/stand-in/lim`), which writes down what it was asked.
 - Points are fractions of the device's screen in its frame, so a check
   holds at any size. The console's buttons are clicked by their words.
@@ -43,7 +43,7 @@ An H1 and one paragraph on what a person sees, then four H2 sections:
 ## Not covered
 
 - macOS and Android devices.
-- A connection that drops and comes back: limview reconnects, checked by
+- A connection that drops and comes back: limtui reconnects, checked by
   hand on an iPhone (2026-12-19), not by a journey.
 - The console's phone tools and the build machines' view: checked by hand,
   as [the console](console.md) says.

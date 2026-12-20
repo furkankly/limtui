@@ -3,12 +3,12 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>limview · see and use a Limrun instance from your terminal</title>
+    <title>limtui · see and use a Limrun instance from your terminal</title>
     <meta
       name="description"
-      content="limview shows a Limrun iOS simulator, Android emulator, Windows or macOS instance live in your terminal, next to your coding agent, and passes it your mouse and keyboard."
+      content="limtui shows a Limrun iOS simulator, Android emulator, Windows or macOS instance live in your terminal, next to your coding agent, and passes it your mouse and keyboard."
     />
-    <link rel="canonical" href="https://limview.furkankly.dev/" />
+    <link rel="canonical" href="https://limtui.furkankly.dev/" />
     <link rel="icon" type="image/png" href="/favicon-96.png" sizes="96x96" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="shortcut icon" href="/favicon.ico" />
@@ -16,45 +16,45 @@
     <link rel="alternate" type="text/markdown" href="/llms.txt" title="Instructions for coding agents" />
 
     <meta property="og:type" content="website" />
-    <meta property="og:url" content="https://limview.furkankly.dev/" />
-    <meta property="og:title" content="limview" />
+    <meta property="og:url" content="https://limtui.furkankly.dev/" />
+    <meta property="og:title" content="limtui" />
     <meta property="og:description" content="See and use a Limrun instance from your terminal, next to your coding agent." />
-    <meta property="og:image" content="https://limview.furkankly.dev/og.png" />
+    <meta property="og:image" content="https://limtui.furkankly.dev/og.png" />
     <meta name="twitter:card" content="summary_large_image" />
 
     <link rel="stylesheet" href="/style.css" />
   </head>
   <body>
     <header>
-      <a class="name" href="/"><img src="/favicon.svg" alt="" width="22" height="22" />limview</a>
-      <a href="https://github.com/furkankly/limview">GitHub</a>
+      <a class="name" href="/"><img src="/favicon.svg" alt="" width="22" height="22" />limtui</a>
+      <a href="https://github.com/furkankly/limtui">GitHub</a>
     </header>
 
     <main>
       <p class="aside">
         Coding agents: read <a href="/llms.txt">/llms.txt</a>. It says when and how to show the user
-        an instance, and what to do when limview fails.
+        an instance, and what to do when limtui fails.
       </p>
 
       <h1>See and use a Limrun instance from your terminal</h1>
       <p>
-        limview shows a <a href="https://limrun.com">Limrun</a> iOS simulator, Android emulator,
+        limtui shows a <a href="https://limrun.com">Limrun</a> iOS simulator, Android emulator,
         Windows or macOS instance live in your terminal, next to your coding agent. Watch the agent
         use it, or use it yourself with the mouse and keyboard.
       </p>
 
       <figure>
         <img
-          src="/limview.png"
+          src="/limtui.png"
           width="2600"
           height="1101"
-          alt="A terminal split in two: on the left a coding agent creates an iOS simulator with lim, opens limview beside itself and taps Settings; on the right limview shows the iPhone live, with its buttons above it and the tap in the inspector's Events tab."
+          alt="A terminal split in two: on the left a coding agent creates an iOS simulator with lim, opens limtui beside itself and taps Settings; on the right limtui shows the iPhone live, with its buttons above it and the tap in the inspector's Events tab."
         />
       </figure>
 
       <div class="note">
         <strong>Note</strong>
-        <p>limview is an OSS third-party tool, not an official Limrun project.</p>
+        <p>limtui is an OSS third-party tool, not an official Limrun project.</p>
       </div>
       <div class="note warn">
         <strong>Prerequisites</strong>
@@ -66,24 +66,24 @@
       </div>
 
       <h2>Install</h2>
-      <div class="cmd"><code>cargo install --git https://github.com/furkankly/limview --locked</code><button type="button">Copy</button></div>
-      <p>Then run <code>limview demo</code> to check that your terminal can show it.</p>
+      <div class="cmd"><code>cargo install --git https://github.com/furkankly/limtui --locked</code><button type="button">Copy</button></div>
+      <p>Then run <code>limtui demo</code> to check that your terminal can show it.</p>
 
       <h2>Teach your agent to use it</h2>
-      <div class="cmd"><code>npx skills add furkankly/limview --skill limview</code><button type="button">Copy</button></div>
+      <div class="cmd"><code>npx skills add furkankly/limtui --skill limtui</code><button type="button">Copy</button></div>
       <p>Works with Claude Code, Codex, Cursor and other agents that read skills.</p>
 
       <h2>In Claude Code</h2>
-      <div class="cmd"><code>/plugin install limview --marketplace furkankly/limview</code><button type="button">Copy</button></div>
+      <div class="cmd"><code>/plugin install limtui --marketplace furkankly/limtui</code><button type="button">Copy</button></div>
       <p>The instance the agent starts opens in a pane next to the conversation.</p>
 
       <p class="more">
         Usage, keys and everything else are in the
-        <a href="https://github.com/furkankly/limview#readme">README</a>.
+        <a href="https://github.com/furkankly/limtui#readme">README</a>.
       </p>
     </main>
 
-    <footer>limview · MIT licensed · not affiliated with Limrun</footer>
+    <footer>limtui · MIT licensed · not affiliated with Limrun</footer>
 
     <script>
       for (const button of document.querySelectorAll('.cmd button')) {

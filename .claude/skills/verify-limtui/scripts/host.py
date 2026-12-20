@@ -1,4 +1,4 @@
-"""A host as `limview --pipe` has one: it reads the lines, takes each frame
+"""A host as `limtui --pipe` has one: it reads the lines, takes each frame
 out of shared memory, and writes what a person did."""
 import ctypes, json, mmap, os, subprocess, threading, time
 

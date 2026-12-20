@@ -1,4 +1,4 @@
-//! `lim`'s and limview's settings, handed to a view in a split: the
+//! `lim`'s and limtui's settings, handed to a view in a split: the
 //! terminal starts it with its own environment, and a setting may hold a key
 //! (`LIM_API_KEY`), which never goes on a command line, where any process on
 //! this computer can read it. They go in a file only this user can read,
@@ -11,9 +11,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 /// The variable that names the file.
-pub const VAR: &str = "LIMVIEW_SETTINGS";
+pub const VAR: &str = "LIMTUI_SETTINGS";
 
-/// Whether a variable is `lim`'s or limview's.
+/// Whether a variable is `lim`'s or limtui's.
 fn ours(name: &str) -> bool {
     name.starts_with("LIM") && name != VAR
 }
@@ -35,7 +35,7 @@ fn write_of(
         return Ok(None);
     }
     let path = std::env::temp_dir().join(format!(
-        "limview-settings-{}-{}",
+        "limtui-settings-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -81,7 +81,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let vars = [
             ("LIM_API_KEY", "key"),
-            ("LIMVIEW_LOG", "/l"),
+            ("LIMTUI_LOG", "/l"),
             ("PATH", "/bin"),
             (VAR, "x"),
         ]
@@ -92,10 +92,10 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!(mode & 0o077, 0, "no one else reads it");
         let got: BTreeMap<String, String> = serde_json::from_str(&text).unwrap();
-        // Only lim's and limview's go.
+        // Only lim's and limtui's go.
         assert_eq!(
             got.keys().collect::<Vec<_>>(),
-            ["LIMVIEW_LOG", "LIM_API_KEY"]
+            ["LIMTUI_LOG", "LIM_API_KEY"]
         );
         assert_eq!(write_of(std::iter::empty()).unwrap(), None);
     }

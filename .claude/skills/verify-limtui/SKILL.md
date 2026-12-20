@@ -1,25 +1,25 @@
 ---
-name: verify-limview
-description: "Run limview as a person at a terminal does and prove what they get — the device's picture drawn right and fast, clicks, drags and keys reaching the device, and the machine only looked at: never started or deleted by limview, however the view ends. Mostly free, in a simulated terminal with a test screen; real iPhone and Windows journeys by name. Use to verify a change to limview end to end, or whenever unit tests are not enough."
+name: verify-limtui
+description: "Run limtui as a person at a terminal does and prove what they get — the device's picture drawn right and fast, clicks, drags and keys reaching the device, and the machine only looked at: never started or deleted by limtui, however the view ends. Mostly free, in a simulated terminal with a test screen; real iPhone and Windows journeys by name. Use to verify a change to limtui end to end, or whenever unit tests are not enough."
 metadata:
-  # For working on limview: not offered by `npx skills add`.
+  # For working on limtui: not offered by `npx skills add`.
   internal: true
 ---
 
-# Verify limview
+# Verify limtui
 
-The surface is one program, `limview`, that takes over the terminal it runs
+The surface is one program, `limtui`, that takes over the terminal it runs
 in. Everything goes through one helper, run from the repository root:
 
 ```sh
-V=.claude/skills/verify-limview/scripts/verify
+V=.claude/skills/verify-limtui/scripts/verify
 ```
 
 It needs `python3` (3.9 or later) and nothing else. The terminal is
 [`scripts/terminal.py`](scripts/terminal.py): a pty that takes each picture
 out of shared memory, answers as kitty's protocol asks, keeps the text where
 the cursor puts it (enough to find and click a word of the console), and sends
-the mouse in pixels. No real terminal is needed for drawing. limview calls a terminal
+the mouse in pixels. No real terminal is needed for drawing. limtui calls a terminal
 only for `--split`, to have it open a pane: Rex, tmux, WezTerm or kitty. The
 `rex` and `split` journeys check real ones when run inside Rex.
 
@@ -29,7 +29,7 @@ only for `--split`, to have it open a pane: Rex, tmux, WezTerm or kitty. The
 cargo build --release
 ```
 
-There is no server. Each check starts its own `target/release/limview` in
+There is no server. Each check starts its own `target/release/limtui` in
 its own pty, so runs can go side by side, except the paid ones (see Cost).
 
 If the C++ build says `'algorithm' file not found`, this Mac's Command Line
@@ -93,5 +93,5 @@ ignores it, and nothing deletes it. No token is written there.
 
 Every check ends the program it started, by its process ID, and first by
 asking. A machine a paid journey started is deleted with `lim` after. `rex` and `split` close the tabs they
-made, by their window IDs, and `split` kills the private tmux server it started (`tmux -L verify-limview-<pid>`). Never close a pane by "the first block ID" in Rex's answer: in a split
+made, by their window IDs, and `split` kills the private tmux server it started (`tmux -L verify-limtui-<pid>`). Never close a pane by "the first block ID" in Rex's answer: in a split
 that is the pane that was already there.

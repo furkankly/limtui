@@ -1,5 +1,5 @@
 //! Machines, through the `lim` command: it holds the sign-in, and it is what
-//! the agent drives the same machine with. limview asks it once which
+//! the agent drives the same machine with. limtui asks it once which
 //! machine, where it streams, and its token; the machine's API is asked
 //! after that. Starting and deleting machines are Limrun's, never this.
 
@@ -178,7 +178,7 @@ pub fn here() -> Result<Machine, String> {
         (None, Some(e)) if answered == 0 => Err(e),
         (None, _) => Err(
             "no machine was created in this workspace. Start one here with \
-             `lim ios create` (or android, windows, macos), or name one: limview open <id>"
+             `lim ios create` (or android, windows, macos), or name one: limtui open <id>"
                 .into(),
         ),
     }

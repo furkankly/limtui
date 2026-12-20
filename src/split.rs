@@ -1,5 +1,5 @@
 //! A split beside the caller, made by the terminal it runs in, for a view that
-//! draws itself. Only when asked, with `--split`: limview never needs one, and
+//! draws itself. Only when asked, with `--split`: limtui never needs one, and
 //! a terminal it does not know gets no split, only a reason.
 //!
 //! Each terminal is found by what it puts in the environment of the programs
@@ -70,8 +70,8 @@ pub fn detect(env: &impl Fn(&str) -> Option<String>) -> Result<Terminal, String>
         return Ok(Terminal::Rex { block });
     }
     Err(
-        "this terminal is not one limview can split: Rex, tmux, WezTerm and kitty are. \
-         Run limview in a pane of your own instead"
+        "this terminal is not one limtui can split: Rex, tmux, WezTerm and kitty are. \
+         Run limtui in a pane of your own instead"
             .into(),
     )
 }
@@ -110,7 +110,7 @@ impl Terminal {
                     "--shell=none",
                     "--focus=false",
                     "--label",
-                    "limview",
+                    "limtui",
                 ])
                 .chain(words(&[
                     "-b",
@@ -219,7 +219,7 @@ pub struct Place {
     pub at: Option<String>,
 }
 
-/// The pane this program runs in, where it is one of a terminal limview
+/// The pane this program runs in, where it is one of a terminal limtui
 /// splits.
 pub fn place(env: impl Fn(&str) -> Option<String>) -> Option<Place> {
     let terminal = detect(&env).ok()?;
@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn each_split_keeps_the_callers_pane_in_front_and_runs_the_view() {
-        let view = vec!["/bin/limview".to_owned(), "demo".to_owned()];
+        let view = vec!["/bin/limtui".to_owned(), "demo".to_owned()];
         let line = |t: Terminal, to| t.command(to, 40, "/w", &view).map(|v| v.join(" "));
         assert_eq!(
             line(
@@ -428,19 +428,19 @@ mod tests {
                 Direction::Right
             )
             .unwrap(),
-            "rex run --json --shell=none --focus=false --label limview -b block:1 --split right --ratio 40 --cwd /w -- /bin/limview demo"
+            "rex run --json --shell=none --focus=false --label limtui -b block:1 --split right --ratio 40 --cwd /w -- /bin/limtui demo"
         );
         assert_eq!(
             line(Terminal::Tmux { pane: "%3".into() }, Direction::Left).unwrap(),
-            "tmux split-window -d -P -F #{pane_id} -h -b -t %3 -l 40% -c /w -- /bin/limview demo"
+            "tmux split-window -d -P -F #{pane_id} -h -b -t %3 -l 40% -c /w -- /bin/limtui demo"
         );
         assert_eq!(
             line(Terminal::Wezterm { pane: "4".into() }, Direction::Down).unwrap(),
-            "wezterm cli split-pane --pane-id 4 --bottom --percent 40 --cwd /w -- /bin/limview demo"
+            "wezterm cli split-pane --pane-id 4 --bottom --percent 40 --cwd /w -- /bin/limtui demo"
         );
         assert_eq!(
             line(Terminal::Kitty { window: "2".into() }, Direction::Right).unwrap(),
-            "kitten @ launch --location=vsplit --keep-focus --type=window --next-to id:2 --bias 40 --cwd /w -- /bin/limview demo"
+            "kitten @ launch --location=vsplit --keep-focus --type=window --next-to id:2 --bias 40 --cwd /w -- /bin/limtui demo"
         );
         assert!(line(Terminal::Kitty { window: "2".into() }, Direction::Up).is_err());
     }

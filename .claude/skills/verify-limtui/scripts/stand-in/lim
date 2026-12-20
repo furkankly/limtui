@@ -1,11 +1,11 @@
 #!/bin/sh
 # Stands in for `lim`: writes down what it was asked, and starts nothing.
-# limview only asks: anything but get and a recording the person asked for
+# limtui only asks: anything but get and a recording the person asked for
 # is refused, and written down.
 # STAND_IN is a folder; its url file says where the pretend machine listens.
 echo "$*" >>"$STAND_IN/asked"
 record() {
-  printf '{"metadata":{"id":"%s","displayName":"limview","createdAt":"%s"},"status":{"state":"ready","endpointWebSocketUrl":"%s","streamToken":"stream","token":"control"}}' \
+  printf '{"metadata":{"id":"%s","displayName":"limtui","createdAt":"%s"},"status":{"state":"ready","endpointWebSocketUrl":"%s","streamToken":"stream","token":"control"}}' \
     "$1_standin_01" "$(cat "$STAND_IN/here-$1" 2>/dev/null)" "$(cat "$STAND_IN/url")"
 }
 case "$2" in

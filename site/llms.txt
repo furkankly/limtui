@@ -1,14 +1,14 @@
-# limview
+# limtui
 
-> limview shows the user a Limrun instance (an iOS simulator, Android emulator, Windows or macOS machine) live in their terminal, next to the pane you run in. The user can watch you use it, and use it themselves with the mouse and keyboard while you keep working on it. limview is an OSS third-party tool, not an official Limrun project.
+> limtui shows the user a Limrun instance (an iOS simulator, Android emulator, Windows or macOS machine) live in their terminal, next to the pane you run in. The user can watch you use it, and use it themselves with the mouse and keyboard while you keep working on it. limtui is an OSS third-party tool, not an official Limrun project.
 
-To show the user an instance you started, follow steps 1 to 4 below. If you run in Claude Code and the user has the limview plugin, skip them: read "In Claude Code". For anything not covered here (keys, buttons, the inspector), read the README linked at the end.
+To show the user an instance you started, follow steps 1 to 4 below. If you run in Claude Code and the user has the limtui plugin, skip them: read "In Claude Code". For anything not covered here (keys, buttons, the inspector), read the README linked at the end.
 
 ## Terms
 
-- **Instance**: a Limrun iOS simulator, Android emulator, Windows or macOS machine. limview's own output calls it a **machine**; it's the same thing. Its id starts with its kind: `ios_`, `android_`, `windows_`, `macos_`. Build sandboxes start with `xcode_` or `gradle_`.
-- **View**: limview's live picture of one instance, drawn in a terminal pane.
-- **Workspace**: what `lim` uses to remember the last instance you created: the current git repository or worktree, or `LIM_WORKSPACE` if set. Run limview from the same directory you ran `lim` in.
+- **Instance**: a Limrun iOS simulator, Android emulator, Windows or macOS machine. limtui's own output calls it a **machine**; it's the same thing. Its id starts with its kind: `ios_`, `android_`, `windows_`, `macos_`. Build sandboxes start with `xcode_` or `gradle_`.
+- **View**: limtui's live picture of one instance, drawn in a terminal pane.
+- **Workspace**: what `lim` uses to remember the last instance you created: the current git repository or worktree, or `LIM_WORKSPACE` if set. Run limtui from the same directory you ran `lim` in.
 
 ## When to use it
 
@@ -19,25 +19,25 @@ Don't open a view the user didn't ask for. Opening one costs nothing extra: the 
 
 ## Rules
 
-- limview never creates, stops or deletes an instance. Create and delete instances with `lim` (or Limrun's MCP tools), as you would without limview.
+- limtui never creates, stops or deletes an instance. Create and delete instances with `lim` (or Limrun's MCP tools), as you would without limtui.
 - Closing a view leaves the instance running.
-- Never pass limview a token or API key. It gets the instance's token from `lim` and keeps it in memory only.
+- Never pass limtui a token or API key. It gets the instance's token from `lim` and keeps it in memory only.
 - `lim login` is for the user to run. Never ask for their API key.
-- Always open a view with `--split`. Your shell isn't a terminal, so limview can't draw in it; `--split` opens a new pane in the user's terminal instead. This only works when you run on the user's computer, inside their terminal: Rex, tmux, WezTerm or kitty. If you run anywhere else, give the user the command to run themselves (see "When it fails").
+- Always open a view with `--split`. Your shell isn't a terminal, so limtui can't draw in it; `--split` opens a new pane in the user's terminal instead. This only works when you run on the user's computer, inside their terminal: Rex, tmux, WezTerm or kitty. If you run anywhere else, give the user the command to run themselves (see "When it fails").
 
 ## 1. Check what is installed
 
 ```sh
-command -v limview   # prints a path if limview is installed
+command -v limtui    # prints a path if limtui is installed
 command -v lim       # prints a path if Limrun's CLI is installed
 ```
 
 If `lim` is missing, run `npm install -g lim`, then ask the user to run `lim login`.
 
-If `limview` is missing, run this. It needs Rust 1.95 or newer, and the first build takes a few minutes:
+If `limtui` is missing, run this. It needs Rust 1.95 or newer, and the first build takes a few minutes:
 
 ```sh
-cargo install --git https://github.com/furkankly/limview --locked
+cargo install --git https://github.com/furkankly/limtui --locked
 ```
 
 On macOS, if the build fails because it can't find C++ headers, run `export CXXFLAGS="-isystem $(xcrun --show-sdk-path)/usr/include/c++/v1"` and run the install again.
@@ -45,7 +45,7 @@ On macOS, if the build fails because it can't find C++ headers, run `export CXXF
 ## 2. Check the terminal (optional, free)
 
 ```sh
-limview demo --split right
+limtui demo --split right
 ```
 
 This shows a test screen generated on the user's computer. It needs no instance and costs nothing. On success it prints one line of JSON and exits 0:
@@ -54,15 +54,15 @@ This shows a test screen generated on the user's computer. It needs no instance 
 {"already":false,"id":"demo","pane":"%12","says":"shown","terminal":"tmux"}
 ```
 
-Close it with `limview close demo`.
+Close it with `limtui close demo`.
 
 ## 3. Show the instance
 
 Create the instance with `lim` as usual, then run one of these from the same directory:
 
 ```sh
-limview --split right             # the instance lim last created in this workspace
-limview open <id> --split right   # an instance by its id
+limtui --split right             # the instance lim last created in this workspace
+limtui open <id> --split right   # an instance by its id
 ```
 
 `--split` takes `right`, `left`, `down` or `up`; in kitty only `right` or `down`. On success it prints one line of JSON and exits 0, with `"says":"shown"`:
@@ -77,21 +77,21 @@ Opening a build sandbox (`xcode_…`, `gradle_…`) shows its builds and their l
 ## 4. Close the view
 
 ```sh
-limview close <id>   # close the views of one instance
-limview close        # close every view
+limtui close <id>   # close the views of one instance
+limtui close        # close every view
 ```
 
 It prints `{"ids":[…],"says":"closed"}`, listing the instances whose views were closed. The instance keeps running: delete it with `lim` when you're done. The user can also close a view with Ctrl+Q.
 
 ## When it fails
 
-limview exits non-zero and prints `limview: ` followed by the reason on stderr. Match the reason's start:
+limtui exits non-zero and prints `limtui: ` followed by the reason on stderr. Match the reason's start:
 
 - `lim is not installed`: run `npm install -g lim`, then ask the user to run `lim login`.
-- `no machine was created in this workspace`: no instance was created from this git repository or worktree. Create one here with `lim ios create` (or `android`, `windows`, `macos`), or name one: `limview open <id> --split right`.
-- `this terminal is not one limview can split`: you aren't running inside Rex, tmux, WezTerm or kitty. Ask the user to run `limview open <id>` in a terminal pane of their own.
+- `no machine was created in this workspace`: no instance was created from this git repository or worktree. Create one here with `lim ios create` (or `android`, `windows`, `macos`), or name one: `limtui open <id> --split right`.
+- `this terminal is not one limtui can split`: you aren't running inside Rex, tmux, WezTerm or kitty. Ask the user to run `limtui open <id>` in a terminal pane of their own.
 - `tmux passes no pictures on`: ask the user to run `tmux set -g allow-passthrough on`, then try again.
-- `tmux runs in …, which limview cannot draw in from inside tmux`: the terminal around tmux can't show images. limview needs Ghostty, kitty or Rex.
+- `tmux runs in …, which limtui cannot draw in from inside tmux`: the terminal around tmux can't show images. limtui needs Ghostty, kitty or Rex.
 - `run this in a terminal`: you left out `--split`. Add `--split right`.
 
 ## Keep these instructions
@@ -99,21 +99,21 @@ limview exits non-zero and prints `limview: ` followed by the reason on stderr. 
 To have them on hand without fetching this page, install them as a skill. It works in Claude Code, Codex, Cursor and other agents that read skills:
 
 ```sh
-npx skills add furkankly/limview --skill limview
+npx skills add furkankly/limtui --skill limtui
 ```
 
 ## In Claude Code
 
-If the user has the limview plugin, don't run limview yourself. The plugin opens a pane next to the conversation whenever you run `lim <kind> create` or call Limrun's MCP tool `stream-device`. The user installs the plugin by typing this at the Claude Code prompt:
+If the user has the limtui plugin, don't run limtui yourself. The plugin opens a pane next to the conversation whenever you run `lim <kind> create` or call Limrun's MCP tool `stream-device`. The user installs the plugin by typing this at the Claude Code prompt:
 
 ```
-/plugin install limview --marketplace furkankly/limview
+/plugin install limtui --marketplace furkankly/limtui
 ```
 
-The user's own commands are `/limview`, `/limview open <id>`, `/limview demo` and `/limview close`.
+The user's own commands are `/limtui`, `/limtui open <id>`, `/limtui demo` and `/limtui close`.
 
 ## More
 
-- [README](https://raw.githubusercontent.com/furkankly/limview/main/README.md): supported instances and terminals, keys, buttons, the inspector, how it works
-- [Source](https://github.com/furkankly/limview)
-- [License (MIT)](https://raw.githubusercontent.com/furkankly/limview/main/LICENSE)
+- [README](https://raw.githubusercontent.com/furkankly/limtui/main/README.md): supported instances and terminals, keys, buttons, the inspector, how it works
+- [Source](https://github.com/furkankly/limtui)
+- [License (MIT)](https://raw.githubusercontent.com/furkankly/limtui/main/LICENSE)

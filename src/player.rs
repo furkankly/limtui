@@ -5,7 +5,7 @@
 //! thread, the connection and the console's own threads each tell it what
 //! happened, and nothing is shared.
 //!
-//! LIMVIEW_LOG names a file for what happens and a line of numbers a second.
+//! LIMTUI_LOG names a file for what happens and a line of numbers a second.
 
 use std::io::BufRead;
 use std::sync::Arc;
@@ -1040,12 +1040,12 @@ mod tests {
         assert_eq!((other.x, other.y), (1205, 2621));
     }
 
-    // The specs, and limview's runs checked against them.
+    // The specs, and limtui's runs checked against them.
 
     use spock_trace::{Spec, Trace};
 
-    const FINGERS: Spec<'static> = Spec::new("spec/fingers.spock", Some("limview"));
-    const RECONNECT: Spec<'static> = Spec::new("spec/reconnect.spock", Some("limview"));
+    const FINGERS: Spec<'static> = Spec::new("spec/fingers.spock", Some("limtui"));
+    const RECONNECT: Spec<'static> = Spec::new("spec/reconnect.spock", Some("limtui"));
 
     #[test]
     fn the_fingers_spec_holds() {
@@ -1123,8 +1123,8 @@ mod tests {
     }
 
     #[test]
-    fn as_limview_was_its_fingers_break_the_spec() {
-        // The same run against limview before it recovered: the check has teeth.
+    fn as_limtui_was_its_fingers_break_the_spec() {
+        // The same run against limtui before it recovered: the check has teeth.
         let trace = handled(Kind::Android);
         let before = spock_trace::check("spec/fingers.spock", Some("unseen_release"), &trace);
         assert!(
@@ -1220,7 +1220,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn as_limview_was_no_network_ended_it() {
+    async fn as_limtui_was_no_network_ended_it() {
         let (_, _, trace) = reconnected(
             vec![played(), Ok(())],
             vec![lim::Again::Unreachable("offline".into()), streams()],

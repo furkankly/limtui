@@ -3,14 +3,14 @@ import type { TestBody } from 'claude-code/testing'
 export type On = Parameters<TestBody>[1]
 
 // The world a pane runs in. Nothing sits beneath the plugin: each hook here
-// stands for the engine, the terminal or the `limview --pipe` child.
+// stands for the engine, the terminal or the `limtui --pipe` child.
 
 export const PANE = {
-  plugin: 'limview',
+  plugin: 'limtui',
   component: 'Pane',
-  requestId: 'limview',
+  requestId: 'limtui',
   props: {
-    title: 'limview · the test screen',
+    title: 'limtui · the test screen',
     isFocused: true,
     bodyColumns: 40,
     placement: 'dock',
@@ -21,7 +21,7 @@ export const PANE = {
 
 /** A frame as the child names it, for a phone in 40 by 30 cells of 10 by 20. */
 export const frame = (n: number, columns = 28, rows = 30) =>
-  JSON.stringify({ says: 'frame', shm: `/limview-1-${n}`, width: columns * 10, height: rows * 20, columns, rows })
+  JSON.stringify({ says: 'frame', shm: `/limtui-1-${n}`, width: columns * 10, height: rows * 20, columns, rows })
 
 /** Lets pending work run: a line is read, a frame drawn, a child ends. */
 export async function settle() {
@@ -30,10 +30,10 @@ export async function settle() {
 
 export function world(on: On) {
   const opened: string[][] = []
-  /** Every command run to its end, as \`limview … --split right\`. */
+  /** Every command run to its end, as \`limtui … --split right\`. */
   const ran: string[][] = []
   let splitRefused: string | undefined
-  /** The splits limview has open, as it knows them. */
+  /** The splits limtui has open, as it knows them. */
   const splitsOpen = new Set<string>()
   const toasts: string[] = []
   /** Every line sent to the child, in order. */
@@ -73,7 +73,7 @@ export function world(on: On) {
     return { value: undefined }
   })
   on('process.close', () => ({ value: undefined }))
-  // \`limview … --split\` and \`limview close\`, which run to their end.
+  // \`limtui … --split\` and \`limtui close\`, which run to their end.
   on('process.run', (_, e) => {
     ran.push([...e.argv])
     const words = e.argv.slice(1)
@@ -83,7 +83,7 @@ export function world(on: On) {
       for (const id of words.slice(1)) splitsOpen.delete(id)
       return done(JSON.stringify({ says: 'closed', ids: words.slice(1) }))
     }
-    if (splitRefused !== undefined) return done('', 1, `limview: ${splitRefused}\n`)
+    if (splitRefused !== undefined) return done('', 1, `limtui: ${splitRefused}\n`)
     const id = (words[0] === 'open' ? words[1] : words[0] === 'demo' ? 'demo' : undefined) ?? 'ios_here_01'
     const already = splitsOpen.has(id)
     splitsOpen.add(id)
@@ -118,7 +118,7 @@ export function world(on: On) {
   // No wait is waited: what comes after one is what a test looks at.
   on('clock.sleep', () => ({ value: undefined }))
   on('command.register', (_, e) => ({ value: { command: e.name } }))
-  on('tool.register', (_, e) => ({ value: { tool: `mcp__limview__${e.name}` } }))
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__limtui__${e.name}` } }))
 
   return {
     opened,
@@ -157,10 +157,10 @@ export function world(on: On) {
   }
 }
 
-/** The person's `/limview <args>`. */
+/** The person's `/limtui <args>`. */
 export const asked = (args: string) =>
   ({
-    command: 'limview',
+    command: 'limtui',
     args,
     origin: { kind: 'person' },
     presentation: { isFullscreen: true, columns: 160 },

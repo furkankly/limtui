@@ -96,7 +96,7 @@ fn layout(v: &Value) -> Option<Fit> {
 }
 
 /// The frame Limrun's console draws for this machine and a picture of this
-/// size, if it is one limview has: the iPad's and the Watch's are drawings
+/// size, if it is one limtui has: the iPad's and the Watch's are drawings
 /// (SVG), so they stream without one. No kind, the test screen, is taken as
 /// an iPhone.
 pub fn placement(kind: Option<Kind>, (width, height): (u32, u32)) -> Option<Placement> {
@@ -524,8 +524,8 @@ mod tests {
                     "{kind:?} shows a square corner"
                 );
             }
-            // LIMVIEW_FRAME_PREVIEW=<folder> writes each as a PNG to look at.
-            if let Some(folder) = std::env::var_os("LIMVIEW_FRAME_PREVIEW") {
+            // LIMTUI_FRAME_PREVIEW=<folder> writes each as a PNG to look at.
+            if let Some(folder) = std::env::var_os("LIMTUI_FRAME_PREVIEW") {
                 let path = std::path::Path::new(&folder)
                     .join(format!("{}.png", kind.map_or("demo", Kind::lim)));
                 let (w, h) = look.device;

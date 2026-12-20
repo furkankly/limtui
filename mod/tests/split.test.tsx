@@ -28,10 +28,10 @@ async function refusedForGood($: Engine, w: ReturnType<typeof world>) {
 test('where Claude Code draws no pictures at all, the machine moves to a split of the terminal', async ($, on) => {
   const w = world(on)
   const ui = await refusedForGood($, w)
-  expect(w.ran).toEqual([['limview', 'demo', '--split', 'right']])
+  expect(w.ran).toEqual([['limtui', 'demo', '--split', 'right']])
   // The pane's child is told to go, and the pane closes.
   expect(w.sent).toContain('quit')
-  expect(w.closed).toEqual(['limview'])
+  expect(w.closed).toEqual(['limtui'])
   w.exit()
   await settle()
   await ui.unmount()
@@ -42,11 +42,11 @@ test('where Claude Code draws no pictures at all, the machine moves to a split o
   expect('text' in opened && opened.text).toBe(`${IOS} opened in a split beside this conversation`)
   const again = await $.command.run(asked(`open ${IOS}`))
   expect('text' in again && again.text).toBe(`${IOS} is already open in the split beside this conversation`)
-  expect(w.ran.at(-1)).toEqual(['limview', 'open', IOS, '--split', 'right'])
-  expect(w.opened).toEqual([['limview', 'demo', '--pipe']])
-  // /limview close closes the split; the machine runs on.
+  expect(w.ran.at(-1)).toEqual(['limtui', 'open', IOS, '--split', 'right'])
+  expect(w.opened).toEqual([['limtui', 'demo', '--pipe']])
+  // /limtui close closes the split; the machine runs on.
   await $.command.run(asked('close'))
-  expect(w.ran.at(-1)).toEqual(['limview', 'close', IOS])
+  expect(w.ran.at(-1)).toEqual(['limtui', 'close', IOS])
 })
 
 test('a refusal that may pass keeps the pane', async ($, on) => {
@@ -76,21 +76,21 @@ test("after the move, the agent's stream-device is answered from the split, and 
 
   w.answers({ instanceId: IOS, consoleUrl: `https://console.limrun.com/stream/${IOS}` })
   const answered = await $.tool.run({ tool: STREAM, instanceId: IOS } as never)
-  expect(w.ran.at(-1)).toEqual(['limview', 'open', IOS, '--split', 'right'])
+  expect(w.ran.at(-1)).toEqual(['limtui', 'open', IOS, '--split', 'right'])
   const block = 'content' in answered ? answered.content?.[0] : undefined
   const read = block?.type === 'text' ? block.text : ''
   expect(read).toContain('live in a terminal split beside this conversation')
   expect(read).toContain('Tell them it is in the split')
 
   await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__delete-instance', instanceId: IOS } as never)
-  expect(w.ran.at(-1)).toEqual(['limview', 'close', IOS])
+  expect(w.ran.at(-1)).toEqual(['limtui', 'close', IOS])
 })
 
 test('a terminal that cannot split says why, and Limrun\'s own answer stands', async ($, on) => {
   const w = world(on)
-  w.refuseSplits('this terminal is not one limview can split: Rex, tmux, WezTerm and kitty are')
+  w.refuseSplits('this terminal is not one limtui can split: Rex, tmux, WezTerm and kitty are')
   const ui = await refusedForGood($, w)
-  expect(w.toasts.join('\n')).toContain('not one limview can split')
+  expect(w.toasts.join('\n')).toContain('not one limtui can split')
   w.exit()
   await settle()
   await ui.unmount()

@@ -1,6 +1,6 @@
 // A build machine's view: when it notifies that a build ended.
 //
-// limview learns of a build two ways. Limrun's list of the machine's builds
+// limtui learns of a build two ways. Limrun's list of the machine's builds
 // is asked when the view opens, again a few seconds after a build ends, and
 // every few seconds besides. Once the first list is in, the machine's
 // stream of the running build is followed: it tells a build's start (`meta`)
@@ -9,14 +9,14 @@
 //
 // A list is asked before it is answered: the build can end in between, so a
 // list can arrive saying a build runs after the stream said it ended. Taken
-// as it says, as limview first did, the build runs again, and ends a second
+// as it says, as limtui first did, the build runs again, and ends a second
 // time at the next list: the `stale_list` model shows it notified twice.
 //
 // What ended before the first list is in was not seen to end: it is never
 // notified. What ends after, is, once. A list that fails tells nothing, the
 // first one included: what the next one holds was not seen to end either.
 //
-// Checked against limview's runs by `src/builder.rs`'s tests, from the
+// Checked against limtui's runs by `src/builder.rs`'s tests, from the
 // `spock::builds` tracing events the view's loop emits.
 
 // Whether an ended build stays ended, whatever a list says after.
@@ -27,12 +27,12 @@ type Phase = | Unborn | Running | Done
 struct State {
     // The build, as the machine has it.
     real: Phase,
-    // The build, as limview holds it: None before it is in a list or
+    // The build, as limtui holds it: None before it is in a list or
     // the stream.
     seen: Option<Phase>,
     // The first list is in.
     looked: Bool,
-    // limview held the build as ended when the first list came in.
+    // limtui held the build as ended when the first list came in.
     ended_unseen: Bool,
     // A list asked and not yet answered, with what it will say.
     asked: Option<Phase>,
@@ -60,19 +60,19 @@ impl State {
     }
 
     // The build starts on the machine, before the view opens or after.
-    // limview does not see it.
+    // limtui does not see it.
     action start(self) -> State {
         require self.real == Unborn;
         Self { ..self, real: Running }
     }
 
-    // The build ends on the machine. limview does not see it.
+    // The build ends on the machine. limtui does not see it.
     action finish(self) -> State {
         require self.real == Running;
         Self { ..self, real: Done }
     }
 
-    // limview takes in what a list or the stream says of the build.
+    // limtui takes in what a list or the stream says of the build.
     fn land(self, p: Phase) -> State {
         let ends = match self.seen {
             None => self.looked && p == Done,
@@ -90,7 +90,7 @@ impl State {
         Self { ..self, seen: Some(kept), notices }
     }
 
-    // limview asks for the list, first as the view opens: what the machine
+    // limtui asks for the list, first as the view opens: what the machine
     // holds now is what it will say.
     action ask_list(self) -> State {
         require self.asked == None;
@@ -158,12 +158,12 @@ impl State {
         self.ended_unseen ==> self.notices == 0
     }
 
-    // limview never holds the build ended before it is.
+    // limtui never holds the build ended before it is.
     fn never_ahead(self) -> Bool {
         self.seen == Some(Done) ==> self.real == Done
     }
 
-    // Once limview holds it ended, having seen it run, it has notified.
+    // Once limtui holds it ended, having seen it run, it has notified.
     fn notified_when_seen_to_end(self) -> Bool {
         (self.seen == Some(Done) && self.looked && !self.ended_unseen) ==> self.notices == 1
     }
@@ -183,7 +183,7 @@ model keeps_end {
     deadlock = false;
 }
 
-// As limview first was: a list asked while the build ran, answered after
+// As limtui first was: a list asked while the build ran, answered after
 // the stream told its end, makes it run again; the next list ends it again.
 model stale_list {
     ..keeps_end;

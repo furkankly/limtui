@@ -17,8 +17,8 @@ A real Limrun machine in the view, used by hand.
   Backspace, reach Notepad.
 - `windows-shortcuts` Ctrl+A and Delete empty it.
 - `iphone-left-running`, `windows-left-running` the machine still runs after
-  Ctrl+Q: limview only looked. The journey then deletes it with `lim`.
-- `iphone-lim-once`, `windows-lim-once` limview ran `lim` once, `get`, for
+  Ctrl+Q: limtui only looked. The journey then deletes it with `lim`.
+- `iphone-lim-once`, `windows-lim-once` limtui ran `lim` once, `get`, for
   where the machine streams and its token; everything after that it asked
   the machine's API. A shim before `lim` on PATH writes each call to
   `<kind>-lim-calls.txt`.
@@ -26,7 +26,7 @@ A real Limrun machine in the view, used by hand.
 ## How to get to it (user POV)
 
 - Start one with `lim ios create` or `lim windows create`, then run
-  `limview open <id>`.
+  `limtui open <id>`.
 
 ## Driving it with verify
 

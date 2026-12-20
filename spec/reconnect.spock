@@ -6,13 +6,13 @@
 // after TRIES connections in a row that showed nothing, and when the machine
 // is gone. It never makes or stops a machine: it only asks.
 //
-// Checked against limview's runs by `src/player.rs`'s tests, from the
+// Checked against limtui's runs by `src/player.rs`'s tests, from the
 // `spock::reconnect` tracing events `retry` emits.
 
 const TRIES: Nat;
 
 // Whether an answer that is not "gone", such as no network, ends it, as
-// limview first did.
+// limtui first did.
 const ASKING_ENDS: Bool;
 
 // How a connection ended: after showing the machine, or before.
@@ -29,7 +29,7 @@ struct State {
     phase: Phase,
     // Connections in a row that showed nothing, since one did.
     tries: 0..=TRIES,
-    // The machine was deleted. limview does not see it but by asking Limrun.
+    // The machine was deleted. limtui does not see it but by asking Limrun.
     gone: Bool,
     // The view has shown the machine.
     shown: Bool,
@@ -117,7 +117,7 @@ impl State {
     }
 }
 
-model limview {
+model limtui {
     const TRIES = 6;
     const ASKING_ENDS = false;
     init = State::init;
@@ -129,10 +129,10 @@ model limview {
     deadlock = false;
 }
 
-// As limview first was: a moment without network, as it asks Limrun, ends
+// As limtui first was: a moment without network, as it asks Limrun, ends
 // the view.
 model one_blip_ends_it {
-    ..limview;
+    ..limtui;
     const ASKING_ENDS = true;
     properties = [];
     expect = invariant(State::ends_for_a_reason);

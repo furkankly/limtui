@@ -75,8 +75,8 @@ pub enum Said {
     LogcatAt(api::Cursor),
     /// The logcat run on the machine now, or none.
     LogcatRun(Option<String>),
-    /// The watch whose reader has the app log capture limview started, and
-    /// the app; None for one it joined that is not limview's.
+    /// The watch whose reader has the app log capture limtui started, and
+    /// the app; None for one it joined that is not limtui's.
     Captured(u64, Option<String>),
 }
 
@@ -155,7 +155,7 @@ pub struct Side {
     /// Where an Android's log got to, and its logcat run on the machine.
     logcat_at: api::Cursor,
     logcat_run: Option<String>,
-    /// The app log capture limview started, on an Android, by the watch
+    /// The app log capture limtui started, on an Android, by the watch
     /// whose reader has it: one runs at a time.
     capture: Option<(u64, String)>,
 }
@@ -496,7 +496,7 @@ impl Side {
             before.store(true, Relaxed);
         }
         let watch = self.watch;
-        // The capture limview started goes to this reader: the one before
+        // The capture limtui started goes to this reader: the one before
         // no longer stops it when it ends.
         let ours = self.capture.take().map(|(_, app)| app);
         let (app, tell) = (app.to_owned(), self.tell.clone());
@@ -605,7 +605,7 @@ impl Side {
     }
 
     /// Ends every stream, the logcat run on the machine and the app log
-    /// capture limview started. Waits a moment for the machine.
+    /// capture limtui started. Waits a moment for the machine.
     pub fn stop(&mut self) {
         for (_, stop) in self.running.drain(..) {
             stop.store(true, Relaxed);
@@ -1094,7 +1094,7 @@ mod tests {
         assert_eq!(model_in(&json!({})), None);
     }
 
-    /// The app log capture limview started is stopped only by the reader
+    /// The app log capture limtui started is stopped only by the reader
     /// that has it: a reader of an earlier watch ending leaves a newer
     /// one's alone.
     #[test]
@@ -1110,7 +1110,7 @@ mod tests {
         side.take(Said::Captured(2, Some("com.two".into())));
         side.take(Said::Stopped(Stream::Output(1)));
         assert_eq!(side.capture, Some((2, "com.two".into())));
-        // Joining one limview did not start: not its to stop.
+        // Joining one limtui did not start: not its to stop.
         side.take(Said::Captured(2, None));
         assert_eq!(side.capture, None);
         side.take(Said::Captured(2, Some("com.two".into())));

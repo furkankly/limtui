@@ -694,7 +694,7 @@ pub fn run(builder: Builder, id: &str, first: Value) -> Result<(), String> {
 
     // The terminal's keys and mouse.
     let keys = tx.clone();
-    // `limview close`, or a closed terminal, closes it as Ctrl+Q does, so
+    // `limtui close`, or a closed terminal, closes it as Ctrl+Q does, so
     // the log followed ends with it.
     let told = keys.clone();
     std::thread::spawn(move || {
@@ -979,7 +979,7 @@ fn act(s: &mut Seen, drawn: &Drawn, hit: Hit) -> bool {
             let Some((n, build)) = numbered(s) else {
                 return false;
             };
-            let path = console::place(&format!("limview-{}-{}.log", drawn.machine, build.id));
+            let path = console::place(&format!("limtui-{}-{}.log", drawn.machine, build.id));
             let mut text = build.log.join("\n");
             text.push('\n');
             if let Err(e) = std::fs::write(&path, text) {
@@ -1866,7 +1866,7 @@ fn bottom(f: &mut Frame, s: &Seen, area: Rect, first: Option<usize>, drawn: &mut
         }
         None => " / finds · e next error · c copies · s saves · Ctrl+Q closes".to_owned(),
     };
-    let mark = "limview ";
+    let mark = "limtui ";
     let room_for_mark =
         Line::raw(said.as_str()).width() + mark.len() + 2 <= usize::from(area.width);
     f.render_widget(Paragraph::new(Span::styled(said, fg(MUTED))), area);
@@ -2069,7 +2069,7 @@ mod tests {
         assert_eq!(spots("e: file:///a/b/Main.kt:12:3 Unresolved")[0].3, 12);
         assert!(spots("Created project at /a/Tiny.xcodeproj").is_empty());
 
-        let root = std::env::temp_dir().join(format!("limview-spot-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("limtui-spot-{}", std::process::id()));
         let here = root.join("tiny");
         std::fs::create_dir_all(here.join("Tiny")).unwrap();
         std::fs::write(here.join("Tiny/TinyApp.swift"), "").unwrap();
@@ -2282,7 +2282,7 @@ mod tests {
                 "{action}"
             );
         }
-        // As limview first was, the late list made it run again.
+        // As limtui first was, the late list made it run again.
         let before = spock_trace::check("spec/builds.spock", Some("stale_list"), &trace);
         assert!(
             before.is_err(),

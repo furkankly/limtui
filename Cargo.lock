@@ -1592,7 +1592,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "limview"
+name = "limtui"
 version = "0.0.1"
 dependencies = [
  "futures-util",

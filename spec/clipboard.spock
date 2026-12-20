@@ -1,17 +1,17 @@
 // An iPhone's clipboard, kept in step with this computer's.
 //
-// An iPhone says nothing when its clipboard changes, so limview reads it
+// An iPhone says nothing when its clipboard changes, so limtui reads it
 // (`simctl pbpaste` on its machine) when the terminal's window loses the
 // front, and copies what is new to this computer. A paste puts the text on
-// the iPhone (`simctl pbcopy`). When the view opens, limview reads what the
+// the iPhone (`simctl pbcopy`). When the view opens, limtui reads what the
 // iPhone holds already, so as never to copy it: that is not new.
 //
-// Each of these is a call to the machine that takes a moment. limview asks them
+// Each of these is a call to the machine that takes a moment. limtui asks them
 // in order, of one worker, and each is done when the worker is done with it.
-// Done on their own threads, as limview first did, a read can overtake a set
+// Done on their own threads, as limtui first did, a read can overtake a set
 // before it: the `threads` model shows what that does.
 //
-// Checked against limview's runs by `src/clipboard.rs`'s tests, from the
+// Checked against limtui's runs by `src/clipboard.rs`'s tests, from the
 // `spock::clipboard` tracing events it emits.
 
 // Texts, named by each model.
@@ -21,7 +21,7 @@ type Text;
 const FIRST: Text;
 const MAC: Text;
 
-// Whether limview's calls are done in the order they were asked.
+// Whether limtui's calls are done in the order they were asked.
 const ORDERED: Bool;
 
 type Ask = | Read | Put(Text) | Look
@@ -29,17 +29,17 @@ type Ask = | Read | Put(Text) | Look
 struct State {
     iphone: Text,
     mac: Text,
-    // What limview last saw on the iPhone, or put there.
+    // What limtui last saw on the iPhone, or put there.
     known: Option<Text>,
     // The calls asked and not yet done, oldest first.
     asked: Seq<Ask>,
     // Copied on the iPhone by the person since the view opened.
     copied_there: Set<Text>,
-    // Put on the iPhone by limview.
+    // Put on the iPhone by limtui.
     put: Set<Text>,
     // What the last look at the iPhone copied to this computer.
     brought: Option<Text>,
-    // Everything limview has copied to this computer.
+    // Everything limtui has copied to this computer.
     all_brought: Set<Text>,
     // A call failed.
     missed: Bool,
@@ -60,12 +60,12 @@ impl State {
         }
     }
 
-    // The person copies on the iPhone. limview does not see it.
+    // The person copies on the iPhone. limtui does not see it.
     action copy_there(self, t: Text) -> State {
         Self { ..self, iphone: t, copied_there: self.copied_there | {t} }
     }
 
-    // The person copies on this computer. limview does not see it.
+    // The person copies on this computer. limtui does not see it.
     action copy_here(self, t: Text) -> State {
         Self { ..self, mac: t }
     }
@@ -74,7 +74,7 @@ impl State {
     action paste(self, t: Text) -> State {
         require t == self.mac;
         require self.asked.len() < 3;
-        // At first limview took the text as known before it was put there.
+        // At first limtui took the text as known before it was put there.
         let known = if ORDERED { self.known } else { Some(t) };
         Self { ..self, known, asked: self.asked.push(Put(t)) }
     }
@@ -166,13 +166,13 @@ impl State {
         }
     }
 
-    // limview brings to this computer only what was copied on the iPhone, or
+    // limtui brings to this computer only what was copied on the iPhone, or
     // what it put there itself: never what the iPhone held before.
     fn brings_only_what_is_new(self) -> Bool {
         all t in self.all_brought { t in self.copied_there || t in self.put }
     }
 
-    // Once the asked calls are done, limview knows what the iPhone holds,
+    // Once the asked calls are done, limtui knows what the iPhone holds,
     // unless the person copied there since or a call failed.
     fn knows_the_iphone(self) -> Bool {
         (self.asked.len() == 0 && self.copied_there.len() == 0 && !self.missed)
@@ -192,7 +192,7 @@ model ordered {
     deadlock = false;
 }
 
-// As limview first was: a read that overtakes the paste before it brings
+// As limtui first was: a read that overtakes the paste before it brings
 // what the iPhone held before the view opened, over this computer's own.
 model threads {
     ..ordered;
