@@ -355,6 +355,15 @@ impl Player {
                 };
                 match left {
                     None => vec![],
+                    // As Limrun's viewer pastes on a Mac: on its clipboard,
+                    // then Cmd+V. Any text, at once.
+                    Some(text) if kind == Kind::Macos => {
+                        pasted_on_mac(&text).unwrap_or_else(|| {
+                            self.journal
+                                .note("error: the paste is over 1 MB, and was not sent");
+                            vec![]
+                        })
+                    }
                     Some(text) if desktop => {
                         if text.chars().nth(TYPED_MOST).is_some() {
                             self.journal.note(&format!(
@@ -740,6 +749,8 @@ const TYPED_PIECE: usize = 300;
 /// The most characters typed on a desktop, two to four messages each: past
 /// it a paste is cut, never millions of keys.
 const TYPED_MOST: usize = 10_000;
+/// The most a Mac is pasted at once, as Limrun's viewer allows.
+const PASTED_MOST: usize = 1 << 20;
 
 /// Text typed, as the machine takes it: from the terminal and from a host
 /// alike.
@@ -790,6 +801,15 @@ fn typed_on_phone(text: &str) -> Vec<Vec<u8>> {
 
 /// Desktops take keys, not text. What a US keyboard lacks is left out, and
 /// what is past TYPED_MOST.
+/// A paste on a Mac: put on its clipboard, then Cmd+V. None when too large.
+fn pasted_on_mac(text: &str) -> Option<Vec<Vec<u8>>> {
+    (text.len() <= PASTED_MOST).then(|| {
+        let mut out = vec![control::clipboard(text, false)];
+        out.extend(control::desktop_key(control::V, &[control::COMMAND]));
+        out
+    })
+}
+
 fn typed_on_desktop(text: &str) -> Vec<Vec<u8>> {
     text.chars()
         .take(TYPED_MOST)
@@ -1174,6 +1194,18 @@ mod tests {
         assert!(controlled(Kind::Android, 'c').is_empty());
         assert_eq!(typing(Kind::Android, "hi"), typed_on_phone("hi"));
         assert_eq!(typing(Kind::Macos, "hi"), typed_on_desktop("hi"));
+    }
+
+    #[test]
+    fn a_paste_on_a_mac_goes_on_its_clipboard_whole_and_cmd_v_pastes_it() {
+        let text = "dünya ✓ 日本語";
+        let sent = pasted_on_mac(text).unwrap();
+        assert_eq!(sent[0], control::clipboard(text, false));
+        assert_eq!(
+            sent[1..],
+            control::desktop_key(control::V, &[control::COMMAND])
+        );
+        assert!(pasted_on_mac(&"a".repeat(PASTED_MOST + 1)).is_none());
     }
 
     #[test]

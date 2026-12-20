@@ -34,6 +34,10 @@ Preconditions: none.
   to Developer, with the phone's own momentum, and six turns up scrolled it
   back up. As Limrun's viewer, a dragged finger, lifted 150 ms after the last
   turn.
+- 2026-12-20, a Mac (deleted after, all lists empty): a bracketed paste of
+  "Merhaba dünya — çok güzel ✓" and "second line 日本語" into limtui reached
+  an empty TextEdit document whole, both lines, and `pbpaste` on the Mac gave
+  the same text: put on its clipboard, then Cmd+V, as Limrun's viewer does.
 
 ## Gotchas
 

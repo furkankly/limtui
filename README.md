@@ -45,8 +45,8 @@ Built on [ratatui](https://ratatui.rs) and [libwebrtc](https://webrtc.org).
 | --- | --- | --- |
 | iPhone (iOS simulator) | live video, touch, pinch, keys, paste, clipboard both ways | Console, Events, Network, Perf, Stats, Logs, Connect |
 | Android emulator | live video, touch, pinch, keys, paste, Back and Recents | Console, Events, Network, Perf, Stats, Logs, Connect |
-| macOS | live video, mouse, keys | Console, Events, Network, Perf, Stats, Connect |
-| Windows | live video, mouse, keys | Events, Stats |
+| macOS | live video, mouse, keys, paste | Console, Events, Network, Perf, Stats, Connect |
+| Windows | live video, mouse, keys, paste | Events, Stats |
 | Xcode and Gradle build machines | each build's log, with its errors | |
 
 ## Supported terminals
@@ -167,7 +167,7 @@ and `/limtui close`.
 - The device in its frame, drawn at the terminal's own pixel size and the stream's frame rate.
 - Click and drag to touch, Alt+drag to pinch. Keys go to the machine.
 - The wheel scrolls, up and down and sideways. On a phone it drags a finger, as Limrun's own viewer does, and lifts it once the wheel stops.
-- A paste is typed on the machine. On an iPhone it reaches the clipboard too, and what is copied there comes back to your computer when you leave the window.
+- A paste reaches the machine. On a Mac it goes on its clipboard and Cmd+V pastes it, as in Limrun's viewer, so any text arrives whole; elsewhere it is typed. On an iPhone it reaches the clipboard too, and what is copied there comes back to your computer when you leave the window.
 - An app (`.ipa`, `.app`, `.apk`) dropped on the terminal installs.
 - A lost connection is made again; the view says when it is reconnecting.
 
@@ -203,7 +203,7 @@ and `/limtui close`.
 | any key | goes to the machine |
 | Ctrl+Q | closes the view; the machine runs on |
 | Alt+drag | pinches |
-| Cmd+V / paste | types the paste on the machine |
+| Cmd+V / paste | pastes on the machine |
 
 In a build's log: `/` finds, `e` the next error, `c` copies, `s` saves and opens it in
 `less`, `[` and `]` move between builds.

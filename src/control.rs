@@ -118,6 +118,21 @@ pub fn desktop_key(code: u16, modifiers: &[u16]) -> Vec<Vec<u8>> {
 
 pub const SHIFT: u16 = 0x38;
 pub const CONTROL: u16 = 0x3b;
+pub const COMMAND: u16 = 0x37;
+/// V on a Mac's keyboard.
+pub const V: u16 = 0x09;
+
+/// Puts text on the machine's clipboard, as Limrun's viewer does before a
+/// Mac's Cmd+V: the kind, a sequence of 0, whether to paste it too, then
+/// its length and the text.
+pub fn clipboard(text: &str, paste: bool) -> Vec<u8> {
+    let mut m = vec![9];
+    m.extend(0u64.to_be_bytes());
+    m.push(u8::from(paste));
+    m.extend((text.len() as u32).to_be_bytes());
+    m.extend(text.as_bytes());
+    m
+}
 
 /// The key that types `c` on a US keyboard, and whether Shift is held.
 pub fn us_key(c: char) -> Option<(u16, bool)> {
@@ -195,6 +210,15 @@ mod tests {
         assert_eq!(touch(Action::Down, P).len(), 32);
         assert_eq!(mouse(Action::Move, P, 0).len(), 18);
         assert_eq!(scroll(P, 0.0, 1.0).len(), 21);
+        // As Limrun's viewer encodes it: 14 bytes, then the text.
+        assert_eq!(
+            clipboard("hé", false),
+            [
+                vec![9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3],
+                "hé".as_bytes().to_vec()
+            ]
+            .concat()
+        );
         assert_eq!(key(3)[0].len(), 14);
         assert_eq!(typed("ş@"), [1, 0, 0, 0, 3, 0xc5, 0x9f, b'@']);
     }
