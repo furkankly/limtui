@@ -185,20 +185,28 @@ const KEYS: Record<string, string> = {
   pagedown: 'pagedown',
   home: 'home',
   end: 'end',
+  insert: 'insert',
+  ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`f${i + 1}`, `f${i + 1}`])),
 }
 
 /** A space may arrive as the character or under a name. */
 const SPACES = new Set([' ', 'space', 'spacebar'])
 
 export function keyLine(k: ClientKeyEvent): string | undefined {
-  if (k.meta) return undefined
+  // What is held, as limtui names it: a Client's meta is Alt.
+  const held = [k.shift && 'shift', k.meta && 'alt', k.ctrl && 'ctrl'].filter(Boolean).join(' ')
   const named = KEYS[k.key]
-  if (named !== undefined) return `key ${named}`
-  if (SPACES.has(k.key)) return 'text " "'
+  if (named !== undefined) return `key ${named}${held && ` ${held}`}`
   // A key the host has no name for arrives as the bytes the terminal sent for
-  // it: an escape and a code, which is nothing typed.
-  if (k.key.startsWith('\u001b')) return undefined
-  if (k.ctrl) return /^[a-z]$/.test(k.key) ? `control ${k.key}` : undefined
+  // it, which limtui reads as it reads a terminal's.
+  if (k.key.startsWith('\u001b')) return `keys ${JSON.stringify(k.key)}`
+  const key = SPACES.has(k.key) ? ' ' : k.key
+  if (k.ctrl || k.meta) {
+    if ([...key].length !== 1) return undefined
+    if (k.ctrl && !k.meta && /^[a-z]$/.test(key)) return `control ${key}`
+    return `key ${JSON.stringify(key)} ${held}`
+  }
+  if (key === ' ') return 'text " "'
   // Keys typed fast, and a paste, arrive as one key holding the text. As a
   // JSON string, so that two spaces stay two.
   const text = k.key.replace(/[\u0000-\u001f\u007f]+/g, ' ')

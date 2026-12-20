@@ -1,6 +1,6 @@
 //! What the terminal sends: keys, the mouse, and its answers about pictures.
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum Input {
     /// The terminal has taken a picture, by its id where it said one, or
     /// refused it and said why.
@@ -21,7 +21,93 @@ pub enum Input {
     Key(Key),
     /// A letter with Ctrl held.
     Control(char),
+    /// A key with others held, which no input above says.
+    Chord(Struck, Mods),
     Quit,
+}
+
+/// What was struck: a named key, or the character on the key.
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Struck {
+    Named(Key),
+    Char(char),
+}
+
+/// The keys held with another. Cmd is what terminals call super.
+#[derive(Debug, PartialEq, Clone, Copy, Default)]
+pub struct Mods {
+    pub shift: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+    pub cmd: bool,
+}
+
+impl Mods {
+    pub const ALT: Self = Self {
+        shift: false,
+        alt: true,
+        ctrl: false,
+        cmd: false,
+    };
+
+    /// A terminal's modifier number: one more than its bits. Caps and Num
+    /// Lock are not held keys.
+    fn of(number: u32) -> Self {
+        let bits = number.saturating_sub(1);
+        Self {
+            shift: bits & 1 != 0,
+            alt: bits & 2 != 0,
+            ctrl: bits & 4 != 0,
+            cmd: bits & 8 != 0,
+        }
+    }
+
+    pub fn none(self) -> bool {
+        self == Self::default()
+    }
+}
+
+/// A key and what was held with it, as the simplest input that says it:
+/// a key alone is a Key or Text, and Ctrl with a letter a Control, as
+/// terminals that know no better tell them.
+pub fn chord(key: Struck, mods: Mods) -> Option<Input> {
+    let only = |m: Mods| mods == m;
+    Some(match key {
+        Struck::Char(c) if c.is_control() => return None,
+        Struck::Named(key) if mods.none() => Input::Key(key),
+        Struck::Char(c) if mods.none() => Input::Text(c.to_string()),
+        // Shift with a character is the character it types.
+        Struck::Char(c)
+            if only(Mods {
+                shift: true,
+                ..Mods::default()
+            }) =>
+        {
+            Input::Text(c.to_uppercase().collect())
+        }
+        Struck::Char(c @ 'a'..='z')
+            if only(Mods {
+                ctrl: true,
+                ..Mods::default()
+            }) =>
+        {
+            match c {
+                'q' => Input::Quit,
+                c => Input::Control(c),
+            }
+        }
+        // An upper case letter, as some terminals tell one with Shift held.
+        Struck::Char(c @ 'A'..='Z') => {
+            return chord(
+                Struck::Char(c.to_ascii_lowercase()),
+                Mods {
+                    shift: true,
+                    ..mods
+                },
+            );
+        }
+        key => Input::Chord(key, mods),
+    })
 }
 
 #[derive(Debug, PartialEq, Clone, Copy)]
@@ -39,6 +125,9 @@ pub enum Key {
     PageUp,
     PageDown,
     Delete,
+    Insert,
+    /// F1 to F12.
+    F(u8),
 }
 
 impl Key {
@@ -58,6 +147,14 @@ impl Key {
             Self::Right => 0x7c,
             Self::Down => 0x7d,
             Self::Up => 0x7e,
+            // As Limrun's viewer: Insert where a Mac's keyboard has Help.
+            Self::Insert => 0x72,
+            Self::F(n) => {
+                const F: [u16; 12] = [
+                    0x7a, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6d, 0x67, 0x6f,
+                ];
+                F[usize::from(n.clamp(1, 12) - 1)]
+            }
         }
     }
 
@@ -77,6 +174,8 @@ impl Key {
             Self::Escape => 111,
             Self::Delete => 112,
             Self::End => 123,
+            Self::Insert => 124,
+            Self::F(n) => 130 + i32::from(n.clamp(1, 12)),
         }
     }
 }
@@ -200,10 +299,14 @@ fn one(b: &[u8]) -> Option<(usize, Option<Input>)> {
             let end = 2 + b[2..].iter().position(|c| (0x40..=0x7e).contains(c))?;
             Some((end + 1, csi(&b[2..end], b[end])))
         }
-        [0x1b, b'O', letter, ..] => Some((3, named(b"", *letter).map(Input::Key))),
+        [0x1b, b'O', letter, ..] => Some((3, named(b"", *letter, true))),
         // Alone it may be the key, or a sequence cut by the read: the
         // reader waits a moment to tell.
         [0x1b] => None,
+        // Alt and a key, as terminals without the kitty protocol tell it.
+        [0x1b, b'\r', ..] => Some((2, chord(Struck::Named(Key::Enter), Mods::ALT))),
+        [0x1b, 0x7f, ..] => Some((2, chord(Struck::Named(Key::Backspace), Mods::ALT))),
+        [0x1b, c @ 0x20..=0x7e, ..] => Some((2, chord(Struck::Char(char::from(*c)), Mods::ALT))),
         [0x1b, ..] => Some((1, None)),
         [0x11, ..] => Some((1, Some(Input::Quit))), // Ctrl+Q
         [b'\r', ..] => Some((1, Some(Input::Key(Key::Enter)))),
@@ -230,29 +333,94 @@ fn one(b: &[u8]) -> Option<(usize, Option<Input>)> {
     }
 }
 
-fn named(params: &[u8], end: u8) -> Option<Key> {
-    // After a `;` come the modifiers.
-    let number = params.split(|c| *c == b';').next().unwrap_or(b"");
-    Some(match (number, end) {
+/// The numbers of a sequence's fields, `;` between them: of each, its
+/// first, before any `:`.
+fn fields(params: &str) -> Vec<Option<u32>> {
+    params
+        .split(';')
+        .map(|f| f.split(':').next()?.parse().ok())
+        .collect()
+}
+
+/// A key, as `CSI number ; modifiers end` or `SS3 end` tells it. `ss3`:
+/// after `ESC O`, where R is F3; after `CSI` it is the cursor's place.
+fn named(params: &[u8], end: u8, ss3: bool) -> Option<Input> {
+    let params = std::str::from_utf8(params).ok()?;
+    if params.starts_with(['?', '<', '>', '=']) {
+        return None;
+    }
+    let numbers = fields(params);
+    let number = numbers.first().copied().flatten();
+    let mods = Mods::of(numbers.get(1).copied().flatten().unwrap_or(1));
+    let key = match (number, end) {
         (_, b'A') => Key::Up,
         (_, b'B') => Key::Down,
         (_, b'C') => Key::Right,
         (_, b'D') => Key::Left,
-        (_, b'H') | (b"1" | b"7", b'~') => Key::Home,
-        (_, b'F') | (b"4" | b"8", b'~') => Key::End,
-        (b"3", b'~') => Key::Delete,
-        (b"5", b'~') => Key::PageUp,
-        (b"6", b'~') => Key::PageDown,
+        (_, b'H') | (Some(1 | 7), b'~') => Key::Home,
+        (_, b'F') | (Some(4 | 8), b'~') => Key::End,
+        // Shift+Tab.
+        (_, b'Z') => {
+            return chord(
+                Struck::Named(Key::Tab),
+                Mods {
+                    shift: true,
+                    ..mods
+                },
+            );
+        }
+        (_, b'P') | (Some(11), b'~') => Key::F(1),
+        (_, b'Q') | (Some(12), b'~') => Key::F(2),
+        (_, b'R') if ss3 => Key::F(3),
+        (Some(13), b'~') => Key::F(3),
+        (_, b'S') | (Some(14), b'~') => Key::F(4),
+        // F5 is 15, then a gap before F6 at 17 and before F11 at 23.
+        (Some(n @ 15..=24), b'~') if n != 16 && n != 22 => {
+            Key::F(n as u8 - 10 - u8::from(n > 16) - u8::from(n > 22))
+        }
+        (Some(2), b'~') => Key::Insert,
+        (Some(3), b'~') => Key::Delete,
+        (Some(5), b'~') => Key::PageUp,
+        (Some(6), b'~') => Key::PageDown,
+        // xterm's other keys: `CSI 27 ; modifiers ; code ~`.
+        (Some(27), b'~') => return struck(numbers.get(2).copied().flatten()?, mods),
+        // The kitty keyboard protocol's: `CSI code ; modifiers u`.
+        (Some(code), b'u') => return struck(code, mods),
         _ => return None,
-    })
+    };
+    chord(Struck::Named(key), mods)
+}
+
+/// A key the kitty protocol tells by its code: Unicode's, or its own for the
+/// keypad.
+fn struck(code: u32, mods: Mods) -> Option<Input> {
+    let key = match code {
+        27 => Struck::Named(Key::Escape),
+        13 | 57414 => Struck::Named(Key::Enter),
+        9 => Struck::Named(Key::Tab),
+        127 | 8 => Struck::Named(Key::Backspace),
+        // The keypad's digits, then . / * - + and, past its Enter, =.
+        57399..=57408 => Struck::Char(char::from_digit(code - 57399, 10)?),
+        57409..=57413 | 57415 => Struck::Char(match code {
+            57409 => '.',
+            57410 => '/',
+            57411 => '*',
+            57412 => '-',
+            57413 => '+',
+            _ => '=',
+        }),
+        57344.. => return None,
+        code => Struck::Char(char::from_u32(code)?),
+    };
+    chord(key, mods)
 }
 
 fn csi(params: &[u8], end: u8) -> Option<Input> {
     if params.is_empty() && matches!(end, b'I' | b'O') {
         return Some(Input::Focus(end == b'I'));
     }
-    if let Some(key) = named(params, end) {
-        return Some(Input::Key(key));
+    if let Some(key) = named(params, end, false) {
+        return Some(key);
     }
     let params = std::str::from_utf8(params).ok()?;
     if let Some(mode) = params.strip_prefix("?1016;") {
@@ -329,7 +497,13 @@ mod tests {
             [Input::Key(Key::Enter), Input::Text("b".into())]
         );
         // Alt+_ typed, which is no answer about a picture.
-        assert_eq!(all(b"\x1b_ab").0, [Input::Text("_ab".into())]);
+        assert_eq!(
+            all(b"\x1b_ab").0,
+            [
+                Input::Chord(Struck::Char('_'), Mods::ALT),
+                Input::Text("ab".into())
+            ]
+        );
         // An answer that never ends lets go, for Ctrl+Q at once.
         assert_eq!(
             all(b"\x1b_Gi=1;\x11").0,
@@ -356,6 +530,57 @@ mod tests {
                 key(Delete),
                 key(Tab),
                 Input::Control('c'),
+            ]
+        );
+    }
+
+    #[test]
+    fn keys_held_with_others_are_read_as_kitty_and_xterm_tell_them() {
+        use Key::*;
+        let held = |shift, alt, ctrl, cmd| Mods {
+            shift,
+            alt,
+            ctrl,
+            cmd,
+        };
+        let chord = |key, mods| Input::Chord(key, mods);
+        let (found, rest) = all(concat!(
+            // The kitty protocol: Escape, Cmd+S, Ctrl+Shift+Z, Alt+Enter,
+            // Ctrl+Q and Ctrl+C, the keypad's 5, and Caps Lock held with a.
+            "\x1b[27u\x1b[115;9u\x1b[122;6u\x1b[13;3u\x1b[113;5u\x1b[99;5u\x1b[57404u\x1b[97;65u",
+            // xterm: Shift+Up, Ctrl+Alt+Delete, F1 and Cmd+F1, F3, F5, F12
+            // and Ctrl+F11, Shift+Tab, Insert, and Ctrl+1 as its other keys.
+            "\x1b[1;2A\x1b[3;7~\x1bOP\x1b[1;9P\x1bOR\x1b[15~\x1b[24~\x1b[23;5~\x1b[Z\x1b[2~\x1b[27;5;49~",
+            // Alt+x and Alt+Backspace, as ESC before them.
+            "\x1bx\x1b\x7f",
+            // The kitty protocol's answer to its query, and a cursor's place: nothing.
+            "\x1b[?1u\x1b[12;3R",
+        ).as_bytes());
+        assert_eq!(rest, b"");
+        assert_eq!(
+            found,
+            [
+                Input::Key(Escape),
+                chord(Struck::Char('s'), held(false, false, false, true)),
+                chord(Struck::Char('z'), held(true, false, true, false)),
+                chord(Struck::Named(Enter), Mods::ALT),
+                Input::Quit,
+                Input::Control('c'),
+                Input::Text("5".into()),
+                Input::Text("a".into()),
+                chord(Struck::Named(Up), held(true, false, false, false)),
+                chord(Struck::Named(Delete), held(false, true, true, false)),
+                Input::Key(F(1)),
+                chord(Struck::Named(F(1)), held(false, false, false, true)),
+                Input::Key(F(3)),
+                Input::Key(F(5)),
+                Input::Key(F(12)),
+                chord(Struck::Named(F(11)), held(false, false, true, false)),
+                chord(Struck::Named(Tab), held(true, false, false, false)),
+                Input::Key(Insert),
+                chord(Struck::Char('1'), held(false, false, true, false)),
+                chord(Struck::Char('x'), Mods::ALT),
+                chord(Struck::Named(Backspace), Mods::ALT),
             ]
         );
     }

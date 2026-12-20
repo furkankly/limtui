@@ -96,10 +96,17 @@ pub fn rotate() -> Vec<u8> {
 
 /// A phone's key, by Android key code, pressed and let go.
 pub fn key(code: i32) -> [Vec<u8>; 2] {
+    key_held(code, 0)
+}
+
+/// A phone's key with others held, in Android's meta state: Shift 1, Alt 2,
+/// Ctrl 0x1000, Meta (Cmd) 0x10000.
+pub fn key_held(code: i32, meta: i32) -> [Vec<u8>; 2] {
     [0u8, 1].map(|action| {
         let mut m = vec![0, action];
         m.extend(code.to_le_bytes());
-        m.extend([0; 8]); // Not a repeat, no modifiers.
+        m.extend(0i32.to_le_bytes()); // Not a repeat.
+        m.extend(meta.to_le_bytes());
         m
     })
 }
@@ -119,6 +126,7 @@ pub fn desktop_key(code: u16, modifiers: &[u16]) -> Vec<Vec<u8>> {
 pub const SHIFT: u16 = 0x38;
 pub const CONTROL: u16 = 0x3b;
 pub const COMMAND: u16 = 0x37;
+pub const OPTION: u16 = 0x3a;
 /// V on a Mac's keyboard.
 pub const V: u16 = 0x09;
 

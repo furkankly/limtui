@@ -47,8 +47,9 @@ const PLACED: u8 = 77;
 /// The other screen, no cursor, every mouse move, in pixels where known,
 /// pastes marked as such, and the window's coming and going.
 const ENTER: &[u8] =
-    b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?2004h\x1b[?1004h\x1b[?1016$p";
-const LEAVE: &[u8] = b"\x1b[?1004l\x1b[?2004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l";
+    b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?2004h\x1b[?1004h\x1b[?1016$p\x1b[>1u";
+const LEAVE: &[u8] =
+    b"\x1b[<u\x1b[?1004l\x1b[?2004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l";
 /// Takes every picture away.
 const CLEAR: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
 

@@ -72,8 +72,16 @@ test('keys are named, typed or left out', () => {
   expect(keyLine({ key: 'pagedown' })).toBe('key pagedown')
   expect(keyLine({ key: ' ' })).toBe('text " "')
   expect(keyLine({ key: 'a\nb"' })).toBe('text "a b\\""')
-  expect(keyLine({ key: 'v', meta: true })).toBeUndefined()
-  expect(keyLine({ key: '1', ctrl: true })).toBeUndefined()
+  // What is held goes with it; a Client's meta is Alt.
+  expect(keyLine({ key: 'up', shift: true, meta: true })).toBe('key up shift alt')
+  expect(keyLine({ key: 'f5' })).toBe('key f5')
+  expect(keyLine({ key: 'v', meta: true })).toBe('key "v" alt')
+  expect(keyLine({ key: '1', ctrl: true })).toBe('key "1" ctrl')
+  expect(keyLine({ key: 'space', ctrl: true })).toBe('key " " ctrl')
+  expect(keyLine({ key: 'c', ctrl: true })).toBe('control c')
+  expect(keyLine({ key: 'ab', ctrl: true })).toBeUndefined()
+  // A key without a name, as the terminal's bytes.
+  expect(keyLine({ key: '\u001b[15;2~' })).toBe('keys "\\u001b[15;2~"')
 })
 
 test('each numbered line is passed on once, also from a remounted overlay', () => {

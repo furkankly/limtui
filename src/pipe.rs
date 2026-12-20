@@ -23,14 +23,16 @@
 //!   scroll <x> <y> <ticks>
 //!   mouse <code> <x> <y> [up]     with the console: the mouse as a terminal
 //!                                 reports it (SGR codes), x and y in pixels
-//!   key <name> | control <letter> | text <JSON string>
+//!   key <name or JSON character> [shift] [alt] [ctrl] [cmd]
+//!   keys <JSON string>            a key's bytes, as a terminal sent them
+//!   control <letter> | text <JSON string>
 //!   focus in | focus out          the pane took or lost the keys
 //!   quit
 
 use serde_json::{Value, json};
 
 use crate::control::Action;
-use crate::input::Key;
+use crate::input::{self, Input, Key, Mods, Struck};
 
 #[derive(Debug, PartialEq)]
 pub enum Said {
@@ -63,8 +65,8 @@ pub enum Said {
         y: i32,
         released: bool,
     },
-    Key(Key),
-    Control(char),
+    /// Keys, as the terminal's reader tells them.
+    Keys(Vec<Input>),
     Text(String),
     /// Whether the host's pane has the keys.
     Focus(bool),
@@ -143,26 +145,42 @@ pub fn read(line: &str) -> Option<Said> {
             y: part(1)?,
             ticks: words.get(2)?.parse().ok().filter(|t: &f32| t.is_finite())?,
         },
-        "key" => Said::Key(match *words.first()? {
-            "enter" => Key::Enter,
-            "backspace" => Key::Backspace,
-            "tab" => Key::Tab,
-            "escape" => Key::Escape,
-            "left" => Key::Left,
-            "right" => Key::Right,
-            "up" => Key::Up,
-            "down" => Key::Down,
-            "home" => Key::Home,
-            "end" => Key::End,
-            "pageup" => Key::PageUp,
-            "pagedown" => Key::PageDown,
-            "delete" => Key::Delete,
+        "key" => {
+            // A character as a JSON string, or a key's name; then what is held.
+            let (key, held) = if rest.starts_with('"') {
+                let mut strings = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+                let text = strings.next()?.ok()?;
+                let mut chars = text.chars();
+                let c = chars.next().filter(|_| chars.next().is_none())?;
+                (Struck::Char(c), &rest[strings.byte_offset()..])
+            } else {
+                let held = rest.split_once(' ').map_or("", |(_, held)| held);
+                (Struck::Named(named(words.first()?)?), held)
+            };
+            let mut mods = Mods::default();
+            for word in held.split_whitespace() {
+                let held = match word {
+                    "shift" => &mut mods.shift,
+                    "alt" => &mut mods.alt,
+                    "ctrl" => &mut mods.ctrl,
+                    "cmd" => &mut mods.cmd,
+                    _ => return None,
+                };
+                *held = true;
+            }
+            Said::Keys(vec![input::chord(key, mods)?])
+        }
+        "keys" => match serde_json::from_str(rest).ok()? {
+            Value::String(text) => Said::Keys(keys(text.into_bytes())?),
             _ => return None,
-        }),
+        },
         "control" => {
             let mut letters = words.first()?.chars();
             let letter = letters.next().filter(char::is_ascii_lowercase)?;
-            letters.next().is_none().then_some(Said::Control(letter))?
+            letters
+                .next()
+                .is_none()
+                .then_some(Said::Keys(vec![Input::Control(letter)]))?
         }
         "text" => match serde_json::from_str(rest).ok()? {
             Value::String(text) if !text.is_empty() => Said::Text(text),
@@ -170,6 +188,51 @@ pub fn read(line: &str) -> Option<Said> {
         },
         _ => return None,
     })
+}
+
+/// A key by the name a host gives it.
+fn named(name: &str) -> Option<Key> {
+    Some(match name {
+        "enter" => Key::Enter,
+        "backspace" => Key::Backspace,
+        "tab" => Key::Tab,
+        "escape" => Key::Escape,
+        "left" => Key::Left,
+        "right" => Key::Right,
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "delete" => Key::Delete,
+        "insert" => Key::Insert,
+        f => Key::F(
+            f.strip_prefix('f')?
+                .parse()
+                .ok()
+                .filter(|n| (1..=12).contains(n))?,
+        ),
+    })
+}
+
+/// The keys in what a terminal sent, read as the terminal's own are.
+fn keys(mut bytes: Vec<u8>) -> Option<Vec<Input>> {
+    let keys: Vec<Input> = input::parse(&mut bytes)
+        .into_iter()
+        .filter(|i| {
+            matches!(
+                i,
+                Input::Key(_) | Input::Control(_) | Input::Chord(..) | Input::Text(_)
+            )
+        })
+        .collect();
+    // An Escape alone is the key, as the terminal's reader takes it in time.
+    match (&keys[..], &bytes[..]) {
+        ([], [0x1b]) => Some(vec![Input::Key(Key::Escape)]),
+        ([], _) => None,
+        _ => Some(keys),
+    }
 }
 
 /// One line to the host.
@@ -231,8 +294,47 @@ mod tests {
             read("pointer up 0.25 0.75 left"),
             Some(pinch(Action::Up, false))
         );
-        assert_eq!(read("key pageup"), Some(Said::Key(Key::PageUp)));
-        assert_eq!(read("control c"), Some(Said::Control('c')));
+        let keys = |k: &[Input]| Some(Said::Keys(k.to_vec()));
+        assert_eq!(read("key pageup"), keys(&[Input::Key(Key::PageUp)]));
+        assert_eq!(read("control c"), keys(&[Input::Control('c')]));
+        // What is held, by name; a character as JSON, a space too.
+        let held = |shift, alt, ctrl, cmd| Mods {
+            shift,
+            alt,
+            ctrl,
+            cmd,
+        };
+        assert_eq!(
+            read("key f5 shift alt"),
+            keys(&[Input::Chord(
+                Struck::Named(Key::F(5)),
+                held(true, true, false, false)
+            )])
+        );
+        assert_eq!(
+            read(r#"key " " ctrl"#),
+            keys(&[Input::Chord(
+                Struck::Char(' '),
+                held(false, false, true, false)
+            )])
+        );
+        assert_eq!(read(r#"key "q" ctrl"#), keys(&[Input::Quit]));
+        assert_eq!(
+            read(r#"key "s" cmd"#),
+            keys(&[Input::Chord(
+                Struck::Char('s'),
+                held(false, false, false, true)
+            )])
+        );
+        // A key the host has no name for, as the terminal's bytes.
+        assert_eq!(
+            read(r#"keys "\u001b[1;2A\u001bOP""#),
+            keys(&[
+                Input::Chord(Struck::Named(Key::Up), held(true, false, false, false)),
+                Input::Key(Key::F(1))
+            ])
+        );
+        assert_eq!(read(r#"keys "\u001b""#), keys(&[Input::Key(Key::Escape)]));
         assert_eq!(
             read(r#"text "a  \"b\"""#),
             Some(Said::Text("a  \"b\"".into()))
@@ -252,6 +354,9 @@ mod tests {
             "pointer down 0 0 alt left",
             "scroll 0 0 NaN",
             "key f13",
+            "key enter hyper",
+            r#"key "ab" ctrl"#,
+            r#"keys "\u001b[<0;1;1M""#,
             "control C",
             "control cc",
             "text hello",

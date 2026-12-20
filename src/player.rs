@@ -18,7 +18,7 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::console::{self, About, Chrome, Console, Link, Wire};
 use crate::control::{self, Action};
-use crate::input::{self, Input};
+use crate::input::{self, Input, Mods, Struck};
 use crate::journal::Journal;
 use crate::lim::{self, Kind, Machine};
 use crate::pipe::{self, Said};
@@ -377,8 +377,9 @@ impl Player {
                     Some(text) => typed_on_phone(&text),
                 }
             }
-            Input::Key(key) => keyed(kind, key),
-            Input::Control(c) => controlled(kind, c),
+            Input::Key(key) => pressed(kind, Struck::Named(key), Mods::default()),
+            Input::Control(c) => pressed(kind, Struck::Char(c), CTRL),
+            Input::Chord(key, mods) => pressed(kind, key, mods),
             Input::Mouse {
                 code,
                 x,
@@ -437,20 +438,33 @@ impl Player {
                     released,
                 },
                 Said::Text(text) => Input::Text(text),
-                Said::Key(key) => Input::Key(key),
-                Said::Control('q') => Input::Quit,
                 Said::Focus(has) => Input::Focus(has),
-                Said::Control(c) => Input::Control(c),
+                // Ctrl+Q closes, as in a terminal.
+                Said::Keys(keys) => {
+                    let goes_on = keys.into_iter().all(|key| match key {
+                        Input::Control('q') => self.input(Input::Quit),
+                        key => self.input(key),
+                    });
+                    if !goes_on {
+                        self.closed();
+                    }
+                    return goes_on;
+                }
                 said => return self.hosted(said, kind, desktop),
             };
             let goes_on = self.input(input);
             if !goes_on {
-                self.screen
-                    .write(format!("{}\n", serde_json::json!({ "says": "closed" })).into_bytes());
+                self.closed();
             }
             return goes_on;
         }
         self.hosted(said, kind, desktop)
+    }
+
+    /// Tells the host the person closed the view.
+    fn closed(&self) {
+        self.screen
+            .write(format!("{}\n", serde_json::json!({ "says": "closed" })).into_bytes());
     }
 
     /// What the host said of its room and the picture, or of the device
@@ -516,8 +530,20 @@ impl Player {
                 None => vec![],
             },
             Said::Text(text) => typing(kind, &text),
-            Said::Key(key) => keyed(kind, key),
-            Said::Control(c) => controlled(kind, c),
+            Said::Keys(keys) => {
+                let mut messages = vec![];
+                for key in keys {
+                    messages.extend(match key {
+                        Input::Key(key) => pressed(kind, Struck::Named(key), Mods::default()),
+                        Input::Control(c) => pressed(kind, Struck::Char(c), CTRL),
+                        Input::Chord(key, mods) => pressed(kind, key, mods),
+                        Input::Text(text) => typing(kind, &text),
+                        Input::Quit => return false,
+                        _ => vec![],
+                    });
+                }
+                messages
+            }
         };
         self.send(messages)
     }
@@ -762,21 +788,80 @@ fn typing(kind: Kind, text: &str) -> Vec<Vec<u8>> {
     }
 }
 
-/// A key, as the machine takes it.
-fn keyed(kind: Kind, key: input::Key) -> Vec<Vec<u8>> {
+const CTRL: Mods = Mods {
+    shift: false,
+    alt: false,
+    ctrl: true,
+    cmd: false,
+};
+
+/// A key and the keys held with it, as Limrun's viewer sends them: to a
+/// desktop each held key goes down first and up last; a phone takes Android's
+/// code with what is held in its meta state, and Cmd or Ctrl and M is its
+/// Menu key.
+fn pressed(kind: Kind, key: Struck, mods: Mods) -> Vec<Vec<u8>> {
     if kind.is_desktop() {
-        control::desktop_key(key.desktop(), &[])
-    } else {
-        control::key(key.phone()).to_vec()
+        let (code, shift) = match key {
+            Struck::Named(key) => (key.desktop(), false),
+            Struck::Char(c) => match control::us_key(c) {
+                Some(found) => found,
+                None => return vec![],
+            },
+        };
+        let held = [
+            (mods.cmd, control::COMMAND),
+            (mods.ctrl, control::CONTROL),
+            (mods.alt, control::OPTION),
+            (mods.shift || shift, control::SHIFT),
+        ];
+        let held: Vec<u16> = held.iter().filter(|h| h.0).map(|h| h.1).collect();
+        return control::desktop_key(code, &held);
     }
+    if key == Struck::Char('m') && (mods.cmd || mods.ctrl) {
+        return control::key(PHONE_MENU).to_vec();
+    }
+    let code = match key {
+        Struck::Named(key) => key.phone(),
+        Struck::Char(c) => match phone_code(c) {
+            Some(code) => code,
+            None => return vec![],
+        },
+    };
+    let meta = [
+        (mods.shift, 1),
+        (mods.alt, 2),
+        (mods.ctrl, 0x1000),
+        (mods.cmd, 0x10000),
+    ];
+    let meta = meta.iter().filter(|m| m.0).map(|m| m.1).sum();
+    control::key_held(code, meta).to_vec()
 }
 
-/// Ctrl and a key: a desktop's shortcut; a phone has none.
-fn controlled(kind: Kind, c: char) -> Vec<Vec<u8>> {
-    match control::us_key(c) {
-        Some((code, _)) if kind.is_desktop() => control::desktop_key(code, &[control::CONTROL]),
-        _ => vec![],
-    }
+/// Android's Menu key.
+const PHONE_MENU: i32 = 82;
+
+/// Android's code for the key a character is on, unshifted.
+fn phone_code(c: char) -> Option<i32> {
+    let at = |from: char| c as i32 - from as i32;
+    Some(match c {
+        'a'..='z' => 29 + at('a'),
+        '0'..='9' => 7 + at('0'),
+        ',' => 55,
+        '.' => 56,
+        ' ' => 62,
+        '`' => 68,
+        '-' => 69,
+        '=' => 70,
+        '[' => 71,
+        ']' => 72,
+        '\\' => 73,
+        ';' => 74,
+        '\'' => 75,
+        '/' => 76,
+        '*' => 17,
+        '+' => 81,
+        _ => return None,
+    })
 }
 
 /// Text typed on a phone, in pieces of at most TYPED_PIECE bytes, each
@@ -1185,13 +1270,50 @@ mod tests {
     };
 
     #[test]
-    fn a_shortcut_is_a_desktop_s_and_a_phone_has_none() {
+    fn keys_held_with_others_reach_a_machine_as_limruns_viewer_sends_them() {
         let (code, _) = control::us_key('c').unwrap();
         let copy = control::desktop_key(code, &[control::CONTROL]);
-        assert_eq!(controlled(Kind::Macos, 'c'), copy);
-        assert_eq!(controlled(Kind::Windows, 'c'), copy);
-        assert!(controlled(Kind::Iphone, 'c').is_empty());
-        assert!(controlled(Kind::Android, 'c').is_empty());
+        assert_eq!(pressed(Kind::Macos, Struck::Char('c'), CTRL), copy);
+        assert_eq!(pressed(Kind::Windows, Struck::Char('c'), CTRL), copy);
+        // Cmd+Shift+S: Cmd down first, Shift, S, then up the other way.
+        let mods = Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        };
+        let (s, _) = control::us_key('s').unwrap();
+        assert_eq!(
+            pressed(Kind::Macos, Struck::Char('s'), mods),
+            control::desktop_key(s, &[control::COMMAND, control::SHIFT])
+        );
+        // F5 alone, and Alt+F4.
+        assert_eq!(
+            pressed(Kind::Windows, Struck::Named(input::Key::F(4)), Mods::ALT),
+            control::desktop_key(0x76, &[control::OPTION])
+        );
+        // A phone: Android's code, and what is held in its meta state.
+        assert_eq!(
+            pressed(Kind::Android, Struck::Char('c'), CTRL),
+            control::key_held(31, 0x1000)
+        );
+        assert_eq!(
+            pressed(Kind::Iphone, Struck::Named(input::Key::Left), mods),
+            control::key_held(21, 0x10001)
+        );
+        assert_eq!(
+            pressed(
+                Kind::Android,
+                Struck::Named(input::Key::F(12)),
+                Mods::default()
+            ),
+            control::key(142)
+        );
+        // Cmd or Ctrl and M: the Menu key.
+        assert_eq!(
+            pressed(Kind::Android, Struck::Char('m'), CTRL),
+            control::key(82)
+        );
+        assert!(pressed(Kind::Android, Struck::Char('é'), CTRL).is_empty());
         assert_eq!(typing(Kind::Android, "hi"), typed_on_phone("hi"));
         assert_eq!(typing(Kind::Macos, "hi"), typed_on_desktop("hi"));
     }

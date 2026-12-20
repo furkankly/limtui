@@ -567,7 +567,7 @@ export const register: Register = (on, options) => {
     s.seen = passed.seen
     for (const line of passed.lines) {
       // Only what a person does: the room and the quit are this module's.
-      if (/^(mouse|key|text|control) /.test(line)) say($, s, line)
+      if (/^(mouse|keys?|text|control) /.test(line)) say($, s, line)
     }
     return next(e)
   })

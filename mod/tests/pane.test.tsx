@@ -153,6 +153,8 @@ test('the pointer and the keys reach the child as its lines', async ($, on) => {
     'key enter',
     'control c',
     'text "two  words"',
+    // F12, which the host has no name for, as the terminal's bytes.
+    'keys "\\u001b[24~"',
   ])
   w.exit()
   await settle()
