@@ -1,6 +1,6 @@
 ---
 name: limtui
-description: Shows the user a Limrun instance (iOS simulator, Android emulator, Windows or macOS machine) live in their terminal, in a new pane next to yours, where they can watch you use it and use it themselves with the mouse and keyboard. Use after you create a Limrun instance with lim or Limrun's MCP tools and the user wants to see it, try the app or watch you test it, or whenever the user asks to see the simulator, emulator or remote machine. Also covers installing limtui and what to do when it fails.
+description: Shows the user a Limrun instance (iOS simulator, Android emulator, Windows or macOS machine) live in their terminal, in a new pane next to yours, where they can watch you use it and use it themselves with the mouse and keyboard. Use right after you create a Limrun instance with lim or Limrun's MCP tools, so the user sees it, try the app or watch you test it, and whenever the user asks to see the simulator, emulator or remote machine. Also covers installing limtui and what to do when it fails.
 ---
 
 # Show the user a Limrun instance with limtui
@@ -19,7 +19,7 @@ limtui draws a Limrun instance live in the user's terminal. It only shows instan
 - Never pass limtui a token or API key. It gets the instance's token from `lim` and keeps it in memory only.
 - `lim login` is for the user to run. Never ask for their API key.
 - Always open a view with `--split`. Your shell isn't a terminal, so limtui can't draw in it; `--split` opens a new pane in the user's terminal instead. This only works when you run on the user's computer, inside Rex, tmux, WezTerm or kitty. Anywhere else, give the user `limtui open <id>` to run in a terminal pane of their own.
-- Don't open a view the user didn't ask for.
+- Right after you create an instance, with `lim` or Limrun's MCP tools, open a view of it, unless the user said they don't want one. Open a view of an instance you didn't create only when the user asks.
 - In Claude Code with the limtui plugin installed, don't run limtui at all: the plugin opens a pane by itself when you create an instance, with `lim <kind> create` or Limrun's MCP tools, or call Limrun's MCP tool `stream-device`.
 
 ## 1. Check what is installed
@@ -49,11 +49,11 @@ This shows a test screen generated on the user's computer. It needs no instance 
 
 ## 3. Show the instance
 
-Create the instance with `lim` as usual, then run one of these from the same directory:
+Create the instance with `lim` or Limrun's MCP tools as usual, then right away run one of these from the same directory:
 
 ```sh
 limtui --split right             # the instance lim last created in this workspace
-limtui open <id> --split right   # an instance by its id
+limtui open <id> --split right   # an instance by its id: use this after Limrun's MCP tools created it
 ```
 
 `--split` takes `right`, `left`, `down` or `up`; in kitty only `right` or `down`. On success it prints one line of JSON and exits 0:

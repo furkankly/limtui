@@ -12,10 +12,10 @@ To show the user an instance you started, follow steps 1 to 4 below. If you run 
 
 ## When to use it
 
-- After you start an instance, when the user wants to see it, try the app themselves, or watch you test it.
+- Right after you create an instance, with `lim` or Limrun's MCP tools, so the user sees it, can try the app themselves, or watch you test it.
 - When the user asks to see the simulator, emulator or remote machine.
 
-Don't open a view the user didn't ask for. Opening one costs nothing extra: the instance is billed while it runs, whether or not it's shown.
+Skip it only when the user said they don't want a view. Don't open a view of an instance you didn't create unless the user asks. Opening one costs nothing extra: the instance is billed while it runs, whether or not it's shown.
 
 ## Rules
 
@@ -58,11 +58,11 @@ Close it with `limtui close demo`.
 
 ## 3. Show the instance
 
-Create the instance with `lim` as usual, then run one of these from the same directory:
+Create the instance with `lim` or Limrun's MCP tools as usual, then right away run one of these from the same directory:
 
 ```sh
 limtui --split right             # the instance lim last created in this workspace
-limtui open <id> --split right   # an instance by its id
+limtui open <id> --split right   # an instance by its id: use this after Limrun's MCP tools created it
 ```
 
 `--split` takes `right`, `left`, `down` or `up`; in kitty only `right` or `down`. On success it prints one line of JSON and exits 0, with `"says":"shown"`:
