@@ -41,6 +41,7 @@ use crate::tui::{self, Tui};
 mod actions;
 mod chrome;
 mod connect;
+mod hosted;
 mod inputs;
 mod inspector;
 mod layout;
@@ -289,6 +290,8 @@ struct Ui {
     /// says its cells' size; and whether it is drawn by tmux's cells.
     mark: Option<u16>,
     tmux: bool,
+    /// Drawn in a host's pane, which gives the console no pastes.
+    hosted: bool,
 }
 
 #[derive(Default)]
@@ -365,6 +368,13 @@ pub enum Said {
 /// Where the mark was shown, at what cell size, in a terminal of what size.
 type Marked = (Rect, (u32, u32), (u16, u16));
 
+/// Where the console is drawn: the terminal it runs in, or a host's pane,
+/// told what to paint. Everything else is the same in both.
+enum Drawn {
+    Terminal(Tui),
+    Host(hosted::Hosted),
+}
+
 /// The console, owned by the view: what it shows, and what it reads.
 pub struct Console {
     about: About,
@@ -381,7 +391,9 @@ pub struct Console {
     screen: Screen,
     tell: crate::Tell<Said>,
     /// None once the view closes: nothing is drawn after.
-    terminal: Option<Tui>,
+    terminal: Option<Drawn>,
+    /// A host's cell, in pixels: a terminal's is asked of it.
+    host_cell: (u32, u32),
     /// What the picture's thread last said it did, and a cell's pixels.
     counts: Counts,
     cell: (u32, u32),
@@ -413,8 +425,14 @@ impl Console {
         about: About,
         wire: Option<Wire>,
         tell: crate::Tell<Said>,
+        hosted: bool,
     ) -> Self {
-        let size = screen::size().unwrap_or((80, 24));
+        // A host gives its room once it has drawn the pane.
+        let size = if hosted {
+            (80, 24)
+        } else {
+            screen::size().unwrap_or((80, 24))
+        };
         let side = about.kind.map(|kind| {
             let tell = tell.clone();
             Side::new(
@@ -453,8 +471,32 @@ impl Console {
                 console.clipboard = Some(Clipboard::start(device, bring));
             }
         }
-        console.terminal = tui::tui(size, Some(console.screen.clone())).ok();
+        console.ui.hosted = hosted;
+        console.terminal = if hosted {
+            hosted::hosted(size).map(Drawn::Host)
+        } else {
+            tui::tui(size, Some(console.screen.clone()))
+                .ok()
+                .map(Drawn::Terminal)
+        };
         console
+    }
+
+    /// The room a host gives the console, in cells of `cell` pixels.
+    pub fn room(&mut self, columns: u16, rows: u16, cell: (u32, u32)) {
+        if self.ui.size != (columns, rows) || self.host_cell != cell {
+            (self.ui.size, self.host_cell) = ((columns, rows), cell);
+            (self.redraw, self.again) = (true, true);
+        }
+    }
+
+    /// A cell's size in pixels: the host's, or as the terminal says it.
+    fn cell_now(&self) -> (u32, u32) {
+        if self.ui.hosted {
+            self.host_cell
+        } else {
+            screen::cell_pixels()
+        }
     }
 
     fn new(
@@ -478,6 +520,7 @@ impl Console {
             screen,
             tell,
             terminal: None,
+            host_cell: (0, 0),
             counts: Counts::default(),
             cell: (1, 1),
             last: [0; 2],
@@ -525,6 +568,7 @@ impl Console {
                 connect: false,
                 mark: None,
                 tmux: screen::in_tmux(),
+                hosted: false,
             },
         }
     }
@@ -627,8 +671,13 @@ impl Console {
         }
     }
 
-    /// Puts text on this computer's clipboard: whether it was put there.
+    /// Puts text on this computer's clipboard: whether it was put there. A
+    /// host is asked to, as it reaches the clipboard wherever it runs.
     fn copy(&self, text: &str) -> bool {
+        if self.ui.hosted {
+            self.screen.write(hosted::copy(text).into_bytes());
+            return true;
+        }
         screen::copy(text, &|sequence| self.screen.write_through(sequence))
     }
 
@@ -786,11 +835,15 @@ impl Console {
         side.logs();
         let on = self.ui.model.clone().unwrap_or(self.about.name.to_owned());
         for app in side.crashes() {
-            notice::notify(
-                "App crashed",
-                &format!("{app} crashed on the {on}"),
-                &|sequence| self.screen.write_through(sequence),
-            );
+            let said = format!("{app} crashed on the {on}");
+            if self.ui.hosted {
+                self.screen
+                    .write(hosted::notice("App crashed", &said).into_bytes());
+            } else {
+                notice::notify("App crashed", &said, &|sequence| {
+                    self.screen.write_through(sequence)
+                });
+            }
             self.journal.note(&format!("error: {app} crashed"));
         }
     }
@@ -805,13 +858,27 @@ impl Console {
         self.terminal = Some(terminal);
     }
 
-    fn turn(&mut self, terminal: &mut Tui) {
+    fn turn(&mut self, terminal: &mut Drawn) {
         let mut redraw = std::mem::take(&mut self.redraw);
         let mut again = std::mem::take(&mut self.again);
-        if tui::fit(terminal, &mut self.ui.size) {
+        let fitted = match terminal {
+            Drawn::Terminal(t) => tui::fit(t, &mut self.ui.size),
+            Drawn::Host(t) => {
+                // Drawn anew at the host's room: a buffer in memory is made
+                // at its size.
+                let (columns, rows) = self.ui.size;
+                let area = t.backend().buffer().area;
+                let resized = (area.width, area.height) != (columns, rows);
+                if resized && let Some(new) = hosted::hosted((columns, rows)) {
+                    *t = new;
+                }
+                resized
+            }
+        };
+        if fitted {
             (redraw, again) = (true, true);
         }
-        let mark = logo::columns(screen::cell_pixels());
+        let mark = logo::columns(self.cell_now());
         if mark != self.ui.mark {
             (self.ui.mark, redraw) = (mark, true);
         }
@@ -925,8 +992,20 @@ impl Console {
             let mut drawing = Drawing::default();
             let (about, ui, side, api) =
                 (&self.about, &self.ui, self.side.as_ref(), self.api.as_ref());
-            let _ = terminal.draw(|f| drawing = draw(f, about, ui, &seen, side, api));
-            self.show_mark(drawing.mark);
+            let draws = |f: &mut Frame| drawing = draw(f, about, ui, &seen, side, api);
+            match terminal {
+                Drawn::Terminal(t) => {
+                    let _ = t.draw(draws);
+                    self.show_mark(drawing.mark);
+                }
+                Drawn::Host(t) => {
+                    // Drawn in memory, which cannot fail.
+                    let Ok(done) = t.draw(draws);
+                    let line = hosted::chrome(done.buffer, drawing.mark);
+                    self.send_mark(drawing.mark);
+                    self.screen.write(line.into_bytes());
+                }
+            }
             let ui = &mut self.ui;
             (ui.hits, ui.rows, ui.links) = (drawing.hits, drawing.rows, drawing.links);
         }
@@ -937,6 +1016,18 @@ impl Console {
 }
 
 impl Console {
+    /// Sends a host limtui's mark where it was not yet sent at this size:
+    /// each drawing says where it goes.
+    fn send_mark(&mut self, at: Option<Rect>) {
+        let cell = self.host_cell;
+        if let Some(at) = at
+            && self.mark_sent != Some((cell, at.width))
+        {
+            self.screen.write(hosted::mark(cell, at.width).into_bytes());
+            self.mark_sent = Some((cell, at.width));
+        }
+    }
+
     /// Shows limtui's mark over the cells the header left it, after the
     /// text there: sent where it was not yet at this size, placed where it
     /// moved, and taken away where the header has no room for it.

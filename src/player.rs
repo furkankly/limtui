@@ -67,7 +67,8 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
     let tell: Tell = Arc::new(move |msg| {
         let _ = tell.send(msg);
     });
-    let console = console && out == Out::Terminal;
+    // In a host's pane the console is drawn by the host, from what it is told.
+    let hosted = out == Out::Pipe;
     let journal = Journal::new(console.then(|| {
         let tell = tell.clone();
         Arc::new(move |event| tell(Msg::Console(console::Said::Event(event)))) as _
@@ -99,7 +100,14 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
         };
         let tell = tell.clone();
         let tell = Arc::new(move |said| tell(Msg::Console(said)));
-        Console::start(screen.clone(), journal.clone(), about, Some(wire), tell)
+        Console::start(
+            screen.clone(),
+            journal.clone(),
+            about,
+            Some(wire),
+            tell,
+            hosted,
+        )
     });
     journal.note(
         match machine {
@@ -129,7 +137,8 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
         kind: kind.unwrap_or(Kind::Iphone),
         held: Held::default(),
         looks: Looks::default(),
-        pixels: false,
+        // A host tells the mouse in pixels.
+        pixels: hosted,
         console,
         out: control,
         screen: screen.clone(),
@@ -388,6 +397,41 @@ impl Player {
     /// What the host said.
     fn host(&mut self, said: Said) -> bool {
         let (kind, desktop) = (self.kind, self.kind.is_desktop());
+        // With the console, the host is a terminal: what it says goes the
+        // way a terminal's input does, and a close is told back to it.
+        if self.console.is_some() {
+            let input = match said {
+                Said::Mouse {
+                    code,
+                    x,
+                    y,
+                    released,
+                } => Input::Mouse {
+                    code,
+                    x,
+                    y,
+                    released,
+                },
+                Said::Text(text) => Input::Text(text),
+                Said::Key(key) => Input::Key(key),
+                Said::Control('q') => Input::Quit,
+                Said::Focus(has) => Input::Focus(has),
+                Said::Control(c) => Input::Control(c),
+                said => return self.hosted(said, kind, desktop),
+            };
+            let goes_on = self.input(input);
+            if !goes_on {
+                self.screen
+                    .write(format!("{}\n", serde_json::json!({ "says": "closed" })).into_bytes());
+            }
+            return goes_on;
+        }
+        self.hosted(said, kind, desktop)
+    }
+
+    /// What the host said of its room and the picture, or of the device
+    /// itself where there is no console.
+    fn hosted(&mut self, said: Said, kind: Kind, desktop: bool) -> bool {
         let messages = match said {
             Said::Quit => return false,
             Said::Shown => {
@@ -404,8 +448,17 @@ impl Player {
                 cell,
             } => {
                 self.screen.room(columns, rows, cell);
+                self.looks = self.looks.roomed(columns, rows, cell);
+                if let Some(console) = &mut self.console {
+                    let most = |n: u32| n.min(u32::from(u16::MAX)) as u16;
+                    console.room(most(columns), most(rows), cell);
+                }
                 return true;
             }
+            // The mouse is for the console; without it, pointers.
+            // The mouse and the focus are for the console; without it,
+            // pointers, and nothing.
+            Said::Mouse { .. } | Said::Focus(_) => vec![],
             Said::Again => {
                 self.screen.again();
                 return true;

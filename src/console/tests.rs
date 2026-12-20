@@ -371,6 +371,39 @@ fn clicks_on_the_console_are_its_own_and_on_the_picture_the_machines() {
 }
 
 #[test]
+fn in_a_hosts_pane_the_console_says_what_differs_and_asks_the_host_to_copy() {
+    let (mut console, painted) = console((140, 40));
+    console.ui.hosted = true;
+    let bottom = |b: &ratatui::buffer::Buffer| text(b).lines().last().unwrap().to_owned();
+    // Esc gives the keys back to Claude Code, which no terminal does.
+    let idle = bottom(&drawn(&mut console, &seen()));
+    assert!(idle.contains("Esc gives the keys back"), "{idle}");
+    // No file is dropped on a pane: Open takes its path.
+    console.mouse(32 + 3, at(&console, Hit::Open), false, false, None);
+    let said = bottom(&drawn(&mut console, &seen()));
+    assert!(said.contains("the path of an app file"), "{said}");
+    assert!(!said.contains("drop"), "{said}");
+    // Esc gives the keys back, so the prompt says Open cancels it.
+    console.mouse(0, at(&console, Hit::Open), false, false, None);
+    console.mouse(0, at(&console, Hit::Open), true, false, None);
+    let asking = bottom(&drawn(&mut console, &seen()));
+    assert!(asking.contains("Open cancels"), "{asking}");
+    console.ui.prompt = None;
+    // The clipboard is the host's to reach: no escape sequence is written.
+    while painted.try_recv().is_ok() {}
+    assert!(console.copy("lim ios connect"));
+    let written: Vec<u8> = painted
+        .try_iter()
+        .flat_map(|paint| match paint {
+            screen::Paint::Write(bytes) => bytes,
+            _ => vec![],
+        })
+        .collect();
+    let line = String::from_utf8(written).unwrap();
+    assert_eq!(line, "{\"says\":\"copy\",\"text\":\"lim ios connect\"}\n");
+}
+
+#[test]
 fn a_button_under_the_pointer_says_what_it_does_in_the_footer() {
     let (mut console, _) = console((140, 40));
     let bottom = |b: &ratatui::buffer::Buffer| text(b).lines().last().unwrap().to_owned();

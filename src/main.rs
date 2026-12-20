@@ -65,8 +65,9 @@ Options:
               Rex, tmux, WezTerm or kitty (kitty: right or down). Says
               a line of JSON once it shows, and opens no second view of a
               machine already shown
-  --pipe      Draw nothing: name each frame on stdout for a host that draws it,
-              and read the pointer and keys from stdin (an agent's pane does)
+  --pipe      Draw nothing: tell a host what to draw on stdout, the console as
+              text and each frame by name, and read the mouse and keys from
+              stdin (the Claude Code plugin's pane does)
   --plain     The picture alone, without Limrun's console around it
 
 It draws in a terminal that shows pictures the way kitty does: Ghostty,

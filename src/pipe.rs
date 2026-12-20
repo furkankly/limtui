@@ -4,8 +4,15 @@
 //!
 //! Out, one JSON object a line, by its `says`:
 //!   machine    id, kind
-//!   frame      shm, width, height, columns, rows   (RGBA; the reader unlinks it)
+//!   frame      shm, width, height, columns, rows, column, row
+//!              (RGBA; the reader unlinks it; column and row: where in the room)
 //!   error      text
+//! and with the console, which is drawn by the same code as in a terminal:
+//!   chrome     rows of runs [text, fg, bg, flags], mark   (what the console shows)
+//!   mark       rgba, width, height, columns                (limtui's mark, at a size)
+//!   copy       text           (for this computer's clipboard)
+//!   notice     title, text    (a notice for the person)
+//!   closed                    (the person closed the view)
 //!
 //! In, one line each:
 //!   room <columns> <rows> <cell width> <cell height>   the room to draw in
@@ -14,7 +21,10 @@
 //!   pointer down|up|move <x> <y> [left|right|middle] [alt]
 //!                                                       x and y from 0 to 1
 //!   scroll <x> <y> <ticks>
+//!   mouse <code> <x> <y> [up]     with the console: the mouse as a terminal
+//!                                 reports it (SGR codes), x and y in pixels
 //!   key <name> | control <letter> | text <JSON string>
+//!   focus in | focus out          the pane took or lost the keys
 //!   quit
 
 use serde_json::{Value, json};
@@ -46,9 +56,18 @@ pub enum Said {
         y: f64,
         ticks: f32,
     },
+    /// The mouse as a terminal tells it, for the console.
+    Mouse {
+        code: u16,
+        x: i32,
+        y: i32,
+        released: bool,
+    },
     Key(Key),
     Control(char),
     Text(String),
+    /// Whether the host's pane has the keys.
+    Focus(bool),
     Quit,
 }
 
@@ -97,6 +116,28 @@ pub fn read(line: &str) -> Option<Said> {
                 alt,
             }
         }
+        "mouse" => {
+            let n = |i: usize| words.get(i)?.parse::<i32>().ok().filter(|n| *n >= 0);
+            let released = match words.get(3) {
+                None => false,
+                Some(&"up") => true,
+                Some(_) => return None,
+            };
+            if words.len() > 4 {
+                return None;
+            }
+            Said::Mouse {
+                code: words.first()?.parse::<u16>().ok().filter(|c| *c < 256)?,
+                x: n(1)?,
+                y: n(2)?,
+                released,
+            }
+        }
+        "focus" => match rest.trim() {
+            "in" => Said::Focus(true),
+            "out" => Said::Focus(false),
+            _ => return None,
+        },
         "scroll" => Said::Scroll {
             x: part(0)?,
             y: part(1)?,
@@ -150,6 +191,19 @@ mod tests {
         };
         assert_eq!(read("room 40 30 10 20"), Some(room));
         assert_eq!(read("shown\n"), Some(Said::Shown));
+        let mouse = |code, released| Said::Mouse {
+            code,
+            x: 125,
+            y: 41,
+            released,
+        };
+        assert_eq!(read("mouse 0 125 41"), Some(mouse(0, false)));
+        assert_eq!(read("mouse 0 125 41 up"), Some(mouse(0, true)));
+        assert_eq!(read("mouse 35 125 41"), Some(mouse(35, false)));
+        assert_eq!(read("mouse 0 -1 41"), None);
+        assert_eq!(read("mouse 0 1 41 down"), None);
+        assert_eq!(read("focus out"), Some(Said::Focus(false)));
+        assert_eq!(read("focus sideways"), None);
         let down = Said::Pointer {
             action: Action::Down,
             button: 2,

@@ -144,6 +144,44 @@ pub struct Mark {
     pub filled: bool,
 }
 
+/// RGBA pixels of `size` laid at `at` in a picture of `whole`, the rest
+/// `colour`; cut where they do not fit.
+fn padded(
+    pixels: &[u8],
+    size: (u32, u32),
+    whole: (u32, u32),
+    at: (u32, u32),
+    (r, g, b): (u8, u8, u8),
+) -> Vec<u8> {
+    if size == whole {
+        return pixels.to_vec();
+    }
+    let mut out = [r, g, b, 255].repeat((whole.0 * whole.1) as usize);
+    let x = at.0.min(whole.0.saturating_sub(size.0)) as usize;
+    let y = at.1.min(whole.1.saturating_sub(size.1)) as usize;
+    let width = (size.0 as usize).min(whole.0 as usize - x);
+    for row in 0..(size.1 as usize).min(whole.1 as usize - y) {
+        let from = row * size.0 as usize * 4;
+        let into = ((y + row) * whole.0 as usize + x) * 4;
+        out[into..into + width * 4].copy_from_slice(&pixels[from..from + width * 4]);
+    }
+    out
+}
+
+/// Lays RGBA pixels over a colour: what was clear is that colour after.
+fn onto(pixels: &mut [u8], (r, g, b): (u8, u8, u8)) {
+    for p in pixels.as_chunks_mut::<4>().0 {
+        let a = u32::from(p[3]);
+        if a == 255 {
+            continue;
+        }
+        for (c, under) in p.iter_mut().zip([r, g, b]) {
+            *c = ((u32::from(*c) * a + u32::from(under) * (255 - a)) / 255) as u8;
+        }
+        p[3] = 255;
+    }
+}
+
 /// Draws boxes on a picture whose device screen is at `screen`.
 fn mark(pixels: &mut [u8], image: (u32, u32), screen: Rect, marks: &[Mark]) {
     let (iw, ih) = (image.0 as i64, image.1 as i64);
@@ -564,6 +602,21 @@ impl Looks {
         }
     }
 
+    /// A host's room, till a picture is drawn in it: its clicks land in
+    /// cells of its size, so the console's buttons work while it connects.
+    pub fn roomed(self, columns: u32, rows: u32, (cw, ch): (u32, u32)) -> Self {
+        if self.window.columns != 0 {
+            return self;
+        }
+        let window = Window {
+            columns,
+            rows,
+            width: columns * cw,
+            height: rows * ch,
+        };
+        Self { window, ..self }
+    }
+
     /// A cell's size in pixels, as last drawn.
     pub fn cell_size(&self) -> (u32, u32) {
         self.window.cell()
@@ -810,7 +863,13 @@ impl Painter {
         let started = Instant::now();
         // The console's stage, as a terminal of its own, and where it starts.
         let (cw, ch) = window.cell();
-        let stage = self.stage.filter(|_| self.out == Out::Terminal);
+        // A host given the console lays it out as a terminal would: only
+        // how the picture reaches it differs.
+        let stage = self.stage;
+        let framed = self.out == Out::Terminal || stage.is_some();
+        // Whole cells, where the picture is scaled to them: in tmux, and in a
+        // host's pane.
+        let in_cells = self.tmux || self.out == Out::Pipe;
         let (room, origin) = match stage {
             Some(s) => (
                 Window {
@@ -827,8 +886,8 @@ impl Painter {
         // picture upright, and says how it is turned.
         let native = (full.width(), full.height());
         let device = turn.shown(native);
-        // In a terminal the device is drawn in Limrun's frame for it.
-        if self.out == Out::Terminal {
+        // In the console the device is drawn in Limrun's frame for it.
+        if framed {
             let wanted = frame::placement(self.kind, device);
             if self.framer.placement() != wanted.as_ref() {
                 self.framer = Framer::new(wanted);
@@ -836,16 +895,16 @@ impl Painter {
         }
         let shape = self.framer.shape().unwrap_or(device);
         let mut place = match self.out {
-            Out::Terminal if self.tmux => Place::cells_in_the_middle(room, shape),
-            Out::Terminal => Place::fit(room, shape),
-            Out::Pipe => Place::cells(window, device),
+            Out::Pipe if stage.is_none() => Place::cells(window, device),
+            _ if in_cells => Place::cells_in_the_middle(room, shape),
+            _ => Place::fit(room, shape),
         };
         place.x += origin.0;
         place.y += origin.1;
-        if self.out == Out::Terminal {
+        if framed {
             let look = self.framer.look(device, (place.width, place.height));
             place = place.framed(look, device);
-            if !self.tmux {
+            if !in_cells {
                 // Drawn at its own size.
                 (place.width, place.height) = look.device;
             }
@@ -877,15 +936,31 @@ impl Painter {
         if turn != Turn::Upright {
             screen_pixels = turn.apply(&screen_pixels, (nw, nh));
         }
-        let mut pixels = if self.out == Out::Terminal {
+        let mut pixels = if framed {
             self.framer.compose(&screen_pixels)
         } else {
             screen_pixels.clone()
         };
         let (w, h) = (place.image.0 as usize, place.image.1 as usize);
-        if let Some(path) = self.shot.take().filter(|_| self.out == Out::Terminal) {
+        let screenshot = self.shot.take();
+        // A host draws the picture over its own background, not the stage's:
+        // what the frame leaves clear is the stage's colour, as in a terminal.
+        let clear = (self.out == Out::Pipe)
+            .then_some(stage)
+            .flatten()
+            .map(|s| s.background);
+        let unblended = match (clear, &screenshot) {
+            // A screenshot keeps the frame's own clear corners.
+            (Some(_), Some(_)) => Some(pixels.clone()),
+            _ => None,
+        };
+        if let Some(colour) = clear {
+            onto(&mut pixels, colour);
+        }
+        if let Some(path) = screenshot {
+            let pixels = unblended.as_ref().unwrap_or(&pixels);
             let rgba = image::ExtendedColorType::Rgba8;
-            let saved = image::save_buffer(&path, &pixels, w as u32, h as u32, rgba);
+            let saved = image::save_buffer(&path, pixels, w as u32, h as u32, rgba);
             (self.told)(Told::Shot(
                 path,
                 saved.map(|()| true).map_err(|e| e.to_string()),
@@ -895,6 +970,20 @@ impl Painter {
         if !self.marks.is_empty() {
             mark(&mut pixels, place.image, place.screen, &self.marks);
         }
+
+        // A host fits the picture to the cells it names, and shows its own
+        // background where it falls short: it is made to fill them, in the
+        // stage's colour, where it lies in them.
+        let (columns, rows) = (place.width.div_ceil(cw), place.height.div_ceil(ch));
+        let (w, h) = match clear {
+            Some(colour) => {
+                let whole = (columns * cw, rows * ch);
+                let at = (place.x % cw, place.y % ch);
+                pixels = padded(&pixels, (w as u32, h as u32), whole, at, colour);
+                (whole.0 as usize, whole.1 as usize)
+            }
+            None => (w, h),
+        };
 
         self.frames += 1;
         let name = format!("/limtui-{}-{}", std::process::id(), self.frames % 64);
@@ -919,9 +1008,11 @@ impl Painter {
             None => "\x1b[2J".to_owned(),
         };
         let out = if self.out == Out::Pipe {
+            // Where in the room it goes, for a host that lays out the console.
             let line = json!({
                 "says": "frame", "shm": name, "width": w, "height": h,
-                "columns": place.width.div_ceil(cw), "rows": place.height.div_ceil(ch),
+                "columns": columns, "rows": rows,
+                "column": place.x / cw, "row": place.y / ch,
             });
             format!("{line}\n")
         } else if self.tmux {
@@ -1303,6 +1394,27 @@ pub(crate) fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_hosts_picture_fills_its_cells_in_the_stages_colour() {
+        let red = [255, 0, 0, 255];
+        let pixels = red.repeat(2);
+        let out = padded(&pixels, (2, 1), (3, 2), (1, 0), (1, 2, 3));
+        let stage = [1, 2, 3, 255];
+        let want: Vec<u8> = [stage, red, red, stage, stage, stage].concat();
+        assert_eq!(out, want);
+        assert_eq!(padded(&pixels, (2, 1), (2, 1), (0, 0), (1, 2, 3)), pixels);
+    }
+
+    #[test]
+    fn what_the_frame_leaves_clear_is_the_stages_colour_for_a_host() {
+        let mut pixels = vec![10, 20, 30, 255, 99, 99, 99, 0, 200, 0, 0, 128];
+        onto(&mut pixels, (0xEF, 0xED, 0xE8));
+        assert_eq!(
+            pixels,
+            vec![10, 20, 30, 255, 0xEF, 0xED, 0xE8, 255, 219, 118, 115, 255]
+        );
+    }
 
     const WINDOW: Window = Window {
         columns: 100,

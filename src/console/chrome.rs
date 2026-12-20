@@ -78,16 +78,23 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui, area: Rect, drawn: &mut Drawing) {
             Span::styled("▏", fg(ACCENT)),
         ]);
         f.render_widget(line, area);
-        let hint = "a web address, or an app's path · Enter · Esc ";
+        // In a host's pane Esc gives the keys back: Open again cancels.
+        let hint = if ui.hosted {
+            "a web address, or an app's path · Enter · Open cancels "
+        } else {
+            "a web address, or an app's path · Enter · Esc "
+        };
         if area.width as usize > typed.chars().count() + 12 + hint.len() {
             f.render_widget(Line::styled(hint, fg(FAINT)).right_aligned(), area);
         }
         return;
     }
-    let hint = if area.width > 80 {
-        " Click the screen to use it · keys go to the machine · Ctrl+Q closes"
-    } else {
-        " Keys go to the machine · Ctrl+Q closes"
+    // A host's pane gives the keys back with Esc.
+    let hint = match (ui.hosted, area.width > 80) {
+        (false, true) => " Click the screen to use it · keys go to the machine · Ctrl+Q closes",
+        (false, false) => " Keys go to the machine · Ctrl+Q closes",
+        (true, true) => " Click the screen to use it · Esc gives the keys back · Ctrl+Q closes",
+        (true, false) => " Esc gives the keys back · Ctrl+Q closes",
     };
     // What is said keeps its end, where a path's name is.
     let room = usize::from(area.width).saturating_sub(2);
@@ -159,6 +166,11 @@ pub(super) fn told(hit: Hit, ui: &Ui) -> Option<(&'static str, &'static str)> {
         Hit::Record => (
             "Record",
             "record the screen; click again to save it and open it",
+        ),
+        // A host's pane takes no file dropped on it.
+        Hit::Open if ui.hosted => (
+            "Open",
+            "a web address on the device, or the path of an app file to install",
         ),
         Hit::Open => (
             "Open",
