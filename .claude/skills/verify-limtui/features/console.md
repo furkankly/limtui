@@ -137,9 +137,21 @@ Preconditions: none.
     (`spec/builds.spock`).
 - Sound needs the offer to say `speakerAudio: true`, as Limrun's viewer
   does: without it no sound comes.
-- Android closes the picture's control channel at Limrun's clipboard and
-  rotate messages: limtui types pastes, and turns it by its own setting. An
-  iPhone and a Mac take the clipboard message (2026-12-21).
+- A machine's stream token lets an Android take input and nothing else: it
+  closes the control channel at Limrun's clipboard message, its log saying
+  "Closing stream-only control channel: type 9 is not input". limtui streams
+  with the machine's own token, and with the stream token only where the
+  record has none; Limrun's console streams with a token of its own. An
+  Android takes the rotate message and does not turn: limtui turns it by its
+  own setting (2026-12-21).
+- An Android's first address can be a private one the relays cannot reach:
+  WebRTC says the connection Failed 15 ms into its checks, while the routes
+  that work are still on their way, and recovers by itself 15 ms later.
+  Before the control channel opens limtui waits a Failed out, as Limrun's
+  viewer does, till the 20 s deadline; and a first connection that showed
+  nothing is tried three times in all, as Limrun's viewer tries it
+  (`spec/reconnect.spock`). Before, about one start in three failed
+  (2026-12-21).
 - An iPhone's syslog starts when it is asked for; Android's log gives old
   lines first, so its crashes count from the device's time.
 - No lock anywhere: each view holds its state in one loop. The device

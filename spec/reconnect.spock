@@ -4,12 +4,17 @@
 // drops: it waits, a second and then twice as long each time up to sixteen,
 // asks Limrun where the machine streams now, and connects there. It gives up
 // after TRIES connections in a row that showed nothing, and when the machine
-// is gone. It never makes or stops a machine: it only asks.
+// is gone. A view that has not yet shown the machine connects again FIRST
+// times, as Limrun's viewer does: a first connection can fail for nothing
+// but the route it found. It never makes or stops a machine: it only asks.
 //
 // Checked against limtui's runs by `src/player.rs`'s tests, from the
 // `spock::reconnect` tracing events `retry` emits.
 
 const TRIES: Nat;
+
+// The tries a view that never showed the machine makes again.
+const FIRST: Nat;
 
 // Whether an answer that is not "gone", such as no network, ends it, as
 // limtui first did.
@@ -48,8 +53,11 @@ impl State {
 
     // A try that showed nothing more: wait and ask again, or give up.
     fn failed(self) -> State {
-        if self.tries + 1 > TRIES {
+        if self.shown && self.tries + 1 > TRIES {
             Self { ..self, phase: Over(GaveUp) }
+        } else if !self.shown && self.tries + 1 > FIRST {
+            // It never showed: nothing to go back to.
+            Self { ..self, phase: Over(NeverShown) }
         } else {
             Self { ..self, phase: Waiting, tries: self.tries + 1 }
         }
@@ -61,9 +69,6 @@ impl State {
         require e == Played ==> !self.gone;
         if e == Played {
             Self { ..self, shown: true, tries: 0 }.failed()
-        } else if !self.shown {
-            // It never showed: nothing to go back to.
-            Self { ..self, phase: Over(NeverShown) }
         } else {
             self.failed()
         }
@@ -105,10 +110,15 @@ impl State {
     }
 
     // A view ends only for a reason a person would take: the machine never
-    // showed, it is gone, or it showed nothing for TRIES tries in a row. A
-    // Limrun that cannot be reached for a moment is not one.
+    // showed in FIRST more tries, it is gone, or it showed nothing for TRIES
+    // tries in a row. A Limrun that cannot be reached for a moment is not one.
     fn ends_for_a_reason(self) -> Bool {
         self.phase != Over(NoAnswer)
+    }
+
+    // A view that never showed the machine ends only after trying again.
+    fn tried_again_first(self) -> Bool {
+        self.phase == Over(NeverShown) ==> self.tries == FIRST
     }
 
     // A deleted machine's view ends.
@@ -119,10 +129,12 @@ impl State {
 
 model limtui {
     const TRIES = 6;
+    // Limrun's viewer connects three times in all.
+    const FIRST = 2;
     const ASKING_ENDS = false;
     init = State::init;
     next = State::next;
-    invariants = [State::ends_for_a_reason];
+    invariants = [State::ends_for_a_reason, State::tried_again_first];
     properties = [State::a_deleted_machine_ends];
     fairness = [weakly_fair(fn(s: State) { s.next() })];
     hidden = [State::delete];
@@ -136,4 +148,14 @@ model one_blip_ends_it {
     const ASKING_ENDS = true;
     properties = [];
     expect = invariant(State::ends_for_a_reason);
+}
+
+// As limtui first was: a first connection that failed ended the view, where
+// Limrun's viewer connects again.
+model gave_up_at_once {
+    ..limtui;
+    const FIRST = 0;
+    invariants = [State::tried_again_first];
+    properties = [];
+    expect = invariant(State::tried_again_first);
 }

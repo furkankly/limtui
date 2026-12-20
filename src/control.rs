@@ -89,7 +89,7 @@ pub fn typed(text: &str) -> Vec<u8> {
     m
 }
 
-/// Turns an iPhone a quarter. Android closes its control channel at it.
+/// Turns an iPhone a quarter. An Android takes it, and does not turn.
 pub fn rotate() -> Vec<u8> {
     vec![11]
 }

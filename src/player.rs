@@ -355,20 +355,18 @@ impl Player {
                 };
                 match left {
                     None => vec![],
-                    // As Limrun's viewer pastes on a Mac and an iPhone: on its
+                    // As Limrun's viewer pastes on a Mac and a phone: on its
                     // clipboard, and pasted. Any text, at once.
                     Some(text) if kind == Kind::Macos => pasted(kind, &text).unwrap_or_else(|| {
                         self.journal
                             .note("error: the paste is over 256 KB, and was not sent");
                         vec![]
                     }),
-                    // An Android closes its control channel at the clipboard
-                    // message Limrun's viewer sends it (tried, 2026-12-21),
-                    // and a paste past one message's room is typed: in pieces.
-                    Some(text) if !desktop => match pasted(kind, &text) {
-                        Some(sent) if kind == Kind::Iphone => sent,
-                        _ => typed_on_phone(&text),
-                    },
+                    // On a phone too, and a paste past one message's room is
+                    // typed: in pieces.
+                    Some(text) if !desktop => {
+                        pasted(kind, &text).unwrap_or_else(|| typed_on_phone(&text))
+                    }
                     // Windows, which Limrun's viewer pastes nothing on: typed.
                     Some(text) => {
                         if text.chars().nth(TYPED_MOST).is_some() {
@@ -587,6 +585,11 @@ impl Numbers {
 /// The most times a lost connection is made again before giving up.
 const TRIES: u32 = 6;
 
+/// The times a first connection that showed nothing is made again: Limrun's
+/// viewer connects three times in all, for a connection can fail for nothing
+/// but the route it found.
+const FIRST: u32 = 2;
+
 /// Connects again, while the view runs, to a machine whose connection was
 /// lost: `retry` says when. `lost` is told each time it is.
 async fn keep_up(
@@ -626,11 +629,11 @@ async fn keep_up(
     .await
 }
 
-/// Connects, and again when the connection is lost after it showed the
-/// machine: after a wait, a second and then twice as long each time up to
-/// sixteen, to wherever Limrun says it streams now. It gives up after TRIES
-/// tries in a row that showed nothing, when it never showed the machine, and
-/// when the machine is gone; Limrun that cannot be reached is asked again.
+/// Connects, and again when the connection is lost: after a wait, a second
+/// and then twice as long each time up to sixteen, to wherever Limrun says it
+/// streams now. It gives up after TRIES tries in a row that showed nothing,
+/// after FIRST more when it never showed the machine, and when the machine is
+/// gone; Limrun that cannot be reached is asked again.
 /// `spec/reconnect.spock` says what holds; this tells its `spock::reconnect`
 /// trace.
 async fn retry(
@@ -650,13 +653,16 @@ async fn retry(
         let how = if ended.played { "Played" } else { "Failed" };
         if ended.played {
             (shown, tries) = (true, 0);
-        } else if !shown {
-            // It never showed: nothing to go back to.
-            told_reconnect("dropped", Some(how), "Over(NeverShown)", tries, shown);
-            return Err(ended.why);
         }
-        if tries == TRIES {
-            told_reconnect("dropped", Some(how), "Over(GaveUp)", tries, shown);
+        // Given up on: a machine that never showed, there is nothing to go
+        // back to.
+        let (most, over) = if shown {
+            (TRIES, "Over(GaveUp)")
+        } else {
+            (FIRST, "Over(NeverShown)")
+        };
+        if tries == most {
+            told_reconnect("dropped", Some(how), over, tries, shown);
             return Err(ended.why);
         }
         tries += 1;
@@ -675,14 +681,8 @@ async fn retry(
                     told_reconnect("answered", Some("Gone"), "Over(MachineGone)", tries, shown);
                     return Err(why);
                 }
-                lim::Again::Unreachable(why) if tries == TRIES => {
-                    told_reconnect(
-                        "answered",
-                        Some("Unreachable"),
-                        "Over(GaveUp)",
-                        tries,
-                        shown,
-                    );
+                lim::Again::Unreachable(why) if tries == most => {
+                    told_reconnect("answered", Some("Unreachable"), over, tries, shown);
                     return Err(why);
                 }
                 lim::Again::Unreachable(_) => {
@@ -1659,10 +1659,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_view_gives_up_as_its_spec_says() {
-        // Never shown: nothing to go back to.
-        let (ended, waits, trace) = reconnected(vec![failed()], vec![]).await;
+        // Never shown: tried FIRST more times, as Limrun's viewer does, and
+        // then nothing to go back to.
+        let first = (0..=FIRST).map(|_| failed()).collect();
+        let (ended, waits, trace) =
+            reconnected(first, (0..FIRST).map(|_| streams()).collect()).await;
         assert_eq!(ended, Err("nothing".into()));
-        assert!(waits.is_empty());
+        assert_eq!(waits, [1, 2]);
+        RECONNECT.assert_conforms(&trace);
+        // A first connection that fails, and one that shows the machine.
+        let (ended, _, trace) = reconnected(vec![failed(), Ok(())], vec![streams()]).await;
+        assert_eq!(ended, Ok(()));
         RECONNECT.assert_conforms(&trace);
         // Shown, then TRIES tries in a row that show nothing.
         let mut connections = vec![played()];
@@ -1676,6 +1683,16 @@ mod tests {
         let (ended, _, trace) = reconnected(vec![played(), Ok(())], vec![streams()]).await;
         assert_eq!(ended, Ok(()));
         RECONNECT.assert_conforms(&trace);
+    }
+
+    #[tokio::test]
+    async fn as_limtui_was_a_failed_first_connection_ended_it() {
+        let (_, _, trace) = reconnected(vec![failed(), Ok(())], vec![streams()]).await;
+        let before = spock_trace::check("spec/reconnect.spock", Some("gave_up_at_once"), &trace);
+        assert!(
+            before.is_err(),
+            "the run should not match the old behaviour"
+        );
     }
 
     #[tokio::test]

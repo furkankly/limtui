@@ -62,7 +62,9 @@ pub struct Machine {
     pub id: String,
     pub kind: Kind,
     pub url: String,
-    /// Opens the stream only.
+    /// Opens the stream: the machine's own token, or where its record has
+    /// none its stream token. An Android lets a stream token send it input
+    /// and nothing else: it closes the control channel at a paste.
     pub token: String,
     /// The machine's API and its token, from the same record: None where it
     /// has none.
@@ -89,7 +91,10 @@ impl Machine {
             id: text("/metadata/id")?,
             kind,
             url: text("/status/endpointWebSocketUrl")?,
-            token: text("/status/streamToken")?,
+            token: match said("/status/token").filter(|t| !t.is_empty()) {
+                Some(token) => token.to_owned(),
+                None => text("/status/streamToken")?,
+            },
             reach: Reach::from_record(record).ok().map(Arc::new),
         })
     }
@@ -334,15 +339,25 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_streams_with_the_stream_token_and_keeps_its_own_apart() {
+    fn a_machine_streams_with_its_own_token_or_else_its_stream_token() {
         let record = json!({
             "metadata": { "id": "ios_1" },
             "status": { "endpointWebSocketUrl": "wss://x", "streamToken": "s", "token": "secret",
                 "apiUrl": "https://x/api" },
         });
         let machine = Machine::from_record(Kind::Iphone, &record).unwrap();
-        assert_eq!(machine.token, "s");
+        assert_eq!(machine.token, "secret");
         assert_eq!(machine.reach.as_ref().map(|r| r.token()), Some("secret"));
+        let streams_only = json!({
+            "metadata": { "id": "ios_1" },
+            "status": { "endpointWebSocketUrl": "wss://x", "streamToken": "s", "token": "" },
+        });
+        assert_eq!(
+            Machine::from_record(Kind::Iphone, &streams_only)
+                .unwrap()
+                .token,
+            "s"
+        );
         assert!(Machine::from_record(Kind::Iphone, &json!({ "status": {} })).is_err());
     }
 

@@ -219,7 +219,12 @@ async fn connected(
                 })).await?,
                 Event::State(state) => {
                     log(format!("connection {state:?}"));
-                    if matches!(state, PeerConnectionState::Failed | PeerConnectionState::Closed) {
+                    // Before the control channel opens a failed connection is
+                    // waited out, as Limrun's viewer does: the machine's first
+                    // address can fail at once while the routes that work are
+                    // still on their way. The deadline ends it.
+                    let failed = state == PeerConnectionState::Failed && *open;
+                    if failed || state == PeerConnectionState::Closed {
                         return Err("the connection to the machine was lost".into());
                     }
                 }

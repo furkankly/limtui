@@ -54,9 +54,20 @@ Preconditions: none.
   Limrun's clipboard message, the bytes its viewer sends, pasted "Merhaba dünya
   ✓ 日本語" whole into the iPhone's Contacts search, and a key after it
   arrived. The Android closed its control channel at it, with the paste flag
-  and without, the text plain ASCII too, and pasted nothing: there pastes are
-  typed. On the iPhone 262,014 bytes in one message went through and 262,314
-  closed the channel: a clipboard message is 256 KiB at most.
+  and without: limtui streamed with the stream token, which an Android lets
+  send input only. Limrun's console pasted on the same Android. On the iPhone 262,014 bytes in one message went through and 262,314
+  closed the channel: a clipboard message is 256 KiB at most. Chrome refuses
+  a bigger one before it is sent, so Limrun's console drops a paste over
+  256 KiB without a word.
+- 2026-12-21, streaming with the machine's own token, an Android, an iPhone,
+  a Mac and Windows (each deleted after, all lists empty): the Android pasted
+  "Güle güle ✓ 日本語" whole into its search, in two runs of three, a key
+  after it each time; the third run never connected, before the fix to the
+  Failed state above (`console.md`). The iPhone pasted "Merhaba dünya ✓
+  日本語" into Contacts search and the Mac "limtui full token ✓ 日本語" into
+  a TextEdit document, each with the key after it; Windows connected and
+  showed its desktop. Eight starts in a row on the Android connected the
+  first time, six of them through a Failed that recovered.
 
 ## Gotchas
 

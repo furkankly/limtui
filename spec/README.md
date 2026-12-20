@@ -8,7 +8,7 @@ before, which spock shows breaking:
 |---|---|---|
 | `fingers.spock` | A phone never gets a finger put down twice, or one moved or lifted that is up, even when a button comes up unseen in another window or the window loses the front. | `unseen_release` |
 | `clipboard.spock` | Only what was copied on the iPhone, or pasted there, comes to this computer: never what it held before the view opened. | `threads` |
-| `reconnect.spock` | A view ends only when the machine never showed, is gone, or shows nothing for six tries in a row; a deleted machine's view always ends. | `one_blip_ends_it` |
+| `reconnect.spock` | A view ends only when the machine never showed in three tries, is gone, or shows nothing for six tries in a row; a deleted machine's view always ends. | `one_blip_ends_it`, `gave_up_at_once` |
 | `builds.spock` | A build machine's view notifies a build's end once, and never for one that ended before the view opened, even when a list asked before the end arrives after it. | `stale_list` |
 
 limtui tells what it does as `tracing` events, target `spock::<spec>`, and
