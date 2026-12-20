@@ -9,6 +9,8 @@ What a person does in the view happens on the device, at the exact pixel.
 - `input-hover` hovering, and clicking beside the phone, touch nothing.
 - `input-pinch` dragging with Alt held puts down two fingers, the second
   mirrored through the middle, and spreads them; no single finger touches.
+- `input-wheel` the wheel drags a finger on a phone, as Limrun's viewer does:
+  down, a drag a turn, and up once the wheel rests; sideways too.
 - `input-text` typed text, also outside ASCII, arrives on a phone.
 - `input-keys` Enter, Backspace, arrows, and Home for the home screen.
 - `quit-restores` Ctrl+Q ends with status 0 and gives the terminal back.
@@ -16,7 +18,7 @@ What a person does in the view happens on the device, at the exact pixel.
 ## How to get to it (user POV)
 
 - Use the mouse and the keyboard in any view. Ctrl+Q closes it. On a phone,
-  drag with Alt (Option) held to pinch.
+  drag with Alt (Option) held to pinch, and the wheel scrolls.
 
 ## Driving it with verify
 
@@ -24,6 +26,14 @@ Preconditions: none.
 
 - Run `$V run input`. Proof: the `device got […]` lines in `demo.log`, which
   the test screen writes.
+
+## Checked on a real machine
+
+- 2026-12-20, an iPhone (deleted after, all lists empty): with Settings open,
+  six turns of the wheel down through `--pipe` scrolled its list from the top
+  to Developer, with the phone's own momentum, and six turns up scrolled it
+  back up. As Limrun's viewer, a dragged finger, lifted 150 ms after the last
+  turn.
 
 ## Gotchas
 

@@ -308,6 +308,26 @@ def input(run):
             assert len(list(touches(run))) == before, "a single finger touched it too"
             return pinched(list(pinches(run)), (0.4, 0.45))
 
+        def wheel():
+            before = len(list(touches(run)))
+            # Three turns down, a pause for the finger to lift, then one sideways.
+            for _ in range(3):
+                t.mouse(65, 0.5, 0.5)
+                time.sleep(0.03)
+            time.sleep(0.5)
+            seen = list(touches(run))[before:]
+            assert [a for a, _, _ in seen] == [0, 2, 2, 2, 1], f"not down, three drags, up: {seen}"
+            ys = [y for _, _, y in seen]
+            assert ys[1] > ys[2] > ys[3], f"the finger did not go up the screen: {ys}"
+            assert {x for _, x, _ in seen} == {seen[0][1]}, "it moved across"
+            before = len(seen) + before
+            t.mouse(67, 0.5, 0.5)
+            time.sleep(0.5)
+            seen = list(touches(run))[before:]
+            assert [a for a, _, _ in seen] == [0, 2, 1], f"not down, a drag, up: {seen}"
+            assert seen[1][1] < seen[0][1], f"a turn right did not drag it left: {seen}"
+            return f"{ys[0] - ys[3]} px up in three turns"
+
         def text():
             t.send("hi ş")
             got(1, 0, 0, 0, 5, *"hi ş".encode())
@@ -322,6 +342,7 @@ def input(run):
         run.check("input-drag", drag)
         run.check("input-hover", hover)
         run.check("input-pinch", pinch)
+        run.check("input-wheel", wheel)
         run.check("input-text", text)
         run.check("input-keys", keys)
 

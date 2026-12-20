@@ -165,7 +165,8 @@ and `/limtui close`.
 **The device, live**
 
 - The device in its frame, drawn at the terminal's own pixel size and the stream's frame rate.
-- Click and drag to touch, scroll to scroll, Alt+drag to pinch. Keys go to the machine.
+- Click and drag to touch, Alt+drag to pinch. Keys go to the machine.
+- The wheel scrolls, up and down and sideways. On a phone it drags a finger, as Limrun's own viewer does, and lifts it once the wheel stops.
 - A paste is typed on the machine. On an iPhone it reaches the clipboard too, and what is copied there comes back to your computer when you leave the window.
 - An app (`.ipa`, `.app`, `.apk`) dropped on the terminal installs.
 - A lost connection is made again; the view says when it is reconnecting.
@@ -173,6 +174,7 @@ and `/limtui close`.
 **The buttons**
 
 - Home, Rotate, Inspect (point at the screen to see its elements), Sound, Record (an mp4, saved and opened when pressed again), Screenshot, and Open (a web address, or an app to install). Back and Recents on Android.
+- Inspecting, click an element to keep it: Tap taps it, Copy selector copies the call that taps it with Limrun's SDK, and Copy AXUniqueId or resourceId copies its id.
 - Rest the pointer on a button and the footer says what it does, also where the view is narrow and only its icon shows.
 
 **The inspector**
