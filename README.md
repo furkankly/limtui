@@ -62,6 +62,11 @@ real picture at full frame rate, not character art.
 | [tmux](https://github.com/tmux/tmux), inside one of the above | yes, with `tmux set -g allow-passthrough on` | any side |
 | [WezTerm](https://wezterm.org) | not tested | any side |
 
+Keys held with others reach the machine through the kitty keyboard protocol, which
+Ghostty, kitty and WezTerm have: Cmd shortcuts too, except those the terminal or macOS
+keeps for itself (Cmd+C, Cmd+V, Cmd+Q, Cmd+Tab). Elsewhere Ctrl and Alt with a key,
+and Shift, Alt or Ctrl with arrows and F-keys, arrive as xterm sends them; Cmd does not.
+
 `limtui demo` draws a test screen made on your computer, with no machine and no cost,
 to check that your terminal can show limtui.
 
@@ -200,7 +205,8 @@ and `/limtui close`.
 
 | Key | Does |
 | --- | --- |
-| any key | goes to the machine |
+| any key | goes to the machine, with Shift, Alt (Option), Ctrl or Cmd held, and F1 to F12 |
+| Cmd+M or Ctrl+M on a phone | its Menu key, as in Limrun's viewer |
 | Ctrl+Q | closes the view; the machine runs on |
 | Alt+drag | pinches |
 | Cmd+V / paste | pastes on the machine |

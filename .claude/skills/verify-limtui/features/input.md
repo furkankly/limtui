@@ -13,6 +13,9 @@ What a person does in the view happens on the device, at the exact pixel.
   down, a drag a turn, and up once the wheel rests; sideways too.
 - `input-text` typed text, also outside ASCII, arrives on a phone.
 - `input-keys` Enter, Backspace, arrows, and Home for the home screen.
+- `input-held` keys held with others, as kitty's keyboard protocol and xterm
+  tell them (Cmd+S, Ctrl+Shift+Z, Esc, Shift+Up, F5), reach a phone as
+  Limrun's viewer sends them: Android's code, what is held in its meta state.
 - `quit-restores` Ctrl+Q ends with status 0 and gives the terminal back.
 
 ## How to get to it (user POV)
@@ -38,6 +41,13 @@ Preconditions: none.
   "Merhaba dünya — çok güzel ✓" and "second line 日本語" into limtui reached
   an empty TextEdit document whole, both lines, and `pbpaste` on the Mac gave
   the same text: put on its clipboard, then Cmd+V, as Limrun's viewer does.
+- 2026-12-20, real kitty (its keyboard protocol on), the test screen: kitty's
+  own `send-key` for Cmd+S, Ctrl+Shift+Z, Alt+X, F5, Shift+Up, Ctrl+C, Esc and
+  Cmd+M reached the phone as Android's codes with their meta state (Cmd+M as
+  Menu); Ctrl+Q closed the view, and kitty's flags read 0 after it.
+- 2026-12-20, a Mac (deleted after, all lists empty), through real kitty:
+  Cmd+A in TextEdit, typing over it, Alt+Left and Cmd+S saved the file, which
+  read "Typed over by limtui" on the Mac.
 
 ## Gotchas
 

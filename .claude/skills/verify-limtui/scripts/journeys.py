@@ -338,6 +338,23 @@ def input(run):
                 got(0, 0, code, *[0] * 11)
                 got(0, 1, code, *[0] * 11)
 
+        def held():
+            # As kitty, Ghostty and xterm tell them: Cmd+S, Ctrl+Shift+Z, Esc
+            # in the kitty protocol, Shift+Up and F5 in xterm's form. A phone
+            # gets Android's code with what was held in its meta state.
+            for sent, code, meta in (
+                ("\x1b[115;9u", 47, 0x10000),
+                ("\x1b[122;6u", 54, 0x1001),
+                ("\x1b[27u", 111, 0),
+                ("\x1b[1;2A", 19, 1),
+                ("\x1b[15~", 135, 0),
+            ):
+                t.send(sent)
+                tail = [0, 0, 0, 0, *meta.to_bytes(4, "little")]
+                got(0, 0, code, 0, 0, 0, *tail)
+                got(0, 1, code, 0, 0, 0, *tail)
+            return "Cmd+S, Ctrl+Shift+Z, Esc, Shift+Up and F5"
+
         run.check("input-click", click)
         run.check("input-drag", drag)
         run.check("input-hover", hover)
@@ -345,6 +362,7 @@ def input(run):
         run.check("input-wheel", wheel)
         run.check("input-text", text)
         run.check("input-keys", keys)
+        run.check("input-held", held)
 
         def restored():
             status = t.quit(3)
