@@ -45,6 +45,10 @@ type Tell = crate::Tell<Msg>;
 /// How often the view's loop turns when nothing is told it.
 const TICK: Duration = Duration::from_millis(100);
 
+/// The most messages taken between two turns of the console: a flood still
+/// leaves it turning.
+const TAKEN_MOST: usize = 256;
+
 /// `console`: Limrun's console around the picture, in a terminal.
 pub fn play(machine: &Machine, out: Out, console: bool) -> Result<(), String> {
     run(Some(machine), out, console)
@@ -225,14 +229,17 @@ impl Player {
     /// then, which ends the connection. What became of a recording, to say.
     fn run(mut self, told: &Receiver<Msg>, quit: oneshot::Sender<()>) -> Option<String> {
         loop {
-            match told.recv_timeout(TICK) {
-                Ok(msg) => {
-                    if !self.take(msg) {
-                        break;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
+            let first = match told.recv_timeout(TICK) {
+                Ok(msg) => Some(msg),
+                Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => break,
+            };
+            // What came meanwhile is taken too, then the console turns once:
+            // a busy log costs a turn, not one a line, and keys and the
+            // terminal's answers wait behind no turns.
+            let mut waiting = first.into_iter().chain(told.try_iter().take(TAKEN_MOST));
+            if !waiting.all(|msg| self.take(msg)) {
+                break;
             }
             self.numbers.tick(&self.journal);
             if let Some(console) = &mut self.console {
