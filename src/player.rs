@@ -169,7 +169,11 @@ pub(crate) async fn told_to_stop() {
     ];
     let mut signals: Vec<_> = kinds.into_iter().filter_map(|k| signal(k).ok()).collect();
     let each = signals.iter_mut().map(|s| Box::pin(s.recv()));
-    futures_util::future::select_all(each).await;
+    tokio::select! {
+        _ = futures_util::future::select_all(each) => {}
+        // `limtui close`, maybe asked before this listened.
+        () = crate::shown::asked_to_close().notified() => {}
+    }
 }
 
 /// Reads the terminal, an input at a time, till it ends.

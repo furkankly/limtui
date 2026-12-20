@@ -10,10 +10,13 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::split::Place;
 
@@ -145,6 +148,20 @@ impl Drop for Entry {
     }
 }
 
+/// Whether `close` asked this view to close.
+static CLOSING: AtomicBool = AtomicBool::new(false);
+
+/// Wakes the view once `close` asks it to close, however long after.
+pub fn asked_to_close() -> &'static Notify {
+    static ASKED: OnceLock<Notify> = OnceLock::new();
+    ASKED.get_or_init(Notify::new)
+}
+
+/// Whether `close` asked this view to close, for what waits without a runtime.
+pub fn closing() -> bool {
+    CLOSING.load(Ordering::Acquire)
+}
+
 /// Answers one asker: what this view shows, or, asked to close, closes it
 /// as a closed pane would.
 fn answer(asker: UnixStream, known: &Value) {
@@ -161,8 +178,10 @@ fn answer(asker: UnixStream, known: &Value) {
         }
         "close" => {
             let _ = writeln!(asker, "{{\"closing\":true}}");
-            // This view's own ending, as the terminal would have it end.
-            unsafe { libc::raise(libc::SIGTERM) };
+            // Kept till the view listens for it: asked while it starts, it
+            // starts and ends at once, and gives the terminal back.
+            CLOSING.store(true, Ordering::Release);
+            asked_to_close().notify_one();
         }
         _ => {}
     }

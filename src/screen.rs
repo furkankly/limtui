@@ -1109,9 +1109,16 @@ fn check_tmux() -> Result<(), String> {
     Ok(())
 }
 
-/// Waits for a key, or for the time to pass.
+/// Waits for a key, for `limtui close`, or for the time to pass.
 pub fn wait_for_key(time: Duration) {
-    let _ = listen_until(0, time);
+    let started = Instant::now();
+    while let Some(left) = time.checked_sub(started.elapsed()) {
+        if crate::shown::closing()
+            || !listen_until(0, left.min(Duration::from_millis(200))).is_empty()
+        {
+            return;
+        }
+    }
 }
 
 /// What the terminal answers, up to `end` or until it has had its time.
