@@ -45,6 +45,9 @@ type Tell = crate::Tell<Msg>;
 /// How often the view's loop turns when nothing is told it.
 const TICK: Duration = Duration::from_millis(100);
 
+/// How long a closing connection has to send what was let go of.
+const LETTING_GO: Duration = Duration::from_millis(300);
+
 /// The most messages taken between two turns of the console: a flood still
 /// leaves it turning.
 const TAKEN_MOST: usize = 256;
@@ -113,8 +116,9 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
         Out::Terminal => read_terminal(tell.clone()),
         Out::Pipe => read_host(tell.clone()),
     }
-    // Closes when the person quits, so that works while still connecting.
-    let (quit, quitted) = oneshot::channel::<()>();
+    // Closes when the person quits, so that works while still connecting:
+    // true if the player let go of something held, which is still to go out.
+    let (quit, mut quitted) = oneshot::channel::<bool>();
     let player = Player {
         // The test screen takes what an iPhone does.
         kind: kind.unwrap_or(Kind::Iphone),
@@ -141,12 +145,22 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
                 (None, None) => Ok(()),
             }
         };
-        tokio::select! {
-            result = connected => result,
-            _ = quitted => Ok(()),
+        tokio::pin!(connected);
+        let let_go = tokio::select! {
+            result = &mut connected => return result,
+            let_go = &mut quitted => let_go,
             // A closed pane or window ends here; the machine runs on.
-            () = told_to_stop() => Ok(()),
+            () = told_to_stop() => {
+                tell(Msg::Close);
+                (&mut quitted).await
+            }
+        };
+        // The connection carries what the player let go of before it ends:
+        // the machine is never left held.
+        if let_go == Ok(true) {
+            let _ = tokio::time::timeout(LETTING_GO, &mut connected).await;
         }
+        Ok(())
     });
     tell(Msg::Close);
     let saved = looped.join().unwrap_or(None);
@@ -225,9 +239,9 @@ struct Player {
 }
 
 impl Player {
-    /// Runs till the person quits, or the view is closed; `quit` is dropped
+    /// Runs till the person quits, or the view is closed; `quit` is told
     /// then, which ends the connection. What became of a recording, to say.
-    fn run(mut self, told: &Receiver<Msg>, quit: oneshot::Sender<()>) -> Option<String> {
+    fn run(mut self, told: &Receiver<Msg>, quit: oneshot::Sender<bool>) -> Option<String> {
         loop {
             let first = match told.recv_timeout(TICK) {
                 Ok(msg) => Some(msg),
@@ -246,12 +260,14 @@ impl Player {
                 console.tick();
             }
         }
-        // A finger or button down is let go first: the machine is never
-        // left held.
-        for message in let_go(self.kind, &mut self.held) {
+        // A finger or button down is let go first, and the connection is
+        // told to wait for it: the machine is never left held.
+        let held = let_go(self.kind, &mut self.held);
+        let let_go = !held.is_empty();
+        for message in held {
             let _ = self.out.send(message);
         }
-        drop(quit);
+        let _ = quit.send(let_go);
         let saved = self.close(told);
         self.screen.end();
         saved
