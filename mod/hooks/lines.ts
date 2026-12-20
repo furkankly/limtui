@@ -4,8 +4,28 @@ import type { ClientKeyEvent, ClientPointerEvent } from 'claude-code'
 // handed: the JSON lines it writes, and the lines it reads. The binary's
 // `src/pipe.rs` holds the other end of both.
 
-/** A frame as the child names it: pixels in shared memory, for a box of cells. */
-export type Frame = { shm: string; width: number; height: number; columns: number; rows: number }
+/**
+ * A frame as the child names it: pixels in shared memory, for a box of cells
+ * at a cell of the room.
+ */
+export type Frame = {
+  shm: string
+  width: number
+  height: number
+  columns: number
+  rows: number
+  column: number
+  row: number
+}
+
+/** A run of one style in a row of the console: its text, colours (`#rrggbb`, or the host's own), and flags (1 bold, 2 underlined). */
+export type Run = [text: string, fg: string | null, bg: string | null, flags: number]
+
+/** Where limtui's mark goes in the console's header. */
+export type MarkAt = { column: number; row: number; columns: number }
+
+/** limtui's mark, drawn by the child at a cell's size. */
+export type MarkImage = { rgba: string; width: number; height: number; columns: number }
 
 export type Kind = 'windows' | 'macos' | 'iphone' | 'android'
 
@@ -13,9 +33,30 @@ export type Said =
   | { says: 'frame'; frame: Frame }
   | { says: 'machine'; id: string; kind: string }
   | { says: 'error'; text: string }
+  // The console, which the child lays out and draws as in a terminal: what
+  // it shows, and what it asks of the host.
+  | { says: 'chrome'; rows: Run[][]; mark?: MarkAt }
+  | { says: 'mark'; mark: MarkImage }
+  | { says: 'copy'; text: string }
+  | { says: 'notice'; title: string; text: string }
+  | { says: 'closed' }
 
 const whole = (n: unknown, most: number): n is number =>
   typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= most
+const place = (n: unknown): number => (typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < 255 ? n : 0)
+
+/** The bytes some base64 decodes to, or -1 where it is not base64. */
+const bytesIn = (b64: string) =>
+  /^[A-Za-z0-9+/]*={0,2}$/.test(b64) && b64.length % 4 === 0 ? (b64.length / 4) * 3 - (b64.match(/=+$/)?.[0].length ?? 0) : -1
+
+const COLOR = /^#[0-9a-f]{6}$/
+const isRun = (r: unknown): r is Run =>
+  Array.isArray(r) &&
+  r.length === 4 &&
+  typeof r[0] === 'string' &&
+  (r[1] === null || (typeof r[1] === 'string' && COLOR.test(r[1]))) &&
+  (r[2] === null || (typeof r[2] === 'string' && COLOR.test(r[2]))) &&
+  typeof r[3] === 'number'
 
 /** One line of the child's, or nothing for a line that is not one of them. */
 export function readLine(line: string): Said | undefined {
@@ -34,8 +75,28 @@ export function readLine(line: string): Said | undefined {
       // may have, pixels to 4096 a side, cells to 255.
       if (typeof shm !== 'string' || !/^\/[A-Za-z0-9._-]{1,30}$/.test(shm)) return undefined
       if (!whole(width, 4096) || !whole(height, 4096) || !whole(columns, 255) || !whole(rows, 255)) return undefined
-      return { says: 'frame', frame: { shm, width, height, columns, rows } }
+      return { says: 'frame', frame: { shm, width, height, columns, rows, column: place(said.column), row: place(said.row) } }
     }
+    case 'chrome': {
+      const rows = said.rows
+      if (!Array.isArray(rows) || rows.length > 255 || !rows.every(r => Array.isArray(r) && r.every(isRun))) return undefined
+      const m = said.mark as Record<string, unknown> | null | undefined
+      const mark = m && whole(m.columns, 16) ? { column: place(m.column), row: place(m.row), columns: m.columns } : undefined
+      return { says: 'chrome', rows: rows as Run[][], ...(mark ? { mark } : {}) }
+    }
+    case 'mark': {
+      const { rgba, width, height, columns } = said
+      if (typeof rgba !== 'string' || !whole(width, 2048) || !whole(height, 2048) || !whole(columns, 16)) return undefined
+      // Pixels of another size would have the whole pane refused.
+      if (bytesIn(rgba) !== width * height * 4) return undefined
+      return { says: 'mark', mark: { rgba, width, height, columns } }
+    }
+    case 'copy':
+      return { says: 'copy', text: text('text') }
+    case 'notice':
+      return { says: 'notice', title: text('title'), text: text('text') }
+    case 'closed':
+      return { says: 'closed' }
     case 'machine':
       return text('id') ? { says: 'machine', id: text('id'), kind: text('kind') } : undefined
     case 'error':
@@ -77,23 +138,36 @@ export function readAsked(args: string): Asked {
   return { does: 'help' }
 }
 
-/** A part of the picture, from 0 to 1, as the child reads one. */
-const part = (n: number) => Math.min(1, Math.max(0, n)).toFixed(4)
+/** A cell's size in pixels. */
+export type Cell = { width: number; height: number }
+
+const BUTTONS = { left: 0, middle: 1, right: 2 } as const
+
+/** A pixel of the room, from a position in cells: never before its start. */
+const pixel = (cells: number, size: number) => Math.max(0, Math.round(cells * size))
 
 /**
- * The pointer as a line. `columns` and `rows` are the region's, which the
- * picture fills. A move is sent with or without a button: a desktop hovers.
+ * The pointer as the child's console reads it: as a terminal reports the
+ * mouse (SGR codes), in pixels of the room, so the console tells its buttons
+ * from the picture as it does in a terminal. Whole cells are aimed at their
+ * middle; held past the edge, a move still comes, and is pinned at it.
  */
-export function pointerLine(p: ClientPointerEvent, columns: number, rows: number): string | undefined {
-  if (columns <= 0 || rows <= 0) return undefined
+export function mouseLine(p: ClientPointerEvent, cell: Cell): string | undefined {
   if (p.type !== 'down' && p.type !== 'up' && p.type !== 'move') return undefined
-  // Whole cells are aimed at their middle; held past the edge, a move still
-  // comes, from outside, and `part` pins it.
-  const at = `${part((p.fine?.x ?? p.x + 0.5) / columns)} ${part((p.fine?.y ?? p.y + 0.5) / rows)}`
-  // Alt with the primary button pinches a phone, as in Limrun's own viewer.
-  const alt = p.alt ? ' alt' : ''
-  if (p.type === 'move') return `pointer move ${at}${alt}`
-  return `pointer ${p.type} ${at} ${p.button ?? 'left'}${alt}`
+  const button = p.button === undefined ? undefined : BUTTONS[p.button]
+  // Shift, Alt and Ctrl as a terminal adds them: Alt with the primary
+  // button pinches a phone, as in Limrun's own viewer.
+  const held = (p.shift ? 4 : 0) + (p.alt ? 8 : 0) + (p.ctrl ? 16 : 0)
+  const code = p.type === 'move' ? (button === undefined ? 35 : 32 + button) : (button ?? 0)
+  const at = `${pixel(p.fine?.x ?? p.x + 0.5, cell.width)} ${pixel(p.fine?.y ?? p.y + 0.5, cell.height)}`
+  return `mouse ${code + held} ${at}${p.type === 'up' ? ' up' : ''}`
+}
+
+/** The wheel at a cell, `by` rows down (up where negative), as a terminal reports it: a line a notch, five at most. */
+export function wheelLines(column: number, row: number, by: number, cell: Cell): string[] {
+  const code = by < 0 ? 64 : 65
+  const at = `${pixel(column + 0.5, cell.width)} ${pixel(row + 0.5, cell.height)}`
+  return Array.from({ length: Math.min(5, Math.abs(Math.round(by))) }, () => `mouse ${code} ${at}`)
 }
 
 /** Named keys a Client reports, as the child names them. */

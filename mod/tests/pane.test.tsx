@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { asked, frame, PANE, settle, world } from './world'
+import { asked, chrome, frame, PANE, settle, world } from './world'
 
 test('/limtui demo runs the child for a host, and tells it the room', async ($, on) => {
   const w = world(on)
@@ -8,8 +8,8 @@ test('/limtui demo runs the child for a host, and tells it the room', async ($, 
   expect(w.opened).toEqual([['limtui', 'demo', '--pipe']])
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  // 32 rows less the two under the picture, in cells of 10 by 20.
-  expect(w.sent).toContain('room 40 30 10 20')
+  // The pane's whole body, in cells of 10 by 20: the console lays itself out in it.
+  expect(w.sent).toContain('room 40 32 10 20')
   expect((await ui.find({ type: 'Text' }))?.text).toMatch(/finding the machine/)
   w.say(`${JSON.stringify({ says: 'machine', id: 'ios_euca_01abcdefgh', kind: 'iphone' })}\n`)
   await settle()
@@ -52,32 +52,54 @@ test('the first frame is drawn, and those after it are swapped in', async ($, on
   await ui.unmount()
 })
 
-test("the pane's buttons say what they do while the pointer is on them", async ($, on) => {
+test("the pane paints the console the child drew, and the picture where it said", async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.command.run(asked('demo'))
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  // 2 by 1 pixels are 8 bytes, 12 letters of base64.
+  const rgba = 'A'.repeat(11) + '='
+  w.say(`${JSON.stringify({ says: 'mark', rgba, width: 2, height: 1, columns: 2 })}\n`)
   w.say(`${frame(1)}\n`)
   await settle()
-  // Each button's words, hidden till its own hover group is lit: the
-  // button's Box joins the group, and the words are revealed by it.
-  type Drawn = { props?: Record<string, unknown>; hover?: { scope?: string; display?: string }; children?: unknown[] }
-  const all: Drawn[] = []
-  const walk = (node: unknown) => {
-    if (typeof node !== 'object' || node === null) return
-    all.push(node as Drawn)
-    for (const child of (node as Drawn).children ?? []) walk(child)
-  }
-  walk(await ui.drawn())
-  const scopeOf = (key: string) => all.find(n => n.props?.key === key)?.hover?.scope
-  const revealed = all.filter(n => n.props?.display === 'none')
-  const words = (n: Drawn) => JSON.stringify(n.children).match(/"([a-z][^"]+)"\]/)?.[1]
-  expect(revealed.map(words)).toEqual(['go to the Home screen', 'close this pane; the machine keeps running'])
-  expect(revealed.map(n => n.hover)).toEqual([
-    { display: 'flex', scope: scopeOf('home-at') },
-    { display: 'flex', scope: scopeOf('close-at') },
-  ])
-  expect(scopeOf('home-at')).not.toBe(scopeOf('close-at'))
+  expect((await ui.find({ type: 'Text', text: /limtui │ Test screen/ }))?.text).toBeDefined()
+  expect((await ui.find({ type: 'Text', text: /Click the screen/ }))?.text).toBeDefined()
+  const mark = await ui.find({ type: 'Image', key: 'mark' })
+  expect(mark?.props.source).toEqual({ rgba, width: 2, height: 1 })
+  // The console's next drawing, as the pointer is on a button.
+  w.say(`${chrome(' Screenshot · save a picture of the screen on this computer')}\n`)
+  await settle()
+  expect((await ui.find({ type: 'Text', text: /Screenshot · save a picture/ }))?.text).toBeDefined()
+  expect(w.sent.filter(l => l.startsWith('focus'))).toEqual([])
+  // The pane gives the keys back: the child is told, once.
+  await ui.unmount()
+  const away = await $.ui.mount({ ...PANE, props: { ...PANE.props, isFocused: false }, surface: 'terminal' })
+  await away.find({ type: 'Text', text: /Test screen/ })
+  expect(w.sent.filter(l => l.startsWith('focus'))).toEqual(['focus out'])
+  w.exit()
+  await settle()
+  await away.unmount()
+})
+
+test('what the console asks of the host is done, and its close closes the pane', async ($, on) => {
+  const w = world(on)
+  const copied: string[] = []
+  on('ui.copy', (_, e) => {
+    copied.push(e.text)
+    return { value: { isCopied: true as const } }
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(asked('demo'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  w.say(`${frame(1)}\n`)
+  w.say('{"says":"copy","text":"lim ios connect"}\n')
+  w.say('{"says":"notice","title":"App crashed","text":"Notes crashed on the iPhone"}\n')
+  w.say('{"says":"closed"}\n')
+  await settle()
+  expect(copied).toEqual(['lim ios connect'])
+  expect(w.toasts.some(t => t.includes('App crashed: Notes crashed on the iPhone'))).toBe(true)
+  expect(w.closed).toContain('limtui')
+  expect(w.sent).toContain('quit')
   w.exit()
   await settle()
   await ui.unmount()
@@ -108,7 +130,7 @@ test('the pointer and the keys reach the child as its lines', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   w.say(`${frame(1)}\n`)
   await settle()
-  await ui.resize({ columns: 28, rows: 30, in: 'input' })
+  await ui.resize({ columns: 40, rows: 32, in: 'input' })
 
   const before = w.sent.length
   await ui.pointer({ type: 'down', x: 7, y: 15, button: 'left', fine: { x: 7, y: 22.5 }, in: 'input' })
@@ -121,10 +143,12 @@ test('the pointer and the keys reach the child as its lines', async ($, on) => {
   await ui.key({ key: '\u001b[24~', in: 'input' })
   await settle()
 
+  // As a terminal reports them, in pixels of the room: what each means is
+  // the console's to say.
   expect(w.sent.slice(before).filter(l => l !== 'shown' && l !== 'again')).toEqual([
-    'pointer down 0.2500 0.7500 left',
-    'pointer move 1.0000 0.0000',
-    'pointer up 1.0000 0.0000 left',
+    'mouse 0 70 450',
+    'mouse 32 505 0',
+    'mouse 0 505 0 up',
     'text "h"',
     'key enter',
     'control c',
@@ -135,22 +159,22 @@ test('the pointer and the keys reach the child as its lines', async ($, on) => {
   await ui.unmount()
 })
 
-test('the wheel over the picture scrolls the machine, and the pane elsewhere', async ($, on) => {
+test('the wheel over the console is the console\'s, and the pane\'s below it', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
   await $.command.run(asked('open windows_euca_01abcdefgh'))
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
-  w.say(`${frame(1, 40, 22)}\n`)
+  w.say(`${frame(1, 28, 22)}\n`)
   await settle()
   expect(await ui.find({ type: 'Image', key: 'view' })).toBeDefined()
-  const scroll = { component: 'Pane' as const, requestId: 'limtui', offset: 0, bodyRows: 32, contentRows: 24 }
+  const scroll = { component: 'Pane' as const, requestId: 'limtui', offset: 0, bodyRows: 32, contentRows: 34 }
   const over = await $.ui.scroll({ ...scroll, by: 2, origin: { kind: 'person' }, pointer: { column: 19, row: 10 } })
-  expect(w.sent.at(-1)).toBe('scroll 0.4875 0.4773 2')
+  expect(w.sent.slice(-2)).toEqual(['mouse 65 195 210', 'mouse 65 195 210'])
   expect(over).toEqual({})
-  // Beside the picture it is the pane's.
+  // Below the console it is the pane's.
   const before = w.sent.length
-  await $.ui.scroll({ ...scroll, by: 2, origin: { kind: 'person' }, pointer: { column: 10, row: 23 } })
-  expect(w.sent.slice(before).filter(l => l.startsWith('scroll'))).toEqual([])
+  await $.ui.scroll({ ...scroll, by: 2, origin: { kind: 'person' }, pointer: { column: 10, row: 33 } })
+  expect(w.sent.slice(before).filter(l => l.startsWith('mouse'))).toEqual([])
   w.exit()
   await settle()
   await ui.unmount()

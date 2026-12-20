@@ -1,16 +1,17 @@
 import type { ClientModule } from 'claude-code'
 
-import { keyLine, pointerLine, type Numbered } from './lines'
+import { keyLine, mouseLine, type Cell, type Numbered } from './lines'
 
-// A transparent region over the machine's picture, which takes no input of
-// its own: an `Image` is a leaf. It turns the pointer and the keys into the
-// child's lines and posts them; what a button or a key means is the machine's.
+// A transparent region over the console the child draws, which takes no
+// input of its own: it turns the pointer and the keys into the child's lines
+// and posts them, as a terminal would report them. What a click or a key
+// means, on a button or on the machine, is the child's console's to say.
 //
 // A post landing in the same frame as an undelivered one replaces it, so each
 // carries the newest lines with their numbers, and the hooks module passes on
 // the ones it has not seen.
 
-export type ViewProps = { columns: number; rows: number }
+export type ViewProps = { columns: number; rows: number; cell: Cell }
 
 /** Lines each post carries. */
 const KEPT = 48
@@ -27,7 +28,8 @@ const View: ClientModule<ViewProps, ViewState> = (props, surface) => {
       seq += 1
       // A move replaces the move before it: the machine wants where the
       // pointer is, not every place it crossed.
-      const isMoveRun = lines.at(-1)?.line.startsWith('pointer move ') && line.startsWith('pointer move ')
+      const isMove = (l: string | undefined) => l !== undefined && /^mouse (3[2-9]|4\d|5\d|6[0-3]) /.test(l)
+      const isMoveRun = isMove(lines.at(-1)?.line) && isMove(line)
       lines = [...(isMoveRun ? lines.slice(0, -1) : lines), { seq, line }].slice(-KEPT)
       surface.post({ lines })
     }
@@ -35,9 +37,9 @@ const View: ClientModule<ViewProps, ViewState> = (props, surface) => {
     state = { push }
     surface.setState(state)
   }
-  // Set on every call, so a pointer is scaled to the newest size.
+  // Set on every call, so a pointer is told in the newest cell's pixels.
   const { push } = state
-  surface.onPointer(p => push(pointerLine(p, surface.columns || props.columns, surface.rows || props.rows)))
+  surface.onPointer(p => push(mouseLine(p, props.cell)))
 
   const { Box } = surface.elements
   return Box({ width: props.columns, height: props.rows })

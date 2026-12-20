@@ -21,7 +21,22 @@ export const PANE = {
 
 /** A frame as the child names it, for a phone in 40 by 30 cells of 10 by 20. */
 export const frame = (n: number, columns = 28, rows = 30) =>
-  JSON.stringify({ says: 'frame', shm: `/limtui-1-${n}`, width: columns * 10, height: rows * 20, columns, rows })
+  JSON.stringify({ says: 'frame', shm: `/limtui-1-${n}`, width: columns * 10, height: rows * 20, columns, rows, column: 6, row: 1 })
+
+/**
+ * The console as the child draws it in the pane's 40 by 32 room: a header,
+ * the stage, a footer. Its mark goes at the header's left.
+ */
+export const chrome = (footer = ' Click the screen to use it') =>
+  JSON.stringify({
+    says: 'chrome',
+    rows: [
+      [['  limtui │ Test screen', '#1b1b1b', '#ffffff', 1]],
+      ...Array.from({ length: 30 }, () => [[' '.repeat(40), null, '#efede8', 0]]),
+      [[footer, '#6e6b66', '#ffffff', 0]],
+    ],
+    mark: { column: 0, row: 0, columns: 2 },
+  })
 
 /** Lets pending work run: a line is read, a frame drawn, a child ends. */
 export async function settle() {
@@ -47,6 +62,8 @@ export function world(on: On) {
   const said: string[] = []
   let wake: (() => void) | undefined
   let hasExited = false
+  /** Whether the child drew its console: it does before its first frame. */
+  let drew = false
   let opens = 0
   const opensAsked: { focus?: true }[] = []
   /** What the agent's next Bash command prints, and the MCP tool answers. */
@@ -142,8 +159,10 @@ export function world(on: On) {
     sent,
     blits,
     closed,
-    /** The child writes this. */
+    /** The child writes this: its console first, where it has not yet. */
     say(text: string) {
+      if (!drew && text.includes('"frame"')) said.push(`${chrome()}\n`)
+      drew ||= text.includes('"frame"') || text.includes('"chrome"')
       said.push(text)
       wake?.()
     },

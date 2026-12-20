@@ -2,6 +2,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import {
   LIMRUN_MCP,
+  wheelLines,
   deletedIn,
   limActs,
   machineIn,
@@ -10,8 +11,12 @@ import {
   unseen,
   wholeLines,
   type Asked,
+  type Cell,
   type Frame,
+  type MarkAt,
+  type MarkImage,
   type Post,
+  type Run,
 } from './lines'
 import type { ViewProps } from './view'
 
@@ -19,10 +24,14 @@ import type { ViewProps } from './view'
 //
 // The work is the binary's: `limtui [open <id>] --pipe` connects to a
 // machine, decodes its video, and puts each frame in shared memory under a
-// name it writes on a line. This module is the host of that pipe. It hands
-// each name to the terminal, which reads the pixels itself, so none crosses
-// here; it tells the child how much room the pane has; and it passes on what
-// the overlay heard.
+// name it writes on a line. Its console, the same as in a terminal, it lays
+// out in the pane's room and tells as rows of styled text. This module is the
+// host of that pipe, and only paints and passes on: it draws the rows, hands
+// each frame's name to the terminal, which reads the pixels itself, so none
+// crosses here; it tells the child how much room the pane has; and it passes
+// on the mouse and keys as a terminal would. What a click means, on a button
+// or on the machine, is the console's to say, so the pane has every feature
+// the terminal's console has that Claude Code lets a pane have.
 //
 // Machines are Limrun's: the agent starts, drives and deletes them with
 // Limrun's `lim` CLI or MCP server, as Limrun's own skills teach it, and the
@@ -41,10 +50,7 @@ import type { ViewProps } from './view'
 // used wherever it draws.
 //
 //   lines.ts   the child's lines and the overlay's, read and written
-//   view.tsx   the overlay on the picture, which takes the pointer and keys
-
-/** The hover groups of the pane's buttons, each with the words it reveals. */
-const HOVERS = { home: 'limtui-home', close: 'limtui-close' } as const
+//   view.tsx   the overlay on the console, which takes the pointer and keys
 
 /** The pane, and the picture in it. */
 const PANE = 'limtui'
@@ -90,16 +96,14 @@ let surface: string | undefined
 /** A cell's pixels where the terminal has not said: the picture's shape is a guess there. */
 const FALLBACK_CELL = { width: 8, height: 17 }
 
-/** Rows under the picture: what is shown, then the buttons. */
-const UNDER = 2
-
 /**
  * The body asked for, beside the conversation (columns) or above the prompt
- * (rows): a phone is narrow and tall, a desktop wants what it can get. Each
- * is a request, and a size the person gave the pane wins.
+ * (rows): the console around a phone, its inspector beside it, and a
+ * desktop wants what it can get. Each is a request, and a size the person
+ * gave the pane wins.
  */
-const PHONE = { columns: 46, rows: 44 }
-const DESKTOP = { columns: 120, rows: 36 }
+const PHONE = { columns: 96, rows: 44 }
+const DESKTOP = { columns: 140, rows: 44 }
 
 /**
  * How long a child told to quit has to end before it is ended: a recording
@@ -146,6 +150,13 @@ type Showing = {
   room: string
   /** Why the terminal would not take a frame, while it does not. */
   denied?: string
+  /** The console as the child last drew it, and limtui's mark at its size. */
+  chrome?: { rows: Run[][]; mark?: MarkAt }
+  mark?: MarkImage
+  /** A cell's pixels, as the pane was last drawn. */
+  cell?: Cell
+  /** Whether the pane had the keys, as last told to the child. */
+  focus?: 'focus in' | 'focus out'
   /** The overlay's count of the lines passed on. */
   seen: number
   isLeaving: boolean
@@ -217,11 +228,24 @@ async function pump($: EngineInterface, s: Showing) {
         const said = readLine(line)
         if (said === undefined) continue
         if (said.says === 'frame') await shown($, s, said.frame)
-        else {
+        else if (said.says === 'copy') {
+          // The console said it copied: where nothing took it, the person is told.
+          const copied = await $.ui.copy({ text: said.text }).catch(() => undefined)
+          if (copied?.isCopied === false) $.ui.toast(`limtui: nothing was copied (${copied.reason})`)
+        }
+        else if (said.says === 'notice') $.ui.toast(`${said.title}: ${said.text}`)
+        else if (said.says === 'closed') {
+          // Closed from the console, as Close or Ctrl+Q: the pane goes too.
+          leave($)
+          await $.ui.close({ id: PANE }).catch(() => undefined)
+        } else {
           if (said.says === 'machine') {
             s.machine = { id: said.id, kind: said.kind }
             s.status = `connecting to ${said.id}…`
-          } else s.error = said.text
+          } else if (said.says === 'chrome') {
+            s.chrome = { rows: said.rows, ...(said.mark ? { mark: said.mark } : {}) }
+          } else if (said.says === 'mark') s.mark = said.mark
+          else s.error = said.text
           $.ui.invalidate('ui.render')
         }
       }
@@ -425,7 +449,7 @@ export const register: Register = (on, options) => {
       const { Text } = $.ui.resolve(e)
       return <Text dimColor>limtui draws in a terminal that shows pictures: Ghostty, kitty or Rex.</Text>
     }
-    const { Box, Button, Client, Image, Text } = $.ui.resolve(e)
+    const { Box, Client, Image, Text } = $.ui.resolve(e)
     const s = showing
     if (s === undefined) {
       return (
@@ -436,89 +460,99 @@ export const register: Register = (on, options) => {
     }
 
     // Recorded before anything else: this is the only place the pane's size
-    // is known, and the child fits the picture to it.
+    // is known, and the child lays its console out in it.
     const { value: cell = FALLBACK_CELL } = await $.state.get({ plugin: 'engine', key: 'cellPixels' } as const)
+    s.cell = cell
     const cells = (n: number) => Math.min(255, Math.max(1, Math.floor(n)))
-    const room = `room ${cells(e.props.bodyColumns)} ${cells(e.props.scroll.bodyRows - UNDER)} ${cell.width} ${cell.height}`
-    const isNewRoom = room !== s.room
+    const room = { columns: cells(e.props.bodyColumns), rows: cells(e.props.scroll.bodyRows) }
+    const roomLine = `room ${room.columns} ${room.rows} ${cell.width} ${cell.height}`
+    const isNewRoom = roomLine !== s.room
     if (isNewRoom) {
-      s.room = room
-      say($, s, room)
+      s.room = roomLine
+      say($, s, roomLine)
     }
 
-    const frame = s.frame
-    if (frame === undefined) {
+    // The pane gave the keys back, or took them: an iPhone's clipboard is
+    // copied here as the person leaves, as when a terminal loses the front.
+    const focus = e.props.isFocused ? 'focus in' : 'focus out'
+    if (focus !== (s.focus ?? 'focus in')) say($, s, focus)
+    s.focus = focus
+
+    // The console, as the child drew it: until it has, what is happening.
+    const chrome = s.chrome
+    if (chrome === undefined || s.isLeaving) {
       return (
         <Text dimColor={s.error === undefined} color={s.error === undefined ? undefined : 'error'} wrap="wrap">
           {s.error ?? s.status}
         </Text>
       )
     }
-    if (s.isOwed) {
-      // This drawing is what shows the frame.
-      s.isOwed = false
-      say($, s, 'shown')
-    } else if (!isNewRoom) {
-      // The terminal removed the pixels once it had read them, so a drawing
-      // made for another reason has none to show: the child sends them again.
-      say($, s, 'again')
+    const frame = s.frame
+    if (frame !== undefined) {
+      if (s.isOwed) {
+        // This drawing is what shows the frame.
+        s.isOwed = false
+        say($, s, 'shown')
+      } else if (!isNewRoom) {
+        // The terminal removed the pixels once it had read them, so a drawing
+        // made for another reason has none to show: the child sends them again.
+        say($, s, 'again')
+      }
+      s.drawn = { columns: frame.columns, rows: frame.rows }
     }
-    s.drawn = { columns: frame.columns, rows: frame.rows }
-    const overlay: ViewProps = { columns: frame.columns, rows: frame.rows }
     const label = s.machine?.id ?? s.title
+    const width = Math.max(1, ...chrome.rows.map(r => r.reduce((n, [text]) => n + text.length, 0)))
+    const overlay: ViewProps = { columns: room.columns, rows: chrome.rows.length || 1, cell }
+    const mark = chrome.mark !== undefined && s.mark?.columns === chrome.mark.columns ? s.mark : undefined
 
     return (
-      <Box flexDirection="column">
-        <Box position="relative" width={frame.columns} height={frame.rows}>
-          <Image
-            key={VIEW}
-            source={sourceOf(frame)}
-            columns={frame.columns}
-            rows={frame.rows}
-            alt={`${label}: this terminal cannot show its picture`}
-          />
-          <Box position="absolute" top={0} left={0} right={0} bottom={0}>
-            <Client key="input" module="./view.tsx" props={overlay} width={frame.columns} height={frame.rows} />
-          </Box>
+      <Box position="relative" width={Math.min(room.columns, width)} height={chrome.rows.length}>
+        <Box flexDirection="column">
+          {chrome.rows.map((runs, y) => (
+            <Text key={`row-${y}`} wrap="truncate-end">
+              {runs.map(([text, fg, bg, flags], x) => (
+                <Text
+                  key={`run-${x}`}
+                  color={fg ?? undefined}
+                  backgroundColor={bg ?? undefined}
+                  bold={(flags & 1) !== 0}
+                  underline={(flags & 2) !== 0}
+                >
+                  {text}
+                </Text>
+              ))}
+            </Text>
+          ))}
         </Box>
-        {s.denied === undefined ? (
-          <Text dimColor wrap="truncate-end">
-            {s.isLeaving ? s.status : `${label} · click it to type there, Esc to come back`}
-          </Text>
-        ) : (
-          <Text color="warning" wrap="truncate-end">{`no picture: ${s.denied}`}</Text>
+        {frame === undefined ? null : (
+          <Box position="absolute" top={frame.row} left={frame.column}>
+            <Image
+              key={VIEW}
+              source={sourceOf(frame)}
+              columns={frame.columns}
+              rows={frame.rows}
+              alt={s.denied === undefined ? `${label}: this terminal cannot show its picture` : `no picture: ${s.denied}`}
+            />
+          </Box>
         )}
-        <Box flexDirection="row" columnGap={2}>
-          {s.isDesktop ? null : (
-            <Box key="home-at" hover={{ scope: HOVERS.home }}>
-              <Button key="home" plain onPress={() => say($, s, 'key home')}>
-                <Text backgroundColor="subtle" color="text">{' home '}</Text>
-              </Button>
-            </Box>
-          )}
-          {/* No hotkey: a letter pressed before a click has given the machine
-              the keys would close it. */}
-          <Box key="close-at" hover={{ scope: HOVERS.close }}>
-            <Button
-              key="close"
-              plain
-              onPress={() => {
-                leave($)
-                void $.ui.close({ id: PANE })
-              }}
-            >
-              <Text backgroundColor="subtle" color="text">{' close '}</Text>
-            </Button>
+        {frame === undefined || s.denied === undefined ? null : (
+          <Box position="absolute" top={frame.row} left={frame.column} width={frame.columns}>
+            <Text color="error" wrap="wrap">{`no picture: ${s.denied}`}</Text>
           </Box>
-          {/* What a button does, shown after them while the pointer is on it. */}
-          {s.isDesktop ? null : (
-            <Box display="none" hover={{ display: 'flex', scope: HOVERS.home }}>
-              <Text dimColor wrap="truncate-end">go to the Home screen</Text>
-            </Box>
-          )}
-          <Box display="none" hover={{ display: 'flex', scope: HOVERS.close }}>
-            <Text dimColor wrap="truncate-end">close this pane; the machine keeps running</Text>
+        )}
+        {mark === undefined || chrome.mark === undefined ? null : (
+          <Box position="absolute" top={chrome.mark.row} left={chrome.mark.column}>
+            <Image
+              key="mark"
+              source={{ rgba: mark.rgba, width: mark.width, height: mark.height }}
+              columns={mark.columns}
+              rows={1}
+              alt=" "
+            />
           </Box>
+        )}
+        <Box position="absolute" top={0} left={0} right={0} bottom={0}>
+          <Client key="input" module="./view.tsx" props={overlay} width={overlay.columns} height={overlay.rows} />
         </Box>
       </Box>
     )
@@ -533,21 +567,20 @@ export const register: Register = (on, options) => {
     s.seen = passed.seen
     for (const line of passed.lines) {
       // Only what a person does: the room and the quit are this module's.
-      if (/^(pointer|key|text|control) /.test(line)) say($, s, line)
+      if (/^(mouse|key|text|control) /.test(line)) say($, s, line)
     }
     return next(e)
   })
 
-  // The wheel over the picture scrolls the machine, not the pane; answering
-  // keeps the pane where it is.
+  // The wheel over the console is the console's, as in a terminal: it
+  // scrolls a list, or the machine under the picture. Answering keeps the
+  // pane where it is.
   on('ui.scroll', { requestId: PANE }, async ($, e, next) => {
     const s = showing
     const at = e.pointer
-    if (e.origin.kind !== 'person' || s?.drawn === undefined || at === undefined) return next(e)
-    const { columns, rows } = s.drawn
-    if (at.column < 0 || at.column >= columns || at.row < 0 || at.row >= rows) return next(e)
-    const part = (cell: number, of: number) => ((cell + 0.5) / of).toFixed(4)
-    say($, s, `scroll ${part(at.column, columns)} ${part(at.row, rows)} ${e.by}`)
+    if (e.origin.kind !== 'person' || s?.chrome === undefined || s.cell === undefined || at === undefined) return next(e)
+    if (at.column < 0 || at.row < 0 || at.row >= s.chrome.rows.length) return next(e)
+    for (const line of wheelLines(at.column, at.row, e.by, s.cell)) say($, s, line)
     return {}
   })
 
