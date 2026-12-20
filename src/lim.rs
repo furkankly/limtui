@@ -3,8 +3,11 @@
 //! machine, where it streams, and its token; the machine's API is asked
 //! after that. Starting and deleting machines are Limrun's, never this.
 
+use std::io::Read;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use crate::api::Reach;
 
@@ -197,36 +200,123 @@ fn remembered(kind: Kind, record: &Value) -> Option<(String, Machine)> {
 }
 
 fn lim(args: &[&str]) -> Result<Value, String> {
-    serde_json::from_str(&run(args)?).map_err(|e| format!("could not read what lim said: {e}"))
+    let said = run(args, None).map_err(|failed| match failed {
+        Failed::Said(said) => format!("lim {} {} failed: {}", args[0], args[1], said.trim()),
+        other => other.to_string(),
+    })?;
+    serde_json::from_str(&said).map_err(|e| format!("could not read what lim said: {e}"))
 }
 
-fn run(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("lim")
+/// Why `lim` gave no answer.
+#[derive(Debug, PartialEq)]
+pub enum Failed {
+    /// It is not on PATH.
+    NotInstalled,
+    /// It could not be started, for this reason.
+    NotRun(String),
+    /// It ran past the time it had, and was ended.
+    TooLong(Duration),
+    /// It failed, and said this on stderr.
+    Said(String),
+}
+
+impl std::fmt::Display for Failed {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::NotInstalled => {
+                f.write_str("lim is not installed: npm install -g lim, then lim login")
+            }
+            Self::NotRun(why) => write!(f, "could not run lim: {why}"),
+            Self::TooLong(wait) => write!(f, "lim did not finish in {} s", wait.as_secs()),
+            Self::Said(said) => f.write_str(said.trim()),
+        }
+    }
+}
+
+/// Runs `lim` to its end, or ends it once `wait` has passed, where given:
+/// what it printed. Every `lim` limtui runs runs here.
+pub fn run(args: &[&str], wait: Option<Duration>) -> Result<String, Failed> {
+    ran("lim", args, wait)
+}
+
+fn ran(program: &str, args: &[&str], wait: Option<Duration>) -> Result<String, Failed> {
+    let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => {
-                "lim is not installed: npm install -g lim, then lim login".into()
-            }
-            _ => format!("could not run lim: {e}"),
+            std::io::ErrorKind::NotFound => Failed::NotInstalled,
+            _ => Failed::NotRun(e.to_string()),
         })?;
-    if !out.status.success() {
-        let said = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
-            "lim {} {} failed: {}",
-            args[0],
-            args[1],
-            said.trim()
-        ));
+    // Read as it is written: a full pipe would stop it.
+    let (out, err) = (drained(child.stdout.take()), drained(child.stderr.take()));
+    let status = match wait {
+        None => child.wait(),
+        Some(wait) => {
+            let until = Instant::now() + wait;
+            loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break Ok(status),
+                    Ok(None) if Instant::now() < until => {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    Ok(None) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(Failed::TooLong(wait));
+                    }
+                    Err(e) => break Err(e),
+                }
+            }
+        }
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    .map_err(|e| Failed::NotRun(e.to_string()))?;
+    let text = |read: JoinHandle<Vec<u8>>| {
+        String::from_utf8_lossy(&read.join().unwrap_or_default()).into_owned()
+    };
+    if status.success() {
+        Ok(text(out))
+    } else {
+        Err(Failed::Said(text(err)))
+    }
+}
+
+/// All a pipe says, read on a thread of its own.
+fn drained(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut said = vec![];
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut said);
+        }
+        said
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_run_says_what_was_printed_or_why_it_failed() {
+        let said = ran("sh", &["-c", "echo hi; echo there >&2"], None);
+        assert_eq!(said, Ok("hi\n".into()));
+        let failed = ran("sh", &["-c", "echo hi; echo no >&2; exit 3"], None);
+        assert_eq!(failed, Err(Failed::Said("no\n".into())));
+        let missing = ran("limtui-no-such-program", &[], None);
+        assert_eq!(missing, Err(Failed::NotInstalled));
+    }
+
+    #[test]
+    fn a_run_past_its_time_is_ended() {
+        let wait = Duration::from_millis(200);
+        let started = Instant::now();
+        assert_eq!(ran("sleep", &["5"], Some(wait)), Err(Failed::TooLong(wait)));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(ran("true", &[], Some(wait)), Ok(String::new()));
+    }
 
     #[test]
     fn an_id_names_its_kind() {

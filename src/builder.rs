@@ -1253,25 +1253,16 @@ fn edit(path: &Path, line: u32) -> String {
 
 /// The machine's record, from `lim`, once: it holds the token.
 fn ask(builder: Builder, id: &str) -> Result<Value, String> {
-    let out = Command::new("lim")
-        .args([
-            builder.lim(),
-            "get",
-            id,
-            "--json",
-            "--no-create",
-            "--no-daemon",
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("could not run lim: {e}"))?;
-    if !out.status.success() {
-        let said = String::from_utf8_lossy(&out.stderr);
-        let last = said.lines().rev().map(plain).find(|l| !l.trim().is_empty());
-        return Err(last.unwrap_or_else(|| "lim failed".into()));
-    }
-    let record: Value = serde_json::from_slice(&out.stdout)
-        .map_err(|e| format!("could not read what lim said: {e}"))?;
+    let args = [builder.lim(), "get", id, "--json", "--no-create", "--no-daemon"];
+    let said = crate::lim::run(&args, None).map_err(|failed| match failed {
+        crate::lim::Failed::Said(said) => {
+            let last = said.lines().rev().map(plain).find(|l| !l.trim().is_empty());
+            last.unwrap_or_else(|| "lim failed".into())
+        }
+        other => other.to_string(),
+    })?;
+    let record: Value =
+        serde_json::from_str(&said).map_err(|e| format!("could not read what lim said: {e}"))?;
     Ok(record.get("instance").cloned().unwrap_or(record))
 }
 

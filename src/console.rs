@@ -515,13 +515,18 @@ type Drawn = Terminal<CrosstermBackend<Held>>;
 /// downloads it to save it.
 pub const RECORDING_WAIT: Duration = Duration::from_secs(60);
 
+/// How long saving a recording may take: `lim` stops it and downloads it.
+const SAVING_MOST: Duration = Duration::from_secs(300);
+
 /// Stops a recording, by its id, and saves it in the saves folder.
 fn save(device: &Device, machine: &str, id: &str) -> (String, Option<PathBuf>) {
     let name = format!("limtui-{machine}-{}.mp4", journal::stamp());
     let path = place(&name);
     let file = path.to_string_lossy();
     // Its own, by id: never a recording an agent started on the machine.
-    match device.run(&["record", "stop", id, "-o", file.as_ref()]) {
+    // Bounded, as a close waits for it.
+    let stop = ["record", "stop", id, "-o", file.as_ref()];
+    match device.run_within(&stop, Some(SAVING_MOST)) {
         Ok(_) => (format!("Recording saved: {}", homely(&path)), Some(path)),
         Err(e) => (format!("error: could not save the recording: {e}"), None),
     }

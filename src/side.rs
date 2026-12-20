@@ -5,7 +5,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -13,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::api::{self, Reach};
-use crate::lim::Kind;
+use crate::lim::{Failed, Kind};
 
 /// The most log lines kept.
 const LINES: usize = 1000;
@@ -200,22 +199,22 @@ impl Device {
     /// Runs `lim <kind> <args> --id <id>` to its end: what it printed, or why
     /// it failed.
     pub fn run(&self, args: &[&str]) -> Result<String, String> {
+        self.run_within(args, None)
+    }
+
+    /// As `run`, ending it once `wait` has passed, where given.
+    pub fn run_within(&self, args: &[&str], wait: Option<Duration>) -> Result<String, String> {
         let mut all = vec![self.kind.lim()];
         all.extend(args.iter().take_while(|a| **a != "--"));
         all.extend(["--id", self.id.as_str()]);
         all.extend(args.iter().skip_while(|a| **a != "--"));
-        let out = lim(&all)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| format!("could not run lim: {e}"))?;
-        if out.status.success() {
-            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-        } else {
-            let said = String::from_utf8_lossy(&out.stderr);
-            let last = said.lines().rev().map(plain).find(|l| !l.trim().is_empty());
-            Err(lims_words(last.as_deref().unwrap_or("lim failed")))
-        }
+        crate::lim::run(&all, wait).map_err(|failed| match failed {
+            Failed::Said(said) => {
+                let last = said.lines().rev().map(plain).find(|l| !l.trim().is_empty());
+                lims_words(last.as_deref().unwrap_or("lim failed"))
+            }
+            other => other.to_string(),
+        })
     }
 
     /// The device's model, where the machine tells it: "iPhone 16 Pro".
@@ -622,12 +621,6 @@ impl Side {
             api::stop_capture(&reach);
         }
     }
-}
-
-fn lim(args: &[&str]) -> Command {
-    let mut command = Command::new("lim");
-    command.args(args).stdin(Stdio::null());
-    command
 }
 
 /// The app a line of the device's log says crashed. An iPhone's launchd
