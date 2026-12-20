@@ -359,8 +359,7 @@ impl Player {
                 }
                 let_go(kind, &mut self.held)
             }
-            Input::Text(text) if desktop => typed_on_desktop(&text),
-            Input::Text(text) => typed_on_phone(&text),
+            Input::Text(text) => typing(kind, &text),
             Input::Paste(text) => {
                 // A file dropped on the terminal may be installed.
                 let left = match &mut self.console {
@@ -382,13 +381,8 @@ impl Player {
                     Some(text) => typed_on_phone(&text),
                 }
             }
-            Input::Key(key) if desktop => control::desktop_key(key.desktop(), &[]),
-            Input::Key(key) => control::key(key.phone()).to_vec(),
-            Input::Control(c) if desktop => match control::us_key(c) {
-                Some((code, _)) => control::desktop_key(code, &[control::CONTROL]),
-                None => vec![],
-            },
-            Input::Control(_) => vec![],
+            Input::Key(key) => keyed(kind, key),
+            Input::Control(c) => controlled(kind, c),
             Input::Mouse {
                 code,
                 x,
@@ -459,15 +453,9 @@ impl Player {
                 .into_iter()
                 .collect(),
             Said::Scroll { .. } => vec![],
-            Said::Text(text) if desktop => typed_on_desktop(&text),
-            Said::Text(text) => typed_on_phone(&text),
-            Said::Key(key) if desktop => control::desktop_key(key.desktop(), &[]),
-            Said::Key(key) => control::key(key.phone()).to_vec(),
-            Said::Control(c) if desktop => match control::us_key(c) {
-                Some((code, _)) => control::desktop_key(code, &[control::CONTROL]),
-                None => vec![],
-            },
-            Said::Control(_) => vec![],
+            Said::Text(text) => typing(kind, &text),
+            Said::Key(key) => keyed(kind, key),
+            Said::Control(c) => controlled(kind, c),
         };
         self.send(messages)
     }
@@ -699,6 +687,33 @@ const TYPED_PIECE: usize = 300;
 /// The most characters typed on a desktop, two to four messages each: past
 /// it a paste is cut, never millions of keys.
 const TYPED_MOST: usize = 10_000;
+
+/// Text typed, as the machine takes it: from the terminal and from a host
+/// alike.
+fn typing(kind: Kind, text: &str) -> Vec<Vec<u8>> {
+    if is_desktop(kind) {
+        typed_on_desktop(text)
+    } else {
+        typed_on_phone(text)
+    }
+}
+
+/// A key, as the machine takes it.
+fn keyed(kind: Kind, key: input::Key) -> Vec<Vec<u8>> {
+    if is_desktop(kind) {
+        control::desktop_key(key.desktop(), &[])
+    } else {
+        control::key(key.phone()).to_vec()
+    }
+}
+
+/// Ctrl and a key: a desktop's shortcut; a phone has none.
+fn controlled(kind: Kind, c: char) -> Vec<Vec<u8>> {
+    match control::us_key(c) {
+        Some((code, _)) if is_desktop(kind) => control::desktop_key(code, &[control::CONTROL]),
+        _ => vec![],
+    }
+}
 
 /// Text typed on a phone, in pieces of at most TYPED_PIECE bytes, each
 /// whole characters.
@@ -994,6 +1009,18 @@ mod tests {
         y: 2421,
         ..AT
     };
+
+    #[test]
+    fn a_shortcut_is_a_desktop_s_and_a_phone_has_none() {
+        let (code, _) = control::us_key('c').unwrap();
+        let copy = control::desktop_key(code, &[control::CONTROL]);
+        assert_eq!(controlled(Kind::Macos, 'c'), copy);
+        assert_eq!(controlled(Kind::Windows, 'c'), copy);
+        assert!(controlled(Kind::Iphone, 'c').is_empty());
+        assert!(controlled(Kind::Android, 'c').is_empty());
+        assert_eq!(typing(Kind::Android, "hi"), typed_on_phone("hi"));
+        assert_eq!(typing(Kind::Macos, "hi"), typed_on_desktop("hi"));
+    }
 
     #[test]
     fn a_large_paste_reaches_a_phone_in_pieces_of_whole_characters() {
