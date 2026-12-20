@@ -123,6 +123,19 @@ your `PATH`, and `follow` (on by default), whether the pane follows the agent.
 Where Claude Code draws no pictures in your terminal, the plugin opens limtui in a
 split beside the conversation instead: in Rex, tmux, WezTerm or kitty.
 
+The pane is the same console as in a terminal, drawn by the same code: `limtui --pipe`
+lays it out in the pane and tells the plugin what to paint, and the plugin passes the
+mouse and keys back. Every button, the inspector and its tabs work there. What
+differs is what Claude Code does not give a pane:
+
+| In a terminal | In the Claude Code pane |
+| --- | --- |
+| Paste text into the device, or into Open's prompt | Claude Code gives a pane no paste: type it |
+| Drop an app file on the terminal to install it | Click Open and type the file's path |
+| Esc, and Ctrl+C, Ctrl+D, Ctrl+Z and Cmd shortcuts, go to the device | Claude Code keeps them: Esc gives the keys back to the conversation |
+| Esc cancels Open's prompt | Click Open again |
+| An app's crash is a notice from the terminal | It is a toast in Claude Code |
+
 ## Usage
 
 ```sh
@@ -133,7 +146,7 @@ limtui close [<id>]       # close the views of a machine, or all; the machine ru
 
 limtui --split right      # in a new split beside this pane (right, left, down or up)
 limtui open <id> --plain  # the picture alone, without the console around it
-limtui --pipe             # draw nothing: name each frame on stdout for a host that draws it
+limtui --pipe             # draw nothing: tell a host, as the plugin's pane, what to draw
 ```
 
 In Claude Code, the same commands are `/limtui`, `/limtui open <id>`, `/limtui demo`

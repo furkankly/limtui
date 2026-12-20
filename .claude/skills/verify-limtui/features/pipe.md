@@ -1,9 +1,13 @@
 # A pane that draws for itself
 
-`limtui … --pipe` draws nothing. It names each frame on stdout, as shared
-memory a host reads, and takes the room, the pointer and the keys on stdin.
-The Claude Code mod in `mod/` is such a host: `/limtui demo` shows the
-test screen in a pane.
+`limtui … --pipe` draws nothing. It tells a host what to draw on stdout and
+takes the room, the mouse and the keys on stdin. With the console (the
+default) it is the terminal's console, drawn by the same code: told as rows
+of styled text (`chrome`), the frame placed in it by `column` and `row`, and
+the mouse read as a terminal reports it (`mouse <code> <x> <y> [up]`, in
+pixels). With `--plain`, the picture alone, filling the room, with the
+pointer as parts of it. The Claude Code mod in `mod/` hosts the console:
+`/limtui demo` shows the test screen in a pane.
 
 ## Sub-features
 
@@ -26,11 +30,23 @@ test screen in a pane.
 - `pipe-machine` with the `lim` stand-in: `open <id>` says which machine, asks `lim` only `get`, and writes no token.
 - `pipe-error` a machine that cannot be reached ends it with status 1 and an `error` line.
 
+The checks above run `--plain`. With the console, as the mod's pane has it:
+
+- `pipe-console-lays-out` the console fills a room of 120 by 40, with its
+  buttons, a hint that says Esc gives the keys back, the picture in the stage,
+  and limtui's mark sent once.
+- `pipe-console-hover` the pointer on Screenshot puts what it does in the footer.
+- `pipe-console-screenshot` a click on Screenshot saves one, and the footer says so.
+- `pipe-console-touch` a click on the picture is one press and one release on the phone.
+- `pipe-console-close` a click on Close says `closed` and ends it with status 0.
+
 ## How to get to it (user POV)
 
 - In Claude Code with the mod loaded: `/limtui` (the workspace's machine),
-  `/limtui open <id>`, `/limtui demo`; `/limtui close` or the pane's close
-  button closes the pane, and the machine runs on. Nothing starts a machine.
+  `/limtui open <id>`, `/limtui demo`; `/limtui close`, or the console's Close
+  or Ctrl+Q, closes the pane, and the machine runs on. Nothing starts a machine.
+  What a pane cannot do (paste, a dropped file, Esc and Claude Code's own keys)
+  is listed in the README, under the plugin.
 - The agent gets no tool of ours. Following it: when it runs `lim <kind>
   create`, calls one of Limrun's MCP `create-…` tools, or calls Limrun's MCP
   `stream-device`, the pane opens on that machine unasked, and after an MCP
@@ -43,14 +59,25 @@ test screen in a pane.
 
 Preconditions: none.
 
-- Run `$V run pipe`. Proof: the frames' pixels, read from shared memory, and
-  the `device got […]` lines in `pipe.log`.
+- Run `$V run pipe`. Proof: the frames' pixels, read from shared memory, the
+  `chrome` rows, the screenshot saved in the run's folder, and the
+  `device got […]` lines in `pipe.log` and `pipe-console.log`.
 - The mod: `claude plugin test mod` and `claude plugin validate mod`. These
   stand in for the engine and the child.
 - The mod in a real Claude Code: run `claude --plugin-dir mod "/limtui demo"`
   in Ghostty, with `target/release` on `PATH` and `LIMTUI_LOG` set. Proof: the
   log's `fps` line, with `refused` no higher than 1. By hand, 2026-12-18: 60 a
   second, 80 ms from filmed to drawn.
+- The console in a real pane, by hand (2026-12-20, kitty, Claude Code
+  2.1.345): start kitty with `-o allow_remote_control=yes --listen-on
+  unix:<sock>` running `claude "/limtui demo"`, and click with `kitten @
+  send-text` of mouse reports. Claude Code reads them in pixels (SGR 1016),
+  so `\e[<0;<x>;<y>M` takes x and y in the window's pixels, not cells: a
+  report in cells is read as the top left and does nothing. Seen: the console
+  laid out in the pane, the picture on the stage's colour, a hover's words in
+  the footer, the Events tab, a screenshot saved, and Close closing the pane.
+  Capture the window from a Rex block (`screencapture -l<id>`, the id from
+  `kitten @ ls`'s `platform_window_id`).
 
 ## Gotchas
 

@@ -459,9 +459,10 @@ def machines(run):
 
 def pipe(run):
     """`--pipe`, for a host that draws for itself, as an agent's pane does. This
-    plays the host: no terminal is there at all."""
+    plays the host: no terminal is there at all. Here with `--plain`, the
+    picture alone: `pipe_console` is the console the plugin's pane paints."""
     log = run.evidence("pipe.log")
-    host = Host([str(run.binary), "demo", "--pipe"], {"LIMTUI_LOG": str(log)})
+    host = Host([str(run.binary), "demo", "--pipe", "--plain"], {"LIMTUI_LOG": str(log)})
     logged = lambda line: line in run.log("pipe")
     try:
         def waits():
@@ -671,6 +672,85 @@ def pipe(run):
     run.check("pipe-closed", closed)
     run.check("pipe-machine", machine)
     run.check("pipe-error", failed)
+    pipe_console(run)
+
+
+def pipe_console(run):
+    """`--pipe` with the console, as the plugin's pane has it: the same console
+    as in a terminal, laid out in the host's room and told as rows of text,
+    with the mouse told back as a terminal reports it. This plays the pane."""
+    log = run.evidence("pipe-console.log")
+    env = {"PATH": f"{run.scripts}/stand-in:{os.environ['PATH']}", "LIMTUI_SAVES": str(run.folder),
+           "LIMTUI_LOG": str(log)}
+    # In the run's folder, where the `open` stand-in notes what it would open.
+    host = Host([str(run.binary), "demo", "--pipe"], env, cwd=run.folder)
+    cell = (10, 20)
+
+    def drawn():
+        chrome = host.said("chrome")
+        return ["".join(run[0] for run in row) for row in chrome[-1]["rows"]] if chrome else None
+
+    def at(word):
+        """The middle of a word's first showing, in pixels of the room."""
+        for y, row in enumerate(drawn() or []):
+            if (x := row.find(word)) >= 0:
+                return (x + len(word) // 2) * cell[0] + 5, y * cell[1] + 10
+        raise AssertionError(f"{word} is not drawn")
+
+    def click(x, y):
+        host.send(f"mouse 0 {x} {y}")
+        host.send(f"mouse 0 {x} {y} up")
+
+    try:
+        def lays_out():
+            host.send(f"room 120 40 {cell[0]} {cell[1]}")
+            rows = host.wait(lambda: (r := drawn()) and len(r) == 40 and r, 10, "console of 40 rows")
+            host.wait(lambda: host.frame, 10, "frame")
+            for word in ("limtui", "Test screen", "Screenshot", "Close", "Ctrl+Q"):
+                assert any(word in row for row in rows), f"{word} is not drawn"
+            assert any("Esc gives the keys back" in row for row in rows), "the hint does not say Esc"
+            frame = host.frames[-1]
+            # The picture lies in the stage, below the header and beside the inspector.
+            assert frame["row"] >= 2 and frame["column"] >= 1, f"the picture is at {frame['column']}, {frame['row']}"
+            assert frame["column"] + frame["columns"] <= 120 and frame["row"] + frame["rows"] <= 40, frame
+            mark = host.said("mark")
+            assert mark and len(mark[0]["rgba"]) > 0, "no mark was sent"
+
+        def hovers():
+            x, y = at("Screenshot")
+            host.send(f"mouse 35 {x} {y}")
+            host.wait(lambda: "save a picture of the screen" in drawn()[-1], 2, "the button's words in the footer")
+
+        def screenshot():
+            before = set(run.folder.glob("*.png"))
+            click(*at("Screenshot"))
+            saved = host.wait(lambda: set(run.folder.glob("*.png")) - before, 5, "saved screenshot")
+            host.wait(lambda: "Screenshot saved" in drawn()[-1], 2, "the footer saying so")
+            assert (run.folder / "opened").exists(), "the screenshot was not opened"
+            return ", ".join(p.name for p in saved)
+
+        def touches_the_picture():
+            frame = host.frames[-1]
+            x = (frame["column"] + frame["columns"] // 2) * cell[0]
+            y = (frame["row"] + frame["rows"] // 2) * cell[1]
+            click(x, y)
+            seen = host.wait(lambda: s if len(s := list(touches(run, "pipe-console"))) >= 2 else None, 3, "touch")
+            assert [a for a, _, _ in seen[:2]] == [0, 1], f"not one press and one release: {seen}"
+
+        def closes():
+            click(*at("Close"))
+            host.wait(lambda: host.said("closed"), 3, "closed line")
+            assert host.finish(5) == 0
+            other = [raw for raw in host.lines if not raw.startswith(b'{"')]
+            assert not other, f"on stdout, besides lines: {other[:2]}"
+
+        run.check("pipe-console-lays-out", lays_out)
+        run.check("pipe-console-hover", hovers)
+        run.check("pipe-console-screenshot", screenshot)
+        run.check("pipe-console-touch", touches_the_picture)
+        run.check("pipe-console-close", closes)
+    finally:
+        host.close()
 
 
 def rex(run):

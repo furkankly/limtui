@@ -15,12 +15,12 @@ def there(name):
 
 
 class Host:
-    def __init__(self, argv, env=None):
+    def __init__(self, argv, env=None, cwd=None):
         self.answer = "shown"  # What each frame is answered with; None: nothing.
         self.frame = None  # (rgba, width, height), the newest taken
         self.frames, self.lines, self.taken = [], [], 0
         self.child = subprocess.Popen(argv, env={**os.environ, **(env or {})}, stdin=subprocess.PIPE,
-                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd)
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
