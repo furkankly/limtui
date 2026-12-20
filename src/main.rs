@@ -260,18 +260,12 @@ fn in_a_split(words: &[&str], to: split::Direction, plain: bool) -> Result<(), S
         ["demo"] => ("demo".to_owned(), false),
         [] | ["here"] => {
             let machine = lim::here()?;
-            (
-                machine.id,
-                matches!(machine.kind, Kind::Windows | Kind::Macos),
-            )
+            (machine.id, machine.kind.is_desktop())
         }
         ["open", id] if builder::Builder::of_id(id).is_some() => (id.to_string(), false),
         ["open", id] => {
             let machine = lim::get(kind_of(id)?, id)?;
-            (
-                machine.id,
-                matches!(machine.kind, Kind::Windows | Kind::Macos),
-            )
+            (machine.id, machine.kind.is_desktop())
         }
         _ => {
             return Err(format!(

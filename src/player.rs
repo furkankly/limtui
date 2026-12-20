@@ -332,7 +332,7 @@ impl Player {
 
     /// What the terminal said. Ctrl+Q or the console's Close ends the view.
     fn input(&mut self, input: Input) -> bool {
-        let (kind, desktop) = (self.kind, is_desktop(self.kind));
+        let (kind, desktop) = (self.kind, self.kind.is_desktop());
         // The footer's prompt, while open, takes what is typed.
         let typed = matches!(
             input,
@@ -412,7 +412,7 @@ impl Player {
 
     /// What the host said.
     fn host(&mut self, said: Said) -> bool {
-        let (kind, desktop) = (self.kind, is_desktop(self.kind));
+        let (kind, desktop) = (self.kind, self.kind.is_desktop());
         let messages = match said {
             Said::Quit => return false,
             Said::Shown => {
@@ -691,7 +691,7 @@ const TYPED_MOST: usize = 10_000;
 /// Text typed, as the machine takes it: from the terminal and from a host
 /// alike.
 fn typing(kind: Kind, text: &str) -> Vec<Vec<u8>> {
-    if is_desktop(kind) {
+    if kind.is_desktop() {
         typed_on_desktop(text)
     } else {
         typed_on_phone(text)
@@ -700,7 +700,7 @@ fn typing(kind: Kind, text: &str) -> Vec<Vec<u8>> {
 
 /// A key, as the machine takes it.
 fn keyed(kind: Kind, key: input::Key) -> Vec<Vec<u8>> {
-    if is_desktop(kind) {
+    if kind.is_desktop() {
         control::desktop_key(key.desktop(), &[])
     } else {
         control::key(key.phone()).to_vec()
@@ -710,7 +710,7 @@ fn keyed(kind: Kind, key: input::Key) -> Vec<Vec<u8>> {
 /// Ctrl and a key: a desktop's shortcut; a phone has none.
 fn controlled(kind: Kind, c: char) -> Vec<Vec<u8>> {
     match control::us_key(c) {
-        Some((code, _)) if is_desktop(kind) => control::desktop_key(code, &[control::CONTROL]),
+        Some((code, _)) if kind.is_desktop() => control::desktop_key(code, &[control::CONTROL]),
         _ => vec![],
     }
 }
@@ -748,10 +748,6 @@ fn typed_on_desktop(text: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn is_desktop(kind: Kind) -> bool {
-    matches!(kind, Kind::Windows | Kind::Macos)
-}
-
 /// What the device was told is down.
 #[derive(Default)]
 struct Held {
@@ -778,7 +774,7 @@ fn pointer(
             return vec![];
         };
         let dy = if code & 1 == 0 { -60.0 } else { 60.0 };
-        return (is_desktop(kind) && code & 2 == 0)
+        return (kind.is_desktop() && code & 2 == 0)
             .then(|| control::scroll(point, dy))
             .into_iter()
             .collect();
@@ -822,7 +818,7 @@ fn pointed(
 ) -> Vec<Vec<u8>> {
     let mut said = vec![];
     let out = step(kind, held, action, button, point, alt, &mut said);
-    if !is_desktop(kind) {
+    if !kind.is_desktop() {
         let (event, button) = match action {
             Action::Down => ("press", Some(button)),
             Action::Up => ("release", Some(button)),
@@ -855,7 +851,7 @@ fn let_go(kind: Kind, held: &mut Held) -> Vec<Vec<u8>> {
         }
     }
     held.buttons = 0;
-    if !is_desktop(kind) {
+    if !kind.is_desktop() {
         told_fingers("leave", None, held, &said);
     }
     out
@@ -877,7 +873,7 @@ fn step(
     alt: bool,
     said: &mut Vec<(Action, Finger)>,
 ) -> Vec<Vec<u8>> {
-    let desktop = is_desktop(kind);
+    let desktop = kind.is_desktop();
     held.last = Some(point);
     let was_down = held.buttons & button != 0;
     // Down already: it came up unseen. Up first, then down again.

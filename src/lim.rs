@@ -34,6 +34,12 @@ impl Kind {
             .find(|k| k.lim() == kind)
     }
 
+    /// A Mac or a Windows machine: keys, a mouse and a pointer's wheel. Not
+    /// a phone: fingers, and its own buttons.
+    pub fn is_desktop(self) -> bool {
+        matches!(self, Self::Windows | Self::Macos)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Iphone => "iphone",

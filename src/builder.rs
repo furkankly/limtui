@@ -1253,7 +1253,14 @@ fn edit(path: &Path, line: u32) -> String {
 
 /// The machine's record, from `lim`, once: it holds the token.
 fn ask(builder: Builder, id: &str) -> Result<Value, String> {
-    let args = [builder.lim(), "get", id, "--json", "--no-create", "--no-daemon"];
+    let args = [
+        builder.lim(),
+        "get",
+        id,
+        "--json",
+        "--no-create",
+        "--no-daemon",
+    ];
     let said = crate::lim::run(&args, None).map_err(|failed| match failed {
         crate::lim::Failed::Said(said) => {
             let last = said.lines().rev().map(plain).find(|l| !l.trim().is_empty());

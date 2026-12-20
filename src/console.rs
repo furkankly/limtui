@@ -105,7 +105,7 @@ impl About {
     }
 
     fn phone(&self) -> bool {
-        matches!(self.kind, Some(Kind::Iphone | Kind::Android))
+        self.kind.is_some_and(|k| !k.is_desktop())
     }
 
     /// What the footer's prompt installs, by the end of a file's name.
