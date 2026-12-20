@@ -1,7 +1,8 @@
 # The console
 
 Limrun's console around the picture, as its web page lays it out, less its
-list of machines (a view shows one): a header with the machine's name or
+list of machines (a view shows one): a header with limtui's mark and name
+at its left (where they cost no button and no button's name), the machine's name or
 model, whether it runs, its id where there is room, and buttons (on a phone
 Back and Recents on Android, Home, Rotate, Inspect, Sound, Record, Open;
 then Screenshot, Connect, Inspector, Close), an
@@ -23,6 +24,8 @@ machine (`xcode_…`, `gradle_…`) shows its state and its log instead.
 ## Sub-features
 
 - `console-reads` its words are on the screen, the frames a second among them.
+- `console-mark` limtui's mark is sent once, at a cell's height and three
+  columns wide, and placed at the header's left before `limtui  │  `.
 - `console-stream` Stats tells how the stream does, as Limrun's console
   does: the screen's size, frames a second, dropped frames, round trip,
   bitrate, buffer delay, freezes and sound; none of limtui's workings.
@@ -34,8 +37,11 @@ machine (`xcode_…`, `gradle_…`) shows its state and its log instead.
   `~/Downloads/limtui` (`LIMTUI_SAVES` where set), opens it at once, and
   the footer says where it is: a link that opens it again.
 - `console-taps` a tap on the picture still reaches the device.
+- `console-mark-resize` a resize, which clears the screen, places the mark
+  again without sending it again.
 - `console-close` Close ends the view.
-- `plain-fills` with `--plain` the picture has all of the terminal.
+- `plain-fills` with `--plain` the picture has all of the terminal, and no
+  mark.
 
 Checked by hand on real machines, 2026-12-19 (each deleted after):
 

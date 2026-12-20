@@ -121,6 +121,34 @@ def console(run):
             for word in ("Drawn with", "Pixels through", "Draw time", "Room"):
                 assert word not in t.text(), f"Stats still says {word!r}"
 
+        def mark():
+            # limtui's mark, at the header's left before its name, sent once
+            # at a cell's height and placed there.
+            t.wait(lambda: t.mark_at, 5, "the mark placed")
+            assert t.mark_at == (2, 1), f"the mark is at cell {t.mark_at}"
+            pixels, w, h = t.mark
+            assert (w, h) == (3 * t.CELL[0], t.CELL[1]), f"the mark is {w}x{h}"
+            assert t.marks_sent == 1, f"the mark was sent {t.marks_sent} times"
+            # The device's green dot, where the icon has it: x 45.5, y 32 of
+            # a terminal 58 by 50 from 3, 7.
+            unit = 50 / h
+            at = (int((32 - 7) / unit) * w + int((45.5 - 3) / unit)) * 4
+            r, g, b = pixels[at:at + 3]
+            assert g > 120 and r < 80 and b < 120, f"the dot is {(r, g, b)}, not green"
+            row = t.text().split("\n")[1]
+            assert "limtui  │  Test screen" in row, f"the header reads {row!r}"
+            assert row.index("limtui") == 6, f"the name is not after the mark: {row!r}"
+
+        def mark_after_resize():
+            # A resize clears the screen: the mark is placed again, and not
+            # sent again, its cells being the same size.
+            placed = t.marks_placed
+            columns, rows = t.cells
+            t.resize(columns - 10, rows)
+            t.wait(lambda: t.marks_placed > placed, 5, "the mark placed again")
+            assert t.mark_at == (2, 1), f"the mark is at cell {t.mark_at}"
+            assert t.marks_sent == 1, f"the mark was sent {t.marks_sent} times"
+
         def inspector():
             before = t.at[0]
             t.press("Inspector")
@@ -164,6 +192,7 @@ def console(run):
             assert status == 0, f"it ended with {status}"
 
         run.check("console-reads", reads)
+        run.check("console-mark", mark)
         run.check("console-stream", stream)
         t.save(run.evidence("console.png"))
         (run.folder / "console.txt").write_text(t.text())
@@ -171,6 +200,7 @@ def console(run):
         run.check("console-events", events)
         run.check("console-screenshot", screenshot)
         run.check("console-taps", tap_still_reaches_it)
+        run.check("console-mark-resize", mark_after_resize)
         run.check("console-close", closes)
 
     with run.view("demo", "--plain", name="plain") as t:
@@ -180,6 +210,7 @@ def console(run):
             (_, w, h), (tw, th) = t.frame, t.size
             assert th - 2 <= h <= th, f"{h} pixels high in a terminal of {th}"
             assert "Screenshot" not in t.text(), "the console is drawn"
+            assert t.marks_sent == 0 and t.mark_at is None, "the mark is drawn without a header"
 
         run.check("plain-fills", plain)
 

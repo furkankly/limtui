@@ -30,6 +30,7 @@ use crate::input::{Input, Key};
 use crate::inspect::{self, Tree};
 use crate::journal::{self, Event, Journal};
 use crate::lim::Kind;
+use crate::logo;
 use crate::notice;
 use crate::screen::{self, Counts, Mark, Screen, Stage};
 use crate::side::{self, Device, Side};
@@ -362,6 +363,10 @@ struct Ui {
     measured: Option<String>,
     /// The Connect tab is open.
     connect: bool,
+    /// The columns limtui's mark takes in the header, where the terminal
+    /// says its cells' size; and whether it is drawn by tmux's cells.
+    mark: Option<u16>,
+    tmux: bool,
 }
 
 #[derive(Default)]
@@ -435,6 +440,9 @@ pub enum Said {
     Copied(String),
 }
 
+/// Where the mark was shown, at what cell size, in a terminal of what size.
+type Marked = (Rect, (u32, u32), (u16, u16));
+
 /// The console, owned by the view: what it shows, and what it reads.
 pub struct Console {
     about: About,
@@ -460,6 +468,11 @@ pub struct Console {
     then: Instant,
     /// Where the picture was last staged.
     placed: Option<Rect>,
+    /// Where the mark was last shown, at what cell size, in a terminal of
+    /// what size: a resize clears the screen, and the mark goes with it.
+    marked: Option<Marked>,
+    /// The cell size and columns the mark was last sent at.
+    mark_sent: Option<((u32, u32), u16)>,
     /// When a tab that streams was last drawn.
     streamed: Instant,
     /// Drawn at the next turn; and the picture after, as a full clear takes
@@ -601,6 +614,8 @@ impl Console {
             last: [0; 2],
             then: Instant::now(),
             placed: None,
+            marked: None,
+            mark_sent: None,
             streamed: Instant::now(),
             redraw: true,
             again: false,
@@ -639,6 +654,8 @@ impl Console {
                 scroll: 0,
                 measured: None,
                 connect: false,
+                mark: None,
+                tmux: screen::in_tmux(),
             },
         }
     }
@@ -1405,6 +1422,10 @@ impl Console {
             let _ = terminal.resize(Rect::new(0, 0, size.0, size.1));
             (redraw, again) = (true, true);
         }
+        let mark = logo::columns(screen::cell_pixels());
+        if mark != self.ui.mark {
+            (self.ui.mark, redraw) = (mark, true);
+        }
         if self
             .ui
             .flash
@@ -1516,12 +1537,40 @@ impl Console {
             let (about, ui, side, api) =
                 (&self.about, &self.ui, self.side.as_ref(), self.api.as_ref());
             let _ = terminal.draw(|f| drawing = draw(f, about, ui, &seen, side, api));
+            self.show_mark(drawing.mark);
             let ui = &mut self.ui;
             (ui.hits, ui.rows, ui.links) = (drawing.hits, drawing.rows, drawing.links);
         }
         if again {
             self.screen.again();
         }
+    }
+}
+
+impl Console {
+    /// Shows limtui's mark over the cells the header left it, after the
+    /// text there: sent where it was not yet at this size, placed where it
+    /// moved, and taken away where the header has no room for it.
+    fn show_mark(&mut self, at: Option<Rect>) {
+        let cell = screen::cell_pixels();
+        let now = at.map(|at| (at, cell, self.ui.size));
+        if now == self.marked {
+            return;
+        }
+        match at {
+            Some(at) => {
+                if self.mark_sent != Some((cell, at.width)) {
+                    for piece in logo::send(cell, at.width) {
+                        self.screen.write_through(&piece);
+                    }
+                    self.mark_sent = Some((cell, at.width));
+                }
+                let place = logo::place(at.x, at.y, at.width, self.ui.tmux);
+                self.screen.write_through(&place);
+            }
+            None => self.screen.write_through(logo::HIDE),
+        }
+        self.marked = now;
     }
 }
 
@@ -1615,7 +1664,7 @@ fn draw(
     let fg = |c: Color| Style::new().fg(c);
     if p.header.height > 0 {
         f.render_widget(Block::new().style(Style::new().bg(PAGE)), f.area());
-        header(f, about, ui, &mut drawn.hits);
+        drawn.mark = header(f, about, ui, &mut drawn.hits);
         f.render_widget(Block::new().style(Style::new().bg(color(STAGE))), p.stage);
         if p.inspector.width > 0 {
             inspector(f, about, ui, seen, (side, api), &mut drawn);
@@ -1648,6 +1697,8 @@ struct Drawing {
     hits: Vec<(Rect, Hit)>,
     rows: Vec<String>,
     links: Vec<Opens>,
+    /// The cells limtui's mark is shown over.
+    mark: Option<Rect>,
 }
 
 impl Drawing {
@@ -1711,17 +1762,10 @@ fn footer(f: &mut Frame, ui: &Ui, area: Rect, drawn: &mut Drawing) {
         (None, Some(busy)) => Span::styled(format!(" {busy}"), fg(WAITING)),
         (None, None) => Span::styled(hint, fg(MUTED)),
     };
-    // Whose view this is, at the right, where what is said leaves room.
-    let mark = "limtui ";
-    let room_for_mark = said.width() + mark.len() + 2 <= usize::from(area.width);
     f.render_widget(Paragraph::new(said), area);
-    if room_for_mark {
-        let style = fg(FAINT).add_modifier(Modifier::BOLD);
-        f.render_widget(Line::styled(mark, style).right_aligned(), area);
-    }
 }
 
-fn buttons(about: &About, ui: &Ui) -> Vec<(Hit, &'static str, String, bool, u8)> {
+fn buttons(about: &About, ui: &Ui) -> Vec<Button> {
     let mut all = vec![];
     let mut add =
         |hit, glyph, name: &str, on, keep| all.push((hit, glyph, name.to_owned(), on, keep));
@@ -1770,7 +1814,51 @@ fn buttons(about: &About, ui: &Ui) -> Vec<(Hit, &'static str, String, bool, u8)>
     all
 }
 
-fn header(f: &mut Frame, about: &About, ui: &Ui, hits: &mut Vec<(Rect, Hit)>) {
+/// How limtui is named at the header's left: its mark and its name, its
+/// mark alone, or its name where the terminal says no cell size.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Brand {
+    Named(Option<u16>),
+    Marked(u16),
+}
+
+impl Brand {
+    /// Its columns, the gap after it included.
+    fn width(self) -> u16 {
+        match self {
+            Brand::Named(mark) => mark.map_or(0, |m| m + 1) + NAMED.chars().count() as u16,
+            Brand::Marked(mark) => mark + 2,
+        }
+    }
+}
+
+/// The name, and what parts it from the machine's.
+const NAMED: &str = "limtui  │  ";
+
+/// A header's button: what a click on it is, its glyph and name, whether
+/// it is on, and how much it is wanted where not all fit.
+type Button = (Hit, &'static str, String, bool, u8);
+
+/// The header's buttons that fit in `room`, and whether with their names:
+/// the least wanted left out first.
+fn fitting(mut icons: Vec<Button>, room: u16) -> (Vec<Button>, bool) {
+    while icons.len() as u16 * 4 > room {
+        let Some(least) = icons
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, i)| i.4)
+            .map(|(n, _)| n)
+        else {
+            break;
+        };
+        icons.remove(least);
+    }
+    let named: u16 = icons.iter().map(|i| i.2.chars().count() as u16 + 5).sum();
+    (icons, named <= room)
+}
+
+/// Draws the header, and says the cells limtui's mark is to be shown over.
+fn header(f: &mut Frame, about: &About, ui: &Ui, hits: &mut Vec<(Rect, Hit)>) -> Option<Rect> {
     let area = ui.parts.header;
     f.render_widget(
         Block::new()
@@ -1778,7 +1866,7 @@ fn header(f: &mut Frame, about: &About, ui: &Ui, hits: &mut Vec<(Rect, Hit)>) {
             .border_style(Style::new().fg(LINE)),
         area,
     );
-    let line = Rect {
+    let mut line = Rect {
         x: area.x + 2,
         y: area.y + 1,
         width: area.width.saturating_sub(3),
@@ -1797,31 +1885,64 @@ fn header(f: &mut Frame, about: &About, ui: &Ui, hits: &mut Vec<(Rect, Hit)>) {
         Span::styled("  ● ", Style::new().fg(dot)),
         Span::styled(word, Style::new().fg(MUTED)),
     ]);
+    // limtui named first, where that leaves every button and its name as
+    // they would be without it.
+    let icons = buttons(about, ui);
+    let room_for = |line: Rect| line.width.saturating_sub(name.width() as u16 + 2);
+    let without = fitting(icons.clone(), room_for(line));
+    let fits = |brand: &Brand| {
+        let left = room_for(line).checked_sub(brand.width());
+        left.is_some_and(|left| {
+            let with = fitting(icons.clone(), left);
+            (with.0.len(), with.1) == (without.0.len(), without.1)
+        })
+    };
+    let brands = match ui.mark {
+        Some(mark) => vec![Brand::Named(Some(mark)), Brand::Marked(mark)],
+        None => vec![Brand::Named(None)],
+    };
+    let brand = brands.into_iter().find(fits);
+    let mut mark = None;
+    if let Some(brand) = brand {
+        let columns = match brand {
+            Brand::Named(m) => m,
+            Brand::Marked(m) => Some(m),
+        };
+        if let Some(columns) = columns {
+            let at = Rect::new(line.x, line.y, columns, 1);
+            // Inside tmux, the cells that stand for it are the header's own.
+            if ui.tmux {
+                let buffer = f.buffer_mut();
+                for (n, text) in logo::cells(columns).iter().enumerate() {
+                    buffer[(at.x + n as u16, at.y)]
+                        .set_symbol(text)
+                        .set_fg(Color::Indexed(logo::ID));
+                }
+            }
+            mark = Some(at);
+        }
+        if let Brand::Named(m) = brand {
+            let named = Line::from(vec![
+                Span::styled(
+                    "limtui",
+                    Style::new().fg(MUTED).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("  │  ", Style::new().fg(FAINT)),
+            ]);
+            let x = line.x + m.map_or(0, |m| m + 1);
+            f.render_widget(named, Rect::new(x, line.y, NAMED.chars().count() as u16, 1));
+        }
+        let width = brand.width();
+        (line.x, line.width) = (line.x + width, line.width - width);
+    }
     let named_to = line.x + name.width() as u16;
-    let room = line.width.saturating_sub(name.width() as u16 + 2);
+    let room = room_for(line);
     f.render_widget(name, line);
     // The machine's id after its name, where the buttons leave it room.
     let id = Span::styled(about.id.as_str(), Style::new().fg(FAINT));
     let id_to = named_to + 3 + id.width() as u16;
 
-    let mut icons = buttons(about, ui);
-    // With their names where they all fit; a glyph alone where not; and the
-    // least wanted left out where even those do not.
-    let named = |icons: &[(Hit, &str, String, bool, u8)]| -> u16 {
-        icons.iter().map(|i| i.2.chars().count() as u16 + 5).sum()
-    };
-    while icons.len() as u16 * 4 > room {
-        let Some(least) = icons
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, i)| i.4)
-            .map(|(n, _)| n)
-        else {
-            return;
-        };
-        icons.remove(least);
-    }
-    let with_names = named(&icons) <= room;
+    let (icons, with_names) = fitting(icons, room);
     let mut x = line.right();
     for (hit, glyph, label, on, _) in icons.into_iter().rev() {
         let text = if with_names {
@@ -1844,6 +1965,7 @@ fn header(f: &mut Frame, about: &About, ui: &Ui, hits: &mut Vec<(Rect, Hit)>) {
     if id_to < x {
         f.render_widget(id, Rect::new(named_to + 3, line.y, id_to - named_to - 3, 1));
     }
+    mark
 }
 
 /// The inspector's tabs for a machine.
@@ -3151,6 +3273,60 @@ mod tests {
         ] {
             assert!(shown.contains(words), "no {words} in\n{shown}");
         }
+    }
+
+    #[test]
+    fn limtui_is_named_at_the_top_left_where_no_button_gives_way() {
+        // The header's row, and the cells left for the mark.
+        let header = |width: u16, mark: Option<u16>| {
+            let (mut console, _asked) = console((width, 40));
+            console.ui.mark = mark;
+            laid(&mut console);
+            let ui = &mut console.ui;
+            let mut terminal = Terminal::new(TestBackend::new(width, 40)).unwrap();
+            let mut drawing = Drawing::default();
+            let buffer = terminal
+                .draw(|f| drawing = draw(f, &console.about, ui, &seen(), None, None))
+                .unwrap()
+                .buffer
+                .clone();
+            let row = text(&buffer).lines().nth(1).unwrap().to_owned();
+            let buttons: Vec<Hit> = drawing
+                .hits
+                .iter()
+                .filter(|(at, _)| at.y == 1)
+                .map(|(_, hit)| *hit)
+                .collect();
+            (row, drawing.mark, buttons, console)
+        };
+        // Wide: the mark, its name, and the machine's after.
+        let (row, mark, ..) = header(200, Some(3));
+        assert!(
+            row.starts_with("      limtui  │  iPhone  ● Connecting"),
+            "{row}"
+        );
+        assert_eq!(mark, Some(Rect::new(2, 1, 3, 1)));
+        // Where the terminal tells no cell size: the name alone.
+        let (row, mark, ..) = header(200, None);
+        assert!(row.starts_with("  limtui  │  iPhone"), "{row}");
+        assert_eq!(mark, None);
+        // At every width, the buttons and their names are as they would be
+        // without it: it gives way first.
+        let mut seen_marked = false;
+        for width in SMALLEST.0..=220 {
+            let (row, mark, buttons, console) = header(width, Some(3));
+            let name =
+                console.about.name.chars().count() as u16 + "  ● Connecting".chars().count() as u16;
+            let room = (width - 3).saturating_sub(name + 2);
+            let (kept, named) = fitting(super::buttons(&console.about, &console.ui), room);
+            assert_eq!(buttons.len(), kept.len(), "at {width}: {row}");
+            let close_named = row.contains(" Close ");
+            assert_eq!(close_named, named && !kept.is_empty(), "at {width}: {row}");
+            if mark.is_some() && !row.contains("limtui") {
+                seen_marked = true;
+            }
+        }
+        assert!(seen_marked, "somewhere only the mark fits");
     }
 
     /// LIMTUI_CONSOLE_PREVIEW=<file.svg> writes the console as an SVG, with

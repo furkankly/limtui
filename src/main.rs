@@ -15,6 +15,7 @@ mod inspect;
 mod journal;
 mod lim;
 mod link;
+mod logo;
 mod notice;
 mod peer;
 mod pipe;

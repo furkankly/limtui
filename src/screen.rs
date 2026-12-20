@@ -21,7 +21,7 @@ use crate::placeholder;
 /// passed through to the terminal tmux runs in, and the picture is drawn by
 /// placeholder cells, which tmux keeps in the pane as text. That terminal
 /// answers tmux, not this, so frames are not answered for.
-fn in_tmux() -> bool {
+pub(crate) fn in_tmux() -> bool {
     std::env::var_os("TMUX").is_some_and(|v| !v.is_empty())
 }
 
@@ -1278,7 +1278,7 @@ fn unlink(name: &str) {
     }
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub(crate) fn base64(bytes: &[u8]) -> String {
     const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for three in bytes.chunks(3) {

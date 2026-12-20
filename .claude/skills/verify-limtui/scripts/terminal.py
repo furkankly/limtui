@@ -22,6 +22,13 @@ class Terminal:
         # to (x, y, width, height). Its frame around it is not the device's.
         self.screen_in = None
         self.shown = 0
+        # limtui's mark: its pixels as sent (rgba, width, height), how many
+        # times it was sent and placed, and the cell it was last placed at.
+        self.mark = None
+        self.marks_sent = 0
+        self.marks_placed = 0
+        self.mark_at = None
+        self._sending = None  # the keys and data of a picture sent in pieces
         self.output = b""
         self.unread = b""  # text not yet laid in the grid
         self.status = None
@@ -113,6 +120,26 @@ class Terminal:
 
     def _picture(self, match):
         keys = dict(pair.split("=") for pair in match[3].decode().split(","))
+        # A picture sent to be placed later, in pieces: the mark.
+        if keys.get("a") == "t" or (self._sending and "a" not in keys):
+            if keys.get("a") == "t":
+                self._sending = (keys, b"")
+            first, data = self._sending
+            self._sending = (first, data + (match[4] or b""))
+            if keys.get("m") != "1":
+                pixels = base64.b64decode(self._sending[1])
+                self.mark = (pixels, int(first["s"]), int(first["v"]))
+                self.marks_sent += 1
+                self._sending = None
+            return
+        if keys.get("a") == "p":
+            self.marks_placed += 1
+            if match[1]:
+                self.mark_at = (int(match[2]) - 1, int(match[1]) - 1)
+            return
+        if keys.get("a") == "d" and keys.get("d") == "i":
+            self.mark_at = None
+            return
         if keys.get("a") not in ("T", "q"):
             return
         width, height = int(keys["s"]), int(keys["v"])
