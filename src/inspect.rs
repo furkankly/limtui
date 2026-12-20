@@ -18,6 +18,8 @@ pub struct Element {
     pub focused: bool,
     /// In the tree's units: points on an iPhone, pixels on Android.
     pub frame: Frame,
+    /// What taps it in Limrun's SDK, as Limrun's viewer copies it.
+    pub selector: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -52,6 +54,8 @@ pub struct Tree {
     /// The screen's size in the tree's units.
     pub screen: (f64, f64),
     pub elements: Vec<Element>,
+    /// What an element's id is called here: AXUniqueId, or resourceId.
+    pub id_name: &'static str,
 }
 
 impl Tree {
@@ -109,6 +113,54 @@ fn text(v: &Value, key: &str) -> String {
     v.get(key).and_then(Value::as_str).unwrap_or("").to_owned()
 }
 
+/// A string as JavaScript writes it.
+fn quoted(text: &str) -> String {
+    Value::from(text).to_string()
+}
+
+/// What taps an iPhone's element in Limrun's SDK: by its id, else by its
+/// label and type.
+fn iphone_selector(node: &Value) -> Option<String> {
+    let (id, label, kind) = (
+        text(node, "AXUniqueId"),
+        text(node, "AXLabel"),
+        text(node, "type"),
+    );
+    if !id.is_empty() {
+        return Some(format!(
+            "client.tapElement({{ AXUniqueId: {} }})",
+            quoted(&id)
+        ));
+    }
+    if label.is_empty() {
+        return None;
+    }
+    let kind = if kind.is_empty() {
+        String::new()
+    } else {
+        format!(", type: {}", quoted(&kind))
+    };
+    Some(format!(
+        "client.tapElement({{ AXLabel: {}{kind} }})",
+        quoted(&label)
+    ))
+}
+
+/// An Android element's: by its resource id, else its description, else its text.
+fn android_selector(node: &Value) -> Option<String> {
+    ["resourceId", "contentDesc", "text"]
+        .iter()
+        .find_map(|key| {
+            let value = text(node, key);
+            (!value.is_empty()).then(|| {
+                format!(
+                    "client.tap({{ selector: {{ {key}: {} }} }})",
+                    quoted(&value)
+                )
+            })
+        })
+}
+
 fn iphone(tree: &Value) -> Tree {
     let roots: Vec<Value> = match tree {
         Value::Array(a) => a.clone(),
@@ -161,6 +213,7 @@ fn iphone(tree: &Value) -> Tree {
                 enabled: node.get("enabled") != Some(&Value::Bool(false)),
                 focused: node.get("focused") == Some(&Value::Bool(true)),
                 frame,
+                selector: iphone_selector(node),
             });
         }
         if let Some(children) = node.get("children").and_then(Value::as_array) {
@@ -170,6 +223,7 @@ fn iphone(tree: &Value) -> Tree {
     Tree {
         screen: (screen.width, screen.height),
         elements,
+        id_name: "AXUniqueId",
     }
 }
 
@@ -216,6 +270,7 @@ fn android(nodes: &[Value]) -> Tree {
                 enabled: node.get("enabled") != Some(&Value::Bool(false)),
                 focused: node.get("focused") == Some(&Value::Bool(true)),
                 frame,
+                selector: android_selector(node),
             })
         })
         .take(MOST)
@@ -223,6 +278,7 @@ fn android(nodes: &[Value]) -> Tree {
     Tree {
         screen: (screen.width, screen.height),
         elements,
+        id_name: "resourceId",
     }
 }
 
@@ -258,6 +314,18 @@ mod tests {
         );
         assert_eq!(tree.elements[tree.at(200.0, 250.0).unwrap()].kind, "group");
         assert_eq!(tree.at(5.0, 5.0), None);
+        // What taps it, as Limrun's viewer copies it: by id, else by label and type.
+        assert_eq!(
+            button.selector.as_deref(),
+            Some(r#"client.tapElement({ AXUniqueId: "search" })"#)
+        );
+        assert_eq!(tree.id_name, "AXUniqueId");
+        let labelled = json!({"AXLabel": "Say \"hi\"", "type": "Button"});
+        assert_eq!(
+            iphone_selector(&labelled).as_deref(),
+            Some(r#"client.tapElement({ AXLabel: "Say \"hi\"", type: "Button" })"#)
+        );
+        assert_eq!(iphone_selector(&json!({"type": "Other"})), None);
     }
 
     #[test]
@@ -271,6 +339,14 @@ mod tests {
         assert_eq!(tree.screen, (1080.0, 2400.0));
         assert_eq!(tree.elements.len(), 1);
         assert_eq!(tree.elements[0].label, "Hello");
+        assert_eq!(
+            tree.elements[0].selector.as_deref(),
+            Some(r#"client.tap({ selector: { resourceId: "com.example:id/title" } })"#)
+        );
+        assert_eq!(
+            android_selector(&json!({"text": "OK"})).as_deref(),
+            Some(r#"client.tap({ selector: { text: "OK" } })"#)
+        );
         let failed =
             json!({"type": "getElementTreeResult", "id": "x", "error": {"message": "busy"}});
         assert_eq!(answer(&failed), Some(Err("busy".into())));

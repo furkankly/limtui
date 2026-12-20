@@ -155,14 +155,56 @@ pub(super) fn inspector(
             }
             f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), below);
         }
-        Tab::Element => element(f, ui, below),
+        Tab::Element => element(f, ui, below, drawn),
     }
 }
 
 /// The element pointed at, or chosen, on the Element tab.
-pub(super) fn element(f: &mut Frame, ui: &Ui, area: Rect) {
+pub(super) fn element(f: &mut Frame, ui: &Ui, area: Rect, drawn: &mut Drawing) {
     let fg = |c: Color| Style::new().fg(c);
     let inspect = &ui.inspect;
+    // A chosen element's actions, as Limrun's viewer has them, on a row of
+    // their own above it.
+    let chosen = inspect
+        .tree
+        .as_ref()
+        .zip(inspect.chosen)
+        .and_then(|(tree, i)| Some((tree, tree.elements.get(i)?)))
+        .filter(|_| inspect.on && inspect.hovered.is_none_or(|h| Some(h) == inspect.chosen));
+    let area = match chosen {
+        Some((tree, e)) if area.height > 2 => {
+            let id = format!("Copy {}", tree.id_name);
+            let mut actions = vec![(Hit::Tap, "Tap")];
+            if e.selector.is_some() {
+                actions.push((Hit::CopySelector, "Copy selector"));
+            }
+            if !e.id.is_empty() {
+                actions.push((Hit::CopyId, id.as_str()));
+            }
+            let mut x = area.x;
+            for (hit, name) in actions {
+                let width = (name.chars().count() as u16 + 2).min(area.right().saturating_sub(x));
+                if width < 3 {
+                    break;
+                }
+                let at = Rect::new(x, area.y, width, 1);
+                let style = if ui.hover == Some(hit) {
+                    fg(PANEL).bg(ACCENT)
+                } else {
+                    fg(ACCENT).bg(SELECTED)
+                };
+                f.render_widget(Line::styled(format!(" {name} "), style), at);
+                drawn.hits.push((at, hit));
+                x += width + 1;
+            }
+            Rect {
+                y: area.y + 2,
+                height: area.height - 2,
+                ..area
+            }
+        }
+        _ => area,
+    };
     let mut lines = vec![];
     let picked = inspect.hovered.or(inspect.chosen);
     let found = inspect

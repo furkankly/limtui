@@ -243,6 +243,9 @@ impl Player {
             if let Some(console) = &mut self.console {
                 console.tick();
             }
+            for message in wheel_rests(&mut self.held, false) {
+                let _ = self.out.send(message);
+            }
         }
         // A finger or button down is let go first, and the connection is
         // told to wait for it: the machine is never left held.
@@ -387,6 +390,18 @@ impl Player {
                     Chrome::Used => vec![],
                     Chrome::Home if desktop => vec![],
                     Chrome::Home => control::key(input::Key::Home.phone()).to_vec(),
+                    // As Limrun's viewer taps: down, and up a moment later.
+                    Chrome::Tap(x, y) => match self.looks.at(x, y) {
+                        Some(point) => {
+                            let out = self.out.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(TAP_HELD);
+                                let _ = out.send(control::touch(Action::Up, point));
+                            });
+                            vec![control::touch(Action::Down, point)]
+                        }
+                        None => vec![],
+                    },
                     Chrome::Quit => return false,
                 }
             }
@@ -477,10 +492,20 @@ impl Player {
             Said::Scroll { x, y, ticks } if desktop => self
                 .looks
                 .at(x, y)
-                .map(|point| control::scroll(point, ticks * 60.0))
+                .map(|point| control::scroll(point, 0.0, ticks * WHEEL_PIXELS))
                 .into_iter()
                 .collect(),
-            Said::Scroll { .. } => vec![],
+            // A phone's finger is dragged a turn at a time.
+            Said::Scroll { x, y, ticks } => match self.looks.at(x, y) {
+                Some(point) => {
+                    let turn = if ticks < 0.0 { -1 } else { 1 };
+                    let turns = ticks.abs().round().clamp(1.0, 5.0) as usize;
+                    (0..turns)
+                        .flat_map(|_| wheel(kind, &mut self.held, point, 0, turn))
+                        .collect()
+                }
+                None => vec![],
+            },
             Said::Text(text) => typing(kind, &text),
             Said::Key(key) => keyed(kind, key),
             Said::Control(c) => controlled(kind, c),
@@ -786,6 +811,103 @@ struct Held {
     /// Where the pointer last was on the device: where a finger lifts when
     /// the pointer is off the picture.
     last: Option<control::Point>,
+    /// The finger the wheel drags on a phone, while it scrolls.
+    wheel: Option<Wheeling>,
+}
+
+/// A phone has no wheel: as in Limrun's viewer, the wheel drags a finger,
+/// which lifts once the wheel stops.
+struct Wheeling {
+    /// Where the finger went down, and where it is.
+    from: control::Point,
+    at: control::Point,
+    /// When the wheel last turned.
+    turned: Instant,
+}
+
+/// How long the inspector's Tap holds its finger down, as Limrun's viewer does.
+const TAP_HELD: Duration = Duration::from_millis(60);
+
+/// A desktop's wheel: the pixels each turn scrolls.
+const WHEEL_PIXELS: f32 = 60.0;
+/// A phone's: the part of the screen each turn drags a finger.
+const WHEEL_PART: f64 = 1.0 / 12.0;
+/// How long the wheel rests before the finger lifts. Limrun's viewer waits as long.
+const WHEEL_REST: Duration = Duration::from_millis(WHEEL_REST_MS);
+const WHEEL_REST_MS: u64 = 150;
+
+/// The wheel turned at a point of the device, `across` and `down` turns
+/// (each -1, 0 or 1: up and left are less): what the device is sent.
+fn wheel(kind: Kind, held: &mut Held, point: control::Point, across: i8, down: i8) -> Vec<Vec<u8>> {
+    if kind.is_desktop() {
+        let pixels = |turns: i8| f32::from(turns) * WHEEL_PIXELS;
+        return vec![control::scroll(point, pixels(across), pixels(down))];
+    }
+    // A finger or a pinch is down already: the wheel leaves it be.
+    if held.buttons != 0 || held.pinch.is_some() {
+        return vec![];
+    }
+    let (w, h) = (f64::from(point.width), f64::from(point.height));
+    // The content follows the finger: a turn down drags it up.
+    let (dx, dy) = (
+        -f64::from(across) * w * WHEEL_PART,
+        -f64::from(down) * h * WHEEL_PART,
+    );
+    let moved = |p: control::Point| control::Point {
+        x: (f64::from(p.x) + dx).clamp(0.0, w - 1.0) as i32,
+        y: (f64::from(p.y) + dy).clamp(0.0, h - 1.0) as i32,
+        ..p
+    };
+    let mut out = vec![];
+    let now = Instant::now();
+    let mut wheeling = match held.wheel.take() {
+        Some(wheeling) => wheeling,
+        None => {
+            // Away from the edge it drags toward, so a turn has room.
+            let middle = |v: i32, of: f64, moves: bool| {
+                if moves {
+                    f64::from(v).clamp(of * 0.2, of * 0.8) as i32
+                } else {
+                    v
+                }
+            };
+            let from = control::Point {
+                x: middle(point.x, w, dx.abs() > dy.abs()),
+                y: middle(point.y, h, dy.abs() >= dx.abs()),
+                ..point
+            };
+            out.push(control::touch(Action::Down, from));
+            Wheeling {
+                from,
+                at: from,
+                turned: now,
+            }
+        }
+    };
+    let mut to = moved(wheeling.at);
+    if to == wheeling.at {
+        // At the edge: the finger lifts, and goes down where it began.
+        out.push(control::touch(Action::Up, wheeling.at));
+        out.push(control::touch(Action::Down, wheeling.from));
+        to = moved(wheeling.from);
+    }
+    out.push(control::touch(Action::Move, to));
+    (wheeling.at, wheeling.turned) = (to, now);
+    held.wheel = Some(wheeling);
+    out
+}
+
+/// Lifts the wheel's finger once the wheel has rested, or `now` when asked.
+fn wheel_rests(held: &mut Held, now: bool) -> Vec<Vec<u8>> {
+    match held.wheel.take() {
+        Some(w) if now || w.turned.elapsed() >= WHEEL_REST => {
+            vec![control::touch(Action::Up, w.at)]
+        }
+        wheeling => {
+            held.wheel = wheeling;
+            vec![]
+        }
+    }
 }
 
 fn pointer(
@@ -796,22 +918,30 @@ fn pointer(
     (x, y): (i32, i32),
     released: bool,
 ) -> Vec<Vec<u8>> {
-    // Bits 4, 8 and 16 are Shift, Alt and Ctrl, 32 is a move, 64 the wheel.
+    // Bits 4, 8 and 16 are Shift, Alt and Ctrl, 32 is a move, 64 the wheel:
+    // 64 up, 65 down, 66 left, 67 right.
     if code & 64 != 0 {
-        let Some(point) = looks.point(x, y, false) else {
+        // As in Limrun's viewer: Ctrl and the wheel is a zoom, which no
+        // machine takes, and Alt held on a phone is for its pinch.
+        let alt = code & 8 != 0 && !kind.is_desktop();
+        let Some(point) = looks.point(x, y, false).filter(|_| code & 16 == 0 && !alt) else {
             return vec![];
         };
-        let dy = if code & 1 == 0 { -60.0 } else { 60.0 };
-        return (kind.is_desktop() && code & 2 == 0)
-            .then(|| control::scroll(point, dy))
-            .into_iter()
-            .collect();
+        let turn = if code & 1 == 0 { -1 } else { 1 };
+        let (across, down) = if code & 2 == 0 { (0, turn) } else { (turn, 0) };
+        return wheel(kind, held, point, across, down);
     }
     let button = [1, 4, 2, 0][usize::from(code & 3)];
     let action = match (code & 32 != 0, released) {
         (true, _) => Action::Move,
         (_, true) => Action::Up,
         (_, false) => Action::Down,
+    };
+    // A press ends the wheel's drag first: its finger lifts.
+    let mut out = if action == Action::Down {
+        wheel_rests(held, true)
+    } else {
+        vec![]
     };
     // What went down on the picture also comes up, wherever the mouse is,
     // even where the picture is being laid out again.
@@ -821,10 +951,10 @@ fn pointer(
     } else {
         at
     };
-    match at {
-        Some(point) => pointed(kind, held, action, button, point, code & 8 != 0),
-        None => vec![],
+    if let Some(point) = at {
+        out.extend(pointed(kind, held, action, button, point, code & 8 != 0));
     }
+    out
 }
 
 /// A button or a move at a point of the device, as its kind takes it. On a
@@ -860,11 +990,11 @@ fn pointed(
 /// The window lost the front: what goes up now is not seen, so all that is
 /// down comes up.
 fn let_go(kind: Kind, held: &mut Held) -> Vec<Vec<u8>> {
+    let mut out = wheel_rests(held, true);
     let Some(point) = held.last else {
-        return vec![];
+        return out;
     };
     let mut said = vec![];
-    let mut out = vec![];
     for button in [1, 2, 4] {
         if held.buttons & button != 0 {
             out.extend(step(
@@ -1061,6 +1191,85 @@ mod tests {
         assert_eq!(String::from_utf8(joined).unwrap(), text);
         let keys = typed_on_desktop(&"a".repeat(TYPED_MOST + 5));
         assert_eq!(keys.len(), TYPED_MOST * control::desktop_key(4, &[]).len());
+    }
+
+    #[test]
+    fn the_wheel_scrolls_a_desktop_both_ways_and_drags_a_phones_finger() {
+        let mut held = Held::default();
+        // A desktop scrolls, across and down.
+        assert_eq!(
+            wheel(Kind::Macos, &mut held, AT, -1, 0),
+            [control::scroll(AT, -WHEEL_PIXELS, 0.0)]
+        );
+        assert_eq!(
+            wheel(Kind::Windows, &mut held, AT, 0, 1),
+            [control::scroll(AT, 0.0, WHEEL_PIXELS)]
+        );
+        assert!(held.wheel.is_none());
+        // A phone: a finger goes down away from the top, where AT is, and
+        // a turn down drags it up a twelfth of the screen.
+        let from = Point { y: 524, ..AT };
+        let step = 2622.0 * WHEEL_PART;
+        let up = |p: Point, by: f64| Point {
+            y: (f64::from(p.y) - by) as i32,
+            ..p
+        };
+        let first = wheel(Kind::Iphone, &mut held, AT, 0, 1);
+        assert_eq!(
+            first,
+            [
+                control::touch(Action::Down, from),
+                control::touch(Action::Move, up(from, step))
+            ]
+        );
+        let second = wheel(Kind::Iphone, &mut held, AT, 0, 1);
+        let twice = up(up(from, step), step);
+        assert_eq!(second, [control::touch(Action::Move, twice)]);
+        // Turned on to the top, it lifts and goes down where it began.
+        let mut said = vec![];
+        for _ in 0..8 {
+            said = wheel(Kind::Iphone, &mut held, AT, 0, 1);
+        }
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!(said[1], control::touch(Action::Down, from));
+        // It lifts only once the wheel rests.
+        assert!(wheel_rests(&mut held, false).is_empty());
+        held.wheel.as_mut().unwrap().turned -= WHEEL_REST;
+        let at = held.wheel.as_ref().unwrap().at;
+        assert_eq!(
+            wheel_rests(&mut held, false),
+            [control::touch(Action::Up, at)]
+        );
+        assert!(held.wheel.is_none());
+        // Sideways it moves across, from the middle part of the width.
+        let across = wheel(Kind::Android, &mut held, AT, 1, 0);
+        let from = Point { x: 241, ..AT };
+        let left = Point {
+            x: (241.0 - 1206.0 * WHEEL_PART) as i32,
+            ..AT
+        };
+        assert_eq!(
+            across,
+            [
+                control::touch(Action::Down, from),
+                control::touch(Action::Move, left)
+            ]
+        );
+        // A press lifts it first; closing does too.
+        let pressed = pointed(Kind::Android, &mut held, Action::Down, 1, AT, false);
+        assert_eq!(pressed, [control::touch(Action::Down, AT)]);
+        assert!(
+            held.wheel.is_some(),
+            "pointed leaves the wheel to pointer()"
+        );
+        assert_eq!(
+            let_go(Kind::Android, &mut held)[0],
+            control::touch(Action::Up, left)
+        );
+        // A finger already down: the wheel leaves it be.
+        let mut held = Held::default();
+        pointed(Kind::Iphone, &mut held, Action::Down, 1, AT, false);
+        assert!(wheel(Kind::Iphone, &mut held, AT, 0, 1).is_empty());
     }
 
     #[test]

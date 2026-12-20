@@ -717,6 +717,26 @@ fn inspecting_points_at_elements_and_keeps_the_mouse_from_the_machine() {
     assert_eq!(marks.len(), 2);
     assert_eq!((marks[0].width, marks[0].height), (0.5, 0.125));
     assert!(text(&drawn(&mut console, &seen())).contains("Search"));
+    // The chosen element's actions, as Limrun's viewer has them: no id
+    // here, so no Copy AXUniqueId. Copied as a host would, not on this
+    // computer's clipboard.
+    console.ui.hosted = true;
+    let shown = text(&drawn(&mut console, &seen()));
+    assert!(
+        shown.contains(" Tap ") && shown.contains(" Copy selector "),
+        "{shown}"
+    );
+    assert!(!shown.contains("Copy AXUniqueId"), "{shown}");
+    // Tap taps where it was chosen.
+    assert_eq!(
+        console.mouse(0, at(&console, Hit::Tap), false, false, None),
+        Chrome::Tap(0.1, 0.1)
+    );
+    console.mouse(0, at(&console, Hit::CopySelector), false, false, None);
+    assert_eq!(
+        console.ui.flash.as_ref().map(|f| f.0.as_str()),
+        Some("Copied the selector")
+    );
     // Off again: the picture is the machine's.
     console.mouse(0, at(&console, Hit::Inspect), false, false, None);
     assert_eq!(

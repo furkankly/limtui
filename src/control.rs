@@ -70,14 +70,14 @@ pub fn mouse(action: Action, p: Point, buttons: i32) -> Vec<u8> {
     m
 }
 
-/// A desktop's wheel, in pixels.
-pub fn scroll(p: Point, dy: f32) -> Vec<u8> {
+/// A desktop's wheel, in pixels: across, and down.
+pub fn scroll(p: Point, dx: f32, dy: f32) -> Vec<u8> {
     let mut m = vec![42];
     m.extend(p.x.to_le_bytes());
     m.extend(p.y.to_le_bytes());
     m.extend(p.width.to_le_bytes());
     m.extend(p.height.to_le_bytes());
-    m.extend(0f32.to_le_bytes());
+    m.extend(dx.to_le_bytes());
     m.extend(dy.to_le_bytes());
     m
 }
@@ -194,7 +194,7 @@ mod tests {
     fn messages_have_the_lengths_the_device_expects() {
         assert_eq!(touch(Action::Down, P).len(), 32);
         assert_eq!(mouse(Action::Move, P, 0).len(), 18);
-        assert_eq!(scroll(P, 1.0).len(), 21);
+        assert_eq!(scroll(P, 0.0, 1.0).len(), 21);
         assert_eq!(key(3)[0].len(), 14);
         assert_eq!(typed("ş@"), [1, 0, 0, 0, 3, 0xc5, 0x9f, b'@']);
     }

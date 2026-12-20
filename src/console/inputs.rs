@@ -111,6 +111,7 @@ impl Console {
             inspect.hover();
             if pressed {
                 inspect.chosen = inspect.hovered;
+                inspect.chosen_at = part.filter(|_| inspect.chosen.is_some());
                 ui.tab = Tab::Element;
             }
             if before != (ui.inspect.hovered, ui.inspect.chosen) {
@@ -121,8 +122,8 @@ impl Console {
         if on_picture {
             return Chrome::Picture;
         }
-        // The wheel scrolls a list in the inspector.
-        if code & 64 != 0 && !released && inside(&ui.parts.inspector) {
+        // The wheel scrolls a list in the inspector, up and down only.
+        if code & 64 != 0 && code & 2 == 0 && !released && inside(&ui.parts.inspector) {
             ui.scroll = if code & 1 == 0 {
                 ui.scroll.saturating_sub(3)
             } else {
@@ -203,6 +204,31 @@ impl Console {
                 }
             }
             Some(Hit::Edge) => ui.sizing = true,
+            Some(Hit::Tap) => {
+                if let Some((x, y)) = ui.inspect.chosen_at {
+                    return Chrome::Tap(x, y);
+                }
+            }
+            Some(hit @ (Hit::CopySelector | Hit::CopyId)) => {
+                let element = ui
+                    .inspect
+                    .tree
+                    .as_ref()
+                    .zip(ui.inspect.chosen)
+                    .and_then(|(tree, i)| tree.elements.get(i));
+                let (text, what) = match (hit, element) {
+                    (Hit::CopySelector, Some(e)) => (e.selector.clone(), "the selector"),
+                    (_, Some(e)) => (Some(e.id.clone()), "the id"),
+                    _ => (None, ""),
+                };
+                if let Some(text) = text.filter(|t| !t.is_empty()) {
+                    if self.copy(&text) {
+                        self.flash(&format!("Copied {what}"));
+                    } else {
+                        self.flash(&format!("error: could not copy {what}"));
+                    }
+                }
+            }
             Some(Hit::Open) => {
                 ui.prompt = if ui.prompt.is_some() {
                     None

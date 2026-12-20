@@ -192,6 +192,10 @@ enum Hit {
     Link(usize),
     /// Saves the tab shown to a file.
     Save,
+    /// The chosen element's actions, as Limrun's viewer has them.
+    Tap,
+    CopySelector,
+    CopyId,
 }
 
 /// How the console reaches the machine: its control channel, and its
@@ -218,6 +222,8 @@ pub enum Chrome {
     Used,
     Home,
     Quit,
+    /// A tap at this part of the device's screen, across and down.
+    Tap(f64, f64),
 }
 
 /// A second's numbers.
@@ -306,6 +312,9 @@ struct Inspecting {
     pointer: Option<(f64, f64)>,
     hovered: Option<usize>,
     chosen: Option<usize>,
+    /// Where the chosen element was clicked: where Tap taps, as in Limrun's
+    /// viewer.
+    chosen_at: Option<(f64, f64)>,
 }
 
 impl Inspecting {

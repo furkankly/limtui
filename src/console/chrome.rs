@@ -186,6 +186,9 @@ pub(super) fn told(hit: Hit, ui: &Ui) -> Option<(&'static str, &'static str)> {
         ),
         Hit::Inspector => ("Inspector", "show or hide the panel on the right"),
         Hit::Close => ("Close", "close this view; the machine keeps running"),
+        Hit::Tap => ("Tap", "tap the element where you clicked it"),
+        Hit::CopySelector => ("Copy selector", "the call that taps it with Limrun's SDK"),
+        Hit::CopyId => ("Copy id", "the element's id, to find it by"),
         _ => return None,
     })
 }
