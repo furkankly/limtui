@@ -262,6 +262,11 @@ fn csi(params: &[u8], end: u8) -> Option<Input> {
     let mut numbers = params.strip_prefix('<')?.split(';').map(str::parse::<i32>);
     let mut next = || numbers.next()?.ok();
     let (code, x, y) = (next()?, next()?, next()?);
+    // Bit 128: the mouse's own back and forward buttons, no button a device
+    // has. Its low bits would read as the primary button's.
+    if code & 128 != 0 {
+        return None;
+    }
     Some(Input::Mouse {
         code: u16::try_from(code).ok()?,
         x: x - 1,
@@ -298,6 +303,14 @@ mod tests {
                 Input::Key(Key::Enter)
             ]
         );
+    }
+
+    #[test]
+    fn the_mouse_s_back_and_forward_buttons_are_no_click() {
+        // Back pressed and let go, forward pressed, back held and moved.
+        let (found, rest) = all(b"\x1b[<128;5;5M\x1b[<128;5;5m\x1b[<129;5;5M\x1b[<160;6;5Ma");
+        assert_eq!(rest, b"");
+        assert_eq!(found, [Input::Text("a".into())]);
     }
 
     #[test]
