@@ -172,7 +172,7 @@ and `/limtui close`.
 - The device in its frame, drawn at the terminal's own pixel size and the stream's frame rate.
 - Click and drag to touch, Alt+drag to pinch. Keys go to the machine.
 - The wheel scrolls, up and down and sideways. On a phone it drags a finger, as Limrun's own viewer does, and lifts it once the wheel stops.
-- A paste reaches the machine. On a Mac it goes on its clipboard and Cmd+V pastes it, as in Limrun's viewer, so any text arrives whole; elsewhere it is typed. On an iPhone it reaches the clipboard too, and what is copied there comes back to your computer when you leave the window.
+- A paste reaches the machine as Limrun's viewer sends it: on a Mac it goes on the clipboard and Cmd+V pastes it, on an iPhone it goes on the clipboard and is pasted, so any text arrives whole. An Android drops its connection at that message, so there it is typed, as it is on Windows, where Limrun's viewer pastes nothing. What is copied on an iPhone comes back to your computer when you leave the window.
 - An app (`.ipa`, `.app`, `.apk`) dropped on the terminal installs.
 - A lost connection is made again; the view says when it is reconnecting.
 

@@ -138,7 +138,8 @@ Preconditions: none.
 - Sound needs the offer to say `speakerAudio: true`, as Limrun's viewer
   does: without it no sound comes.
 - Android closes the picture's control channel at Limrun's clipboard and
-  rotate messages: limtui types pastes, and turns it by its own setting.
+  rotate messages: limtui types pastes, and turns it by its own setting. An
+  iPhone and a Mac take the clipboard message (2026-12-21).
 - An iPhone's syslog starts when it is asked for; Android's log gives old
   lines first, so its crashes count from the device's time.
 - No lock anywhere: each view holds its state in one loop. The device

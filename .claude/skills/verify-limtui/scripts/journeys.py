@@ -355,6 +355,14 @@ def input(run):
                 got(0, 1, code, 0, 0, 0, *tail)
             return "Cmd+S, Ctrl+Shift+Z, Esc, Shift+Up and F5"
 
+        def paste():
+            # An iPhone's paste goes on its clipboard, which pastes it, as
+            # Limrun's viewer sends it: kind 9, a sequence of 0, paste 1, a
+            # length, the text.
+            text = "dünya ✓ 日本語".encode()
+            t.send(b"\x1b[200~" + text + b"\x1b[201~")
+            got(9, *[0] * 8, 1, *len(text).to_bytes(4, "big"), *text)
+
         run.check("input-click", click)
         run.check("input-drag", drag)
         run.check("input-hover", hover)
@@ -363,6 +371,7 @@ def input(run):
         run.check("input-text", text)
         run.check("input-keys", keys)
         run.check("input-held", held)
+        run.check("input-paste", paste)
 
         def restored():
             status = t.quit(3)

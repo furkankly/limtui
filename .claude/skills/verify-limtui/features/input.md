@@ -13,6 +13,8 @@ What a person does in the view happens on the device, at the exact pixel.
   down, a drag a turn, and up once the wheel rests; sideways too.
 - `input-text` typed text, also outside ASCII, arrives on a phone.
 - `input-keys` Enter, Backspace, arrows, and Home for the home screen.
+- `input-paste` a paste on an iPhone goes in Limrun's clipboard message,
+  marked to paste, the text whole.
 - `input-held` keys held with others, as kitty's keyboard protocol and xterm
   tell them (Cmd+S, Ctrl+Shift+Z, Esc, Shift+Up, F5), reach a phone as
   Limrun's viewer sends them: Android's code, what is held in its meta state.
@@ -48,6 +50,13 @@ Preconditions: none.
 - 2026-12-20, a Mac (deleted after, all lists empty), through real kitty:
   Cmd+A in TextEdit, typing over it, Alt+Left and Cmd+S saved the file, which
   read "Typed over by limtui" on the Mac.
+- 2026-12-21, an Android and an iPhone (each deleted after, all lists empty):
+  Limrun's clipboard message, the bytes its viewer sends, pasted "Merhaba dünya
+  ✓ 日本語" whole into the iPhone's Contacts search, and a key after it
+  arrived. The Android closed its control channel at it, with the paste flag
+  and without, the text plain ASCII too, and pasted nothing: there pastes are
+  typed. On the iPhone 262,014 bytes in one message went through and 262,314
+  closed the channel: a clipboard message is 256 KiB at most.
 
 ## Gotchas
 
