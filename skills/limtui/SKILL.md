@@ -20,7 +20,7 @@ limtui draws a Limrun instance live in the user's terminal. It only shows instan
 - `lim login` is for the user to run. Never ask for their API key.
 - Always open a view with `--split`. Your shell isn't a terminal, so limtui can't draw in it; `--split` opens a new pane in the user's terminal instead. This only works when you run on the user's computer, inside Rex, tmux, WezTerm or kitty. Anywhere else, give the user `limtui open <id>` to run in a terminal pane of their own.
 - Don't open a view the user didn't ask for.
-- In Claude Code with the limtui plugin installed, don't run limtui at all: the plugin opens a pane by itself when you run `lim <kind> create` or call Limrun's MCP tool `stream-device`.
+- In Claude Code with the limtui plugin installed, don't run limtui at all: the plugin opens a pane by itself when you create an instance, with `lim <kind> create` or Limrun's MCP tools, or call Limrun's MCP tool `stream-device`.
 
 ## 1. Check what is installed
 

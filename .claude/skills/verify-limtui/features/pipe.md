@@ -32,10 +32,11 @@ test screen in a pane.
   `/limtui open <id>`, `/limtui demo`; `/limtui close` or the pane's close
   button closes the pane, and the machine runs on. Nothing starts a machine.
 - The agent gets no tool of ours. Following it: when it runs `lim <kind>
-  create`, or calls Limrun's MCP `stream-device`, the pane opens on that
-  machine unasked; `lim <kind> delete` or MCP `delete-instance` of that machine
-  closes it. A machine Limrun's MCP server creates is not shown: Limrun shows
-  none until asked. Off with the plugin's `follow` option. An unasked
+  create`, calls one of Limrun's MCP `create-…` tools, or calls Limrun's MCP
+  `stream-device`, the pane opens on that machine unasked, and after an MCP
+  create the agent is told it is shown, beside Limrun's answer; `lim <kind>
+  delete` or MCP `delete-instance` of that machine closes it. Off with the
+  plugin's `follow` option. An unasked
   pane is placed only in a terminal of 144 columns or more; narrower, it waits.
 
 ## Driving it with verify

@@ -104,8 +104,8 @@ The same instructions are at [limtui.furkankly.dev/llms.txt](https://limtui.furk
 ### The Claude Code plugin
 
 The plugin shows the machine in a pane inside Claude Code, beside the conversation,
-and follows the agent: when it starts a machine with `lim`, or asks Limrun's MCP server
-to stream one, the pane shows it. At the prompt of a Claude Code session:
+and follows the agent: when it starts a machine, with `lim` or Limrun's MCP server, or asks
+Limrun's MCP server to stream one, the pane shows it. At the prompt of a Claude Code session:
 
 ```
 /plugin install limtui --marketplace furkankly/limtui

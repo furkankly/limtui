@@ -26,10 +26,11 @@ import type { ViewProps } from './view'
 //
 // Machines are Limrun's: the agent starts, drives and deletes them with
 // Limrun's `lim` CLI or MCP server, as Limrun's own skills teach it, and the
-// pane shows one where Limrun would. `lim <kind> create` opens Limrun's view
-// in the browser, so the pane opens on it; MCP `stream-device` is the agent
-// showing the person a machine, so the pane opens on it and the agent is told
-// so. Deleting the machine shown, either way, closes the pane. The agent is
+// pane shows each one the agent starts or shows. `lim <kind> create`, and
+// Limrun's MCP `create-…` tools, start a machine, so the pane opens on it;
+// MCP `stream-device` is the agent showing the person a machine, so the pane
+// opens on it. Where it is the MCP server's, the agent is told the pane shows
+// it. Deleting the machine shown, either way, closes the pane. The agent is
 // given no tool of ours, and asked nothing.
 //
 // Where Claude Code says it cannot draw pictures in this terminal at all,
@@ -68,7 +69,7 @@ const opened = new Set<string>()
 /** Whether the last split asked for was one already open, so none opened. */
 let wasOpen = false
 
-/** How long the agent's `stream-device` waits to learn whether the pane draws. */
+/** How long the agent's `stream-device` or create waits to learn whether the pane draws. */
 const OUTCOME_MS = 15_000
 
 /**
@@ -569,7 +570,9 @@ export const register: Register = (on, options) => {
     return ran
   })
 
-  // Limrun's MCP server. `stream-device` is the agent showing the person a
+  // Limrun's MCP server. A `create-…` is the agent starting a machine, as
+  // `lim <kind> create` is: the pane opens on it, and the agent is told so
+  // beside Limrun's answer. `stream-device` is the agent showing the person a
   // machine: Limrun answers with a page that apps drawing MCP Apps show
   // inline, and a terminal gets its link. Shown in the pane instead, the
   // agent is told so, and passes on no link. `delete-instance` of the machine
@@ -577,8 +580,13 @@ export const register: Register = (on, options) => {
   // the model reads, and after the call was allowed and answered.
   on('tool.run', { tool: LIMRUN_MCP }, async ($, e, next) => {
     const ran = await next(e)
-    const asked = (e as { instanceId?: unknown }).instanceId
-    if (('deny' in ran && ran.deny) || ran.isError || typeof asked !== 'string') return ran
+    if (('deny' in ran && ran.deny) || ran.isError) return ran
+    const isCreate = /__create-[a-z-]+$/.test(e.tool)
+    // A create names its new machine in its answer; the others are asked one.
+    const asked = isCreate
+      ? machineIn(`${ran.text ?? ''} ${JSON.stringify(ran.result ?? null)}`)
+      : (e as { instanceId?: unknown }).instanceId
+    if (typeof asked !== 'string') return ran
     // What Limrun answered reaches the agent whatever happens to the pane.
     try {
       if (e.tool.endsWith('__delete-instance')) {
@@ -612,9 +620,17 @@ export const register: Register = (on, options) => {
       // Shown just now, or before; not the person's own other machine.
       if (surface !== 'terminal' || where === undefined) return ran
       const there = followed === 'split' ? 'the split' : 'the pane'
-      const text =
+      const shown =
         `${asked} is showing ${where}, where the person can watch it and tap, click or type on it. ` +
-        `Tell them it is in ${there}. Give them no link unless they say they see no picture there` +
+        `Tell them it is in ${there}`
+      if (isCreate) {
+        // Limrun's answer stands, with the id the agent drives it by.
+        const said = ran.text ?? JSON.stringify(ran.result ?? null)
+        const text = `${shown}. It needs no stream-device to be seen.`
+        return { result: ran.result, content: [{ type: 'text' as const, text: said }, { type: 'text' as const, text }] }
+      }
+      const text =
+        `${shown}. Give them no link unless they say they see no picture there` +
         (link ? `; then this one: ${link}` : '') + '.'
       return { result: ran.result, content: [{ type: 'text' as const, text }] }
     } catch {

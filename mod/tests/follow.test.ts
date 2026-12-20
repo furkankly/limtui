@@ -176,11 +176,37 @@ test("Limrun's MCP server is followed under any server name, and its delete clos
   await settle()
 })
 
-test('a machine Limrun\'s MCP server creates is not shown: Limrun shows none until asked', async ($, on) => {
+test("a machine Limrun's MCP server creates is shown, and the agent told so beside Limrun's answer", async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  w.answers({ instanceId: IOS })
+  const ran = await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__create-ios-simulator' } as never)
+  expect(w.opened).toEqual([['limtui', 'open', IOS, '--pipe']])
+  expect(w.opensAsked).toEqual([{}])
+  const texts = 'content' in ran ? (ran.content ?? []).map(b => (b.type === 'text' ? b.text : '')) : []
+  // Limrun's answer, with the id the agent drives it by, then the pane's word.
+  expect(texts[0]).toBe(JSON.stringify({ instanceId: IOS }))
+  expect(texts[1]).toContain(`${IOS} is showing live in the limtui pane`)
+  expect(texts[1]).toContain('needs no stream-device')
+  expect('result' in ran && ran.result).toEqual({ instanceId: IOS })
+  // Another machine created while the pane shows this one: the pane stays.
   w.answers({ instanceId: WIN })
-  await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__create-windows-instance' } as never)
-  await $.tool.run({ tool: 'mcp__limrun__create-ios-simulator' } as never)
+  const other = await $.tool.run({ tool: 'mcp__limrun__create-windows-instance' } as never)
+  expect('content' in other && other.content).toBeFalsy()
+  expect(w.opened.length).toBe(1)
+  await $.command.run(asked('close'))
+  w.exit()
+  await settle()
+})
+
+test("a create Limrun's MCP server failed, or that names no machine, opens nothing", async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  w.answers('terminated')
+  const failed = await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__create-android-emulator' } as never)
+  expect('isError' in failed && failed.isError).toBe(true)
+  w.answers({ ok: true })
+  const unnamed = await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__create-macos-instance' } as never)
+  expect('content' in unnamed && unnamed.content).toBeFalsy()
   expect(w.opened).toEqual([])
 })

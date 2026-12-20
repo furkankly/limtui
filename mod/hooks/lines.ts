@@ -188,8 +188,9 @@ export function machineIn(text: string, kind?: LimKind): string | undefined {
 }
 
 /**
- * Limrun's MCP tools the pane answers to, under any server prefix: the one
- * that shows the person a machine, and the one that deletes it. A machine the
- * server creates is not shown: Limrun shows none until asked to.
+ * Limrun's MCP tools the pane answers to, under any server prefix: those that
+ * create a machine, the one that shows the person a machine, and the one that
+ * deletes it.
  */
-export const LIMRUN_MCP = /^mcp__(?:.*_)?limrun__(?:stream-device|delete-instance)$/
+export const LIMRUN_MCP =
+  /^mcp__(?:.*_)?limrun__(?:create-(?:ios-simulator|android-emulator|macos-instance|windows-instance)|stream-device|delete-instance)$/
