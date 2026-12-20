@@ -37,7 +37,7 @@ the machine keeps running for the agent.
 
 Built on [ratatui](https://ratatui.rs) and [libwebrtc](https://webrtc.org).
 
-![A terminal split in half: on the left Claude Code, asked to start an iPhone and show it, starts one on Limrun; on the right limtui shows that iPhone live on its Home screen, with its buttons above it and Limrun's inspector beside it](https://raw.githubusercontent.com/furkankly/limtui/main/assets/readme/limtui.png)
+![A terminal split in half: on the left Claude Code, asked only to start an iPhone, starts one on Limrun; on the right limtui shows that iPhone live on its Home screen, with its buttons above it and Limrun's inspector beside it](https://raw.githubusercontent.com/furkankly/limtui/main/assets/readme/limtui.png)
 
 ## Supported machines
 
