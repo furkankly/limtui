@@ -508,12 +508,45 @@ fn client() -> ureq::Agent {
         .new_agent()
 }
 
+/// Why the machine's API gave no answer of 200.
+#[derive(Debug, PartialEq)]
+enum NoAnswer {
+    /// The request did not reach it, or broke on the way: as said.
+    Unreached(String),
+    /// It refused the token `lim` has for it.
+    Refused,
+    /// It answered this, for this path.
+    Answered(u16, String),
+}
+
+impl NoAnswer {
+    /// Whether asking again would be answered the same.
+    fn lasts(&self) -> bool {
+        matches!(self, Self::Refused | Self::Answered(404, _))
+    }
+}
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Unreached(why) => f.write_str(why),
+            Self::Refused => f.write_str("the machine refused the token lim has for it"),
+            Self::Answered(code, path) => write!(f, "the machine answered {code} for {path}"),
+        }
+    }
+}
+
 fn get(url: &str, reach: &Reach) -> Result<ureq::http::Response<ureq::Body>, String> {
+    reached(url, reach).map_err(|e| e.to_string())
+}
+
+/// As `get`, saying why there was no answer as a `NoAnswer`.
+fn reached(url: &str, reach: &Reach) -> Result<ureq::http::Response<ureq::Body>, NoAnswer> {
     let answer = agent()
         .get(url)
         .header("Authorization", &reach.bearer())
         .call()
-        .map_err(|e| reach.scrub(&e.to_string()))?;
+        .map_err(|e| NoAnswer::Unreached(reach.scrub(&e.to_string())))?;
     answered(answer, url, reach)
 }
 
@@ -522,14 +555,11 @@ fn answered(
     answer: ureq::http::Response<ureq::Body>,
     url: &str,
     reach: &Reach,
-) -> Result<ureq::http::Response<ureq::Body>, String> {
+) -> Result<ureq::http::Response<ureq::Body>, NoAnswer> {
     match answer.status().as_u16() {
         200 => Ok(answer),
-        403 | 401 => Err("the machine refused the token lim has for it".into()),
-        code => Err(format!(
-            "the machine answered {code} for {}",
-            reach.path_of(url)
-        )),
+        403 | 401 => Err(NoAnswer::Refused),
+        code => Err(NoAnswer::Answered(code, reach.path_of(url).to_string())),
     }
 }
 
@@ -542,7 +572,8 @@ fn post(reach: &Reach, path: &str, body: &Value) -> Result<Value, String> {
         .header("Content-Type", "application/json")
         .send(body.to_string())
         .map_err(|e| reach.scrub(&e.to_string()))?;
-    let text = answered(answer, &url, reach)?
+    let text = answered(answer, &url, reach)
+        .map_err(|e| e.to_string())?
         .body_mut()
         .read_to_string()
         .map_err(|e| reach.scrub(&e.to_string()))?;
@@ -1046,10 +1077,10 @@ fn follow(
     // Seconds before it is opened again: longer each time nothing came.
     let mut wait = 1;
     while !stop.load(Relaxed) {
-        let answer = match get(&reach.at(path), reach) {
+        let answer = match reached(&reach.at(path), reach) {
             Ok(answer) => answer,
             // Refused, or no such stream: it will not open.
-            Err(why) if lasting(&why) => return Err(why),
+            Err(why) if why.lasts() => return Err(why.to_string()),
             // No network for a moment, say: asked again.
             Err(_) => {
                 pause(stop, wait);
@@ -1070,11 +1101,6 @@ fn follow(
         pause(stop, wait);
     }
     Ok(())
-}
-
-/// Whether the machine's answer will not change by asking again.
-fn lasting(why: &str) -> bool {
-    why.contains("refused the token") || why.contains("answered 404")
 }
 
 /// Waits some seconds, or till `stop`.
@@ -1496,12 +1522,20 @@ mod tests {
 
     #[test]
     fn a_stream_that_will_not_open_is_told_from_one_that_may() {
-        assert!(lasting("the machine refused the token lim has for it"));
-        assert!(lasting("the machine answered 404 for /logcat/x/events"));
-        assert!(!lasting(
-            "the machine answered 502 for /session/applogs/events"
-        ));
-        assert!(!lasting("io: connection reset"));
+        let path = |p: &str| p.to_owned();
+        assert!(NoAnswer::Refused.lasts());
+        assert!(NoAnswer::Answered(404, path("/logcat/x/events")).lasts());
+        assert!(!NoAnswer::Answered(502, path("/session/applogs/events")).lasts());
+        assert!(!NoAnswer::Unreached("io: connection reset".into()).lasts());
+        // Said as it was before it had a type.
+        assert_eq!(
+            NoAnswer::Refused.to_string(),
+            "the machine refused the token lim has for it"
+        );
+        assert_eq!(
+            NoAnswer::Answered(404, path("/logcat/x/events")).to_string(),
+            "the machine answered 404 for /logcat/x/events"
+        );
     }
 
     #[test]
