@@ -9,6 +9,7 @@ mod clipboard;
 mod console;
 mod control;
 mod demo;
+mod desktop;
 mod frame;
 mod input;
 mod inspect;
@@ -30,6 +31,7 @@ pub(crate) type Tell<T> = std::sync::Arc<dyn Fn(T) + Send + Sync>;
 mod shown;
 mod side;
 mod split;
+mod theme;
 
 use std::process::ExitCode;
 

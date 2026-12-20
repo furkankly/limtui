@@ -23,11 +23,13 @@ use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use serde_json::Value;
 
 use crate::api::{self, Exec, Reach};
-use crate::console::{self, Held, Opens};
+use crate::console::Held;
+use crate::desktop::{self, Opens};
 use crate::input::{self, Input, Key};
 use crate::screen;
 use crate::side::plain;
 use crate::split;
+use crate::theme;
 
 /// The most lines of a build's log kept.
 const LINES: usize = 20_000;
@@ -170,11 +172,11 @@ impl Build {
     /// Its badge: a mark, a word and their colour.
     fn badge(&self) -> (&'static str, &'static str, Color) {
         match self.status.as_str() {
-            "SUCCEEDED" => ("✓", "Succeeded", console::RUNNING),
-            "FAILED" => ("✗", "Failed", console::STOPPED),
-            "CANCELLED" | "CANCELED" => ("⊘", "Cancelled", console::MUTED),
-            "INCOMPLETE" => ("◌", "Incomplete", console::WAITING),
-            "" => ("·", "Ended", console::MUTED),
+            "SUCCEEDED" => ("✓", "Succeeded", theme::RUNNING),
+            "FAILED" => ("✗", "Failed", theme::STOPPED),
+            "CANCELLED" | "CANCELED" => ("⊘", "Cancelled", theme::MUTED),
+            "INCOMPLETE" => ("◌", "Incomplete", theme::WAITING),
+            "" => ("·", "Ended", theme::MUTED),
             _ => {
                 let turn = ["◐", "◓", "◑", "◒"][(now_ms() / 250 % 4) as usize];
                 (turn, "Running", BUSY)
@@ -932,7 +934,7 @@ fn act(s: &mut Seen, drawn: &Drawn, hit: Hit) -> bool {
         Hit::Console => {
             let machine = drawn.machine.clone();
             let url = format!("https://console.limrun.com/builds/{machine}");
-            if let Err(e) = console::open_here(&Opens::Url(url)) {
+            if let Err(e) = desktop::open_here(&Opens::Url(url)) {
                 s.say(format!("error: could not open Limrun's page: {e}"), None);
             }
         }
@@ -979,7 +981,7 @@ fn act(s: &mut Seen, drawn: &Drawn, hit: Hit) -> bool {
             let Some((n, build)) = numbered(s) else {
                 return false;
             };
-            let path = console::place(&format!("limtui-{}-{}.log", drawn.machine, build.id));
+            let path = desktop::place(&format!("limtui-{}-{}.log", drawn.machine, build.id));
             let mut text = build.log.join("\n");
             text.push('\n');
             if let Err(e) = std::fs::write(&path, text) {
@@ -998,7 +1000,7 @@ fn act(s: &mut Seen, drawn: &Drawn, hit: Hit) -> bool {
                 t.open(split::Direction::Down, 40, &cwd.to_string_lossy(), &program)
                     .is_ok()
             });
-            let shown = console::homely(&path);
+            let shown = desktop::homely(&path);
             let said = if opened {
                 format!("Saved the log of #{n}, open below in less: {shown}")
             } else {
@@ -1011,7 +1013,7 @@ fn act(s: &mut Seen, drawn: &Drawn, hit: Hit) -> bool {
                 return false;
             };
             let said = match target {
-                Target::Here(opens) => console::open_here(&opens)
+                Target::Here(opens) => desktop::open_here(&opens)
                     .err()
                     .map(|e| format!("error: could not open it: {e}")),
                 Target::Spot(remote, line) => {
@@ -1020,7 +1022,7 @@ fn act(s: &mut Seen, drawn: &Drawn, hit: Hit) -> bool {
                         Some(path) => edit(&path, line),
                         None => {
                             let name = remote.rsplit('/').next().unwrap_or(&remote);
-                            format!("error: {name} is not under {}", console::homely(&here))
+                            format!("error: {name} is not under {}", desktop::homely(&here))
                         }
                     })
                 }
@@ -1097,17 +1099,15 @@ fn warning(line: &str) -> bool {
 fn class(line: &str) -> Style {
     let lower = line.to_ascii_lowercase();
     if failing(line) || lower.contains("build failed") {
-        Style::new().fg(console::STOPPED)
+        Style::new().fg(theme::STOPPED)
     } else if warning(line) {
-        Style::new().fg(console::WAITING)
+        Style::new().fg(theme::WAITING)
     } else if lower.contains("build succeeded") || lower.contains("build successful") {
-        Style::new()
-            .fg(console::RUNNING)
-            .add_modifier(Modifier::BOLD)
+        Style::new().fg(theme::RUNNING).add_modifier(Modifier::BOLD)
     } else if line.starts_with("$ ") {
-        Style::new().fg(console::MUTED)
+        Style::new().fg(theme::MUTED)
     } else {
-        Style::new().fg(console::TEXT)
+        Style::new().fg(theme::TEXT)
     }
 }
 
@@ -1194,7 +1194,7 @@ fn local_of(remote: &Path, here: &Path) -> Option<PathBuf> {
 /// terminal one in a split beside; else as a double click does. Says what
 /// it did.
 fn edit(path: &Path, line: u32) -> String {
-    let shown = console::homely(path);
+    let shown = desktop::homely(path);
     let editor = ["VISUAL", "EDITOR"]
         .iter()
         .filter_map(|k| std::env::var(k).ok())
@@ -1245,7 +1245,7 @@ fn edit(path: &Path, line: u32) -> String {
             }
         }
     }
-    match console::open_here(&Opens::File(path.to_owned())) {
+    match desktop::open_here(&Opens::File(path.to_owned())) {
         Ok(()) => format!("Opened {shown} (set $EDITOR to open it at line {line})"),
         Err(e) => format!("error: could not open {shown}: {e}"),
     }
@@ -1374,9 +1374,9 @@ fn state_of(s: &Seen) -> (String, Color) {
         .and_then(|r| r.pointer("/status/state")?.as_str().map(str::to_owned))
         .unwrap_or_else(|| "unknown".into());
     let dot = match state.as_str() {
-        "ready" | "running" => console::RUNNING,
-        "terminated" | "terminating" | "stopped" => console::STOPPED,
-        _ => console::WAITING,
+        "ready" | "running" => theme::RUNNING,
+        "terminated" | "terminating" | "stopped" => theme::STOPPED,
+        _ => theme::WAITING,
     };
     let mut word = state;
     if let Some(c) = word.get_mut(..1) {
@@ -1389,12 +1389,12 @@ fn state_of(s: &Seen) -> (String, Color) {
 fn button(text: &str) -> Span<'static> {
     Span::styled(
         format!(" {text} "),
-        Style::new().fg(console::TEXT).bg(console::SELECTED),
+        Style::new().fg(theme::TEXT).bg(theme::SELECTED),
     )
 }
 
 fn draw(f: &mut Frame, builder: Builder, id: &str, s: &mut Seen) -> Drawn {
-    use console::{LINE, PAGE, TEXT};
+    use crate::theme::{LINE, PAGE, TEXT};
     let mut drawn = Drawn {
         machine: id.to_owned(),
         ..Drawn::default()
@@ -1428,7 +1428,7 @@ fn draw(f: &mut Frame, builder: Builder, id: &str, s: &mut Seen) -> Drawn {
         Line::from(vec![
             Span::styled(builder.name(), fg(TEXT).add_modifier(Modifier::BOLD)),
             Span::styled("  ● ", fg(dot)),
-            Span::styled(word, fg(console::MUTED)),
+            Span::styled(word, fg(theme::MUTED)),
         ]),
         line,
     );
@@ -1449,7 +1449,7 @@ fn draw(f: &mut Frame, builder: Builder, id: &str, s: &mut Seen) -> Drawn {
 
 /// The builds, newest first, as Limrun's Build activity; the machine below.
 fn activity(f: &mut Frame, s: &Seen, area: Rect, drawn: &mut Drawn) {
-    use console::{FAINT, LINE, MUTED, PANEL, SELECTED, STOPPED, TEXT};
+    use crate::theme::{FAINT, LINE, MUTED, PANEL, SELECTED, STOPPED, TEXT};
     if area.width == 0 || area.height < 4 {
         return;
     }
@@ -1602,7 +1602,7 @@ fn log(
     narrow: bool,
     drawn: &mut Drawn,
 ) -> Option<usize> {
-    use console::{ACCENT, FAINT, LINE, MUTED, SELECTED, STOPPED, TEXT, WAITING};
+    use crate::theme::{ACCENT, FAINT, LINE, MUTED, SELECTED, STOPPED, TEXT, WAITING};
     if area.width < 16 || area.height < 4 {
         return None;
     }
@@ -1757,7 +1757,7 @@ fn log(
         let mut styles = vec![base; end - start];
         let mut links: Vec<Option<usize>> = vec![None; end - start];
         let mut targets: Vec<Target> = vec![];
-        let mut places: Vec<(usize, usize, Target)> = console::urls(line)
+        let mut places: Vec<(usize, usize, Target)> = desktop::urls(line)
             .into_iter()
             .map(|(a, b, url)| (a, b, Target::Here(Opens::Url(url))))
             .collect();
@@ -1824,7 +1824,7 @@ fn log(
 
 /// The footer: a search being typed, what was just done, or the keys.
 fn bottom(f: &mut Frame, s: &Seen, area: Rect, first: Option<usize>, drawn: &mut Drawn) {
-    use console::{ACCENT, FAINT, MUTED, PANEL, STOPPED, TEXT};
+    use crate::theme::{ACCENT, FAINT, MUTED, PANEL, STOPPED, TEXT};
     let fg = |c| Style::new().fg(c);
     f.render_widget(Block::new().style(Style::new().bg(PANEL)), area);
     if let Some(typed) = &s.typing {
