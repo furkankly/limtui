@@ -97,8 +97,7 @@ async fn connected(
     log: &impl Fn(String),
     open: &mut bool,
 ) -> Result<(), String> {
-    // Nothing else picks one, and without it the first connection panics.
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    crate::api::tls();
     let mark = if url.contains('?') { '&' } else { '?' };
     let url = format!("{url}{mark}token={}", escape(token));
     // The error could hold the address, and the address holds the token.

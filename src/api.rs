@@ -885,9 +885,16 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 /// that is gone.
 const STOPPING: Duration = Duration::from_secs(3);
 
+/// Picks rustls's crypto for the sockets tokio-tungstenite opens: nothing
+/// else picks one, and without it the first connection panics. Once is
+/// enough; again is harmless.
+pub fn tls() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+}
+
 /// Opens the machine's control socket, waiting at most `wait`.
 async fn connect(reach: &Reach, wait: Duration) -> Result<Socket, String> {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    tls();
     let wait = wait.min(Duration::from_secs(10));
     // The error could hold the address, and the address holds the token.
     let (ws, _) = tokio::time::timeout(wait, tokio_tungstenite::connect_async(reach.control()))
