@@ -37,7 +37,7 @@ the machine keeps running for the agent.
 
 Built on [ratatui](https://ratatui.rs) and [libwebrtc](https://webrtc.org).
 
-![Rex split in two: on the left Claude Code creates an iPhone with lim and opens the Settings app on it; on the right limtui, opened beside it by the Claude Code plugin, shows the iPhone live, with its buttons above it and Limrun's inspector beside it](https://raw.githubusercontent.com/furkankly/limtui/main/assets/readme/limtui.png)
+![A terminal split in two: on the left Claude Code, asked to open Settings on an iPhone and show it, starts one with lim; on the right limtui shows that iPhone live on Settings, with its buttons above it and Limrun's inspector beside it](https://raw.githubusercontent.com/furkankly/limtui/main/assets/readme/limtui.png)
 
 ## Supported machines
 
