@@ -164,9 +164,6 @@ pub fn text(e: impl std::fmt::Debug) -> String {
     format!("{e:?}")
 }
 
-/// What `How` is told as, to the console.
-pub const HOW: &str = "limtui.how";
-
 /// How the stream is doing, in totals since it began: told as each second's
 /// change, as Limrun's console says it.
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
@@ -233,7 +230,6 @@ impl Totals {
         let emitted = self.emitted.saturating_sub(before.emitted);
         let heard = self.heard - before.heard;
         serde_json::json!({
-            "type": HOW,
             "round_trip_ms": self.round_trip.map(|s| s * 1000.0),
             "kbps": kbps(self.video_bytes, before.video_bytes),
             "buffer_ms": (emitted > 0).then(|| (self.waited - before.waited) / emitted as f64 * 1000.0),
@@ -289,7 +285,6 @@ mod tests {
             heard: 7.0,
         };
         let told = now.since(&before);
-        assert_eq!(told["type"], HOW);
         assert!((told["round_trip_ms"].as_f64().unwrap() - 42.0).abs() < 1e-9);
         // 500 kB in 2 s.
         assert!((told["kbps"].as_f64().unwrap() - 2000.0).abs() < 1e-9);

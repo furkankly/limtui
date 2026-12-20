@@ -33,7 +33,7 @@ enum Msg {
     Ended,
     Host(Said),
     Screen(Told),
-    Heard(serde_json::Value),
+    Heard(link::Heard),
     Link(Link),
     Console(console::Said),
     /// The connection ended, or the view was told to stop.
@@ -133,7 +133,7 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
     };
     let looped = std::thread::spawn(move || player.run(&told, quit));
     let result = runtime.block_on(async {
-        let heard = |message: &serde_json::Value| tell(Msg::Heard(message.clone()));
+        let heard = |heard: link::Heard| tell(Msg::Heard(heard));
         let connected = async {
             match (machine, clock) {
                 (Some(machine), _) => {
@@ -305,9 +305,9 @@ impl Player {
                     console.shot(&path, saved);
                 }
             }
-            Msg::Heard(message) => {
+            Msg::Heard(heard) => {
                 if let Some(console) = &mut self.console {
-                    console.heard(&message);
+                    console.heard(heard);
                 }
             }
             Msg::Link(link) => {
@@ -506,7 +506,7 @@ async fn keep_up(
         &mut UnboundedReceiver<Vec<u8>>,
         &mut UnboundedReceiver<serde_json::Value>,
     ),
-    heard: &(dyn Fn(&serde_json::Value) + Sync),
+    heard: &(dyn Fn(link::Heard) + Sync),
     lost: impl Fn(),
     log: &Journal,
 ) -> Result<(), String> {
@@ -632,7 +632,7 @@ async fn pretend(
     screen: &Screen,
     clock: demo::Clock,
     mut input: UnboundedReceiver<Vec<u8>>,
-    heard: &(dyn Fn(&serde_json::Value) + Sync),
+    heard: &(dyn Fn(link::Heard) + Sync),
     log: &Journal,
 ) -> Result<(), String> {
     let factory = PeerConnectionFactory::with_zero_playout_delay();
@@ -669,7 +669,7 @@ async fn pretend(
             _ = measure.tick() => {
                 let at = began.elapsed().as_secs_f64();
                 if let Some(how) = peer::measured(&viewer.pc, &mut before, at).await {
-                    heard(&how);
+                    heard(link::Heard::How(how));
                 }
             }
             message = input.recv() => {

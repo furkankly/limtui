@@ -26,15 +26,21 @@ const CONNECT: Duration = Duration::from_secs(20);
 /// How long a connection may go, from its start, without a picture.
 const FIRST_PICTURE: Duration = Duration::from_secs(40);
 
-/// What `heard` is told when asks can reach the machine, `open`, and when
-/// they cannot.
-pub const ASKING: &str = "limtui.asking";
-
-/// What the console is to say: `{"type": SAID, "text": …}`.
-pub const SAID: &str = "limtui.said";
-
-/// Whether the machine sends its sound: `{"type": SOUND, "comes": …}`.
-pub const SOUND: &str = "limtui.sound";
+/// What a connection hears for the console: the machine's own messages,
+/// and what the connection itself finds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Heard {
+    /// A message of the machine's, as it sent it.
+    Machine(Value),
+    /// Whether asks reach the machine now.
+    Asking(bool),
+    /// Whether the machine sends its sound.
+    Sound(bool),
+    /// What the console is to say.
+    Said(String),
+    /// How the stream did over the last second: `peer::Totals::since`.
+    How(Value),
+}
 
 /// Whether an answer takes sound: an audio part it did not turn down (port
 /// 0). Limrun's iPhones and Androids do; its Windows machines answer with
@@ -64,7 +70,7 @@ pub async fn run(
     pictures: &Notify,
     input: &mut UnboundedReceiver<Vec<u8>>,
     asks: &mut UnboundedReceiver<Value>,
-    heard: &(dyn Fn(&Value) + Sync),
+    heard: &(dyn Fn(Heard) + Sync),
     log: impl Fn(String),
 ) -> Result<(), Ended> {
     // A picture of a connection before is not this one's.
@@ -93,7 +99,7 @@ async fn connected(
     (pictures, shown): (&Notify, &mut bool),
     input: &mut UnboundedReceiver<Vec<u8>>,
     asks: &mut UnboundedReceiver<Value>,
-    heard: &(dyn Fn(&Value) + Sync),
+    heard: &(dyn Fn(Heard) + Sync),
     log: &impl Fn(String),
     open: &mut bool,
 ) -> Result<(), String> {
@@ -112,7 +118,7 @@ async fn connected(
     // What was asked while there was no connection is stale: an element tree
     // long gone, a page no longer wanted. The console asks again.
     while asks.try_recv().is_ok() {}
-    heard(&json!({ "type": ASKING, "open": true }));
+    heard(Heard::Asking(true));
     let session = format!("limtui-{}", std::process::id());
     let mut send = async |mut message: Value| {
         message["sessionId"] = json!(session);
@@ -148,7 +154,7 @@ async fn connected(
                     if *open {
                         signalling = false;
                         log("signalling closed".into());
-                        heard(&json!({ "type": ASKING, "open": false }));
+                        heard(Heard::Asking(false));
                         continue;
                     }
                     return Err("the machine closed the connection".into());
@@ -177,7 +183,7 @@ async fn connected(
                         for line in sdp.lines().filter(|l| l.starts_with("a=rtpmap")) {
                             log(line.to_owned());
                         }
-                        heard(&json!({ "type": SOUND, "comes": sends_sound(sdp) }));
+                        heard(Heard::Sound(sends_sound(sdp)));
                         let answer = SessionDescription::parse(sdp, SdpType::Answer).map_err(text)?;
                         v.pc.set_remote_description(answer).await.map_err(text)?;
                         answered = true;
@@ -201,7 +207,7 @@ async fn connected(
                         let why = message["error"].as_str().unwrap_or("unknown");
                         return Err(format!("the machine refused: {why}"));
                     }
-                    _ => heard(&message),
+                    _ => heard(Heard::Machine(message)),
                 }
             }
             Some(event) = events.recv() => match event {
@@ -229,7 +235,7 @@ async fn connected(
                 Event::Said(bytes) => match bytes.as_slice() {
                     [0, a, b, c, d, text @ ..] if u32::from_be_bytes([*a, *b, *c, *d]) as usize == text.len() => {
                         let text = String::from_utf8_lossy(text);
-                        heard(&serde_json::json!({ "type": "clipboardChanged", "text": text }));
+                        heard(Heard::Machine(json!({ "type": "clipboardChanged", "text": text })));
                     }
                     [kind, ..] => log(format!("the machine said {} bytes of kind {kind}", bytes.len())),
                     [] => {}
@@ -257,7 +263,7 @@ async fn connected(
                     log(format!("speakers {}", if speakers.1 { "on" } else { "unavailable" }));
                     if !speakers.1 {
                         let text = "error: this computer's speakers could not be used";
-                        heard(&json!({ "type": SAID, "text": text }));
+                        heard(Heard::Said(text.into()));
                     }
                 }
                 send(ask).await?;
@@ -271,7 +277,7 @@ async fn connected(
                 if let Some(v) = &viewer {
                     let at = began.elapsed().as_secs_f64();
                     if let Some(how) = crate::peer::measured(&v.pc, &mut before, at).await {
-                        heard(&how);
+                        heard(Heard::How(how));
                     }
                 }
             }

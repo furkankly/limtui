@@ -30,6 +30,7 @@ use crate::input::{Input, Key};
 use crate::inspect::{self, Tree};
 use crate::journal::{self, Event, Journal};
 use crate::lim::Kind;
+use crate::link::Heard;
 use crate::logo;
 use crate::notice;
 use crate::screen::{self, Counts, Mark, Screen, Stage};
@@ -845,30 +846,34 @@ impl Console {
     }
 
     /// What the machine says besides the connection's own.
-    pub fn heard(&mut self, message: &Value) {
+    pub fn heard(&mut self, heard: Heard) {
         let ui = &mut self.ui;
-        if message["type"] == crate::link::ASKING {
-            ui.asking = message["open"] == true;
-            return;
-        }
-        if message["type"] == crate::peer::HOW {
-            ui.dropped_there += message["dropped"].as_u64().unwrap_or(0);
-            ui.how = Some(message.clone());
-            return;
-        }
-        if message["type"] == crate::link::SOUND {
-            ui.sound_comes = message["comes"].as_bool();
-            // No Sound to click where none comes.
-            if ui.sound_comes == Some(false) {
-                ui.sound = false;
+        let message = match heard {
+            Heard::Asking(open) => {
+                ui.asking = open;
+                return;
             }
-            self.redraw = true;
-            return;
-        }
-        if message["type"] == crate::link::SAID {
-            self.flash(message["text"].as_str().unwrap_or_default());
-            return;
-        }
+            Heard::How(how) => {
+                ui.dropped_there += how["dropped"].as_u64().unwrap_or(0);
+                ui.how = Some(how);
+                return;
+            }
+            Heard::Sound(comes) => {
+                ui.sound_comes = Some(comes);
+                // No Sound to click where none comes.
+                if !comes {
+                    ui.sound = false;
+                }
+                self.redraw = true;
+                return;
+            }
+            Heard::Said(text) => {
+                self.flash(&text);
+                return;
+            }
+            Heard::Machine(message) => message,
+        };
+        let message = &message;
         if let Some(answer) = inspect::answer(message) {
             let inspect = &mut ui.inspect;
             if !inspect.on {
@@ -3141,7 +3146,7 @@ mod tests {
         let (asks, asked) = tokio::sync::mpsc::unbounded_channel();
         let (mut console, _) = of(Some(kind), (200, 60), Some(Wire { control, asks }));
         // Connected: asks reach the machine.
-        console.heard(&json!({ "type": crate::link::ASKING, "open": true }));
+        console.heard(Heard::Asking(true));
         (console, controls, asked)
     }
 
@@ -3151,18 +3156,18 @@ mod tests {
         console.open("example.com");
         assert_eq!(asked.try_recv().unwrap()["type"], "openUrl");
         // Signalling closed, the video playing on: Open says it cannot.
-        console.heard(&json!({ "type": crate::link::ASKING, "open": false }));
+        console.heard(Heard::Asking(false));
         console.open("example.com");
         console.sound();
         assert!(asked.try_recv().is_err(), "nothing queued for later");
         let said = console.ui.flash.clone().unwrap().0;
         assert!(said.starts_with("error:"), "{said}");
         // Lost, and connected again: asks reach it again.
-        console.heard(&json!({ "type": crate::link::ASKING, "open": true }));
+        console.heard(Heard::Asking(true));
         console.link(Link::Reconnecting);
         console.open("example.com");
         assert!(asked.try_recv().is_err(), "not while reconnecting");
-        console.heard(&json!({ "type": crate::link::ASKING, "open": true }));
+        console.heard(Heard::Asking(true));
         console.open("example.com");
         assert_eq!(asked.try_recv().unwrap()["type"], "openUrl");
     }
@@ -3545,7 +3550,7 @@ mod tests {
         let (demo, _) = of(None, (200, 60), None);
         assert_eq!(names(&demo), [Home, Screenshot, Inspector, Close]);
         // A machine whose answer has no sound: no Sound.
-        desktop.heard(&serde_json::json!({ "type": crate::link::SOUND, "comes": false }));
+        desktop.heard(Heard::Sound(false));
         assert_eq!(
             names(&desktop),
             [Record, Open, Screenshot, Inspector, Close]
@@ -3734,9 +3739,9 @@ mod tests {
         assert!(console.ui.parts.inspector.width > 0);
         let tree = json!({"frame": {"x": 0, "y": 0, "width": 400, "height": 800},
             "children": [{"frame": {"x": 0, "y": 0, "width": 200, "height": 100}, "AXLabel": "Search", "type": "Button"}]});
-        console.heard(
-            &json!({"type": "elementTreeResult", "id": "limtui-tree-1", "json": tree.to_string()}),
-        );
+        console.heard(Heard::Machine(
+            json!({"type": "elementTreeResult", "id": "limtui-tree-1", "json": tree.to_string()}),
+        ));
         let p = console.ui.parts.picture;
         let middle = (i32::from(p.x + p.width / 2), i32::from(p.y + p.height / 2));
         // A tenth across and down the device's screen: on the button.
