@@ -549,9 +549,14 @@ fn post(reach: &Reach, path: &str, body: &Value) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|_| format!("{path} answered unclearly"))
 }
 
+/// Ends something on the machine, waiting a moment at most: a close waits
+/// for it.
 fn delete(reach: &Reach, path: &str) {
     let _ = agent()
         .delete(&reach.at(path))
+        .config()
+        .timeout_global(Some(STOPPING))
+        .build()
         .header("Authorization", &reach.bearer())
         .call();
 }
