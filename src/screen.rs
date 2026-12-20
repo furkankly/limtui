@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -11,6 +12,7 @@ use libwebrtc::video_frame::{
     native::VideoFrameBufferExt,
 };
 use serde_json::json;
+use tokio::sync::Notify;
 
 use crate::control::Point;
 use crate::frame::{self, Framer, Look, Rect};
@@ -444,14 +446,14 @@ impl Window {
 impl Screen {
     /// Starts the picture's thread. `kind`: the machine's, which picks its
     /// frame; None is the test screen, framed as an iPhone. `told` hears what
-    /// it drew; `shown`, once for each picture shown, what the connection
-    /// counts.
+    /// it drew; `shown` is woken when a picture is shown, for the connection
+    /// to know it plays.
     pub fn start(
         probe: Option<Probe>,
         out: Out,
         kind: Option<Kind>,
         told: crate::Tell<Told>,
-        shown: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+        shown: Option<Arc<Notify>>,
     ) -> Result<Self, String> {
         if out == Out::Terminal {
             Window::now().ok_or("this terminal does not say its size in pixels")?;
@@ -647,7 +649,7 @@ struct Painter {
     kept: Option<(I420Buffer, Turn)>,
     probe: Option<Probe>,
     told: crate::Tell<Told>,
-    shown: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    shown: Option<Arc<Notify>>,
     /// The room a host gave.
     room: Option<Window>,
     looks: Looks,
@@ -1030,7 +1032,7 @@ impl Painter {
                 self.counts.delays += 1;
             }
             if let Some(shown) = &self.shown {
-                let _ = shown.send(());
+                shown.notify_one();
             }
         }
         self.tell();

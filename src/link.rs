@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use libwebrtc::data_channel::DataChannelState;
 use libwebrtc::ice_candidate::IceCandidate;
 use libwebrtc::peer_connection::PeerConnectionState;
@@ -15,6 +15,7 @@ use libwebrtc::peer_connection_factory::{
 };
 use libwebrtc::session_description::{SdpType, SessionDescription};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -54,20 +55,20 @@ pub struct Ended {
 
 /// Runs until the person quits (`input` ends) or the device goes away.
 /// `asks` go to the machine as they are; `heard` is what it says besides the
-/// connection's own; `pictures` hears of each picture shown.
+/// connection's own; `pictures` is woken when a picture is shown.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     url: &str,
     token: &str,
     screen: &Screen,
-    pictures: &mut UnboundedReceiver<()>,
+    pictures: &Notify,
     input: &mut UnboundedReceiver<Vec<u8>>,
     asks: &mut UnboundedReceiver<Value>,
     heard: &(dyn Fn(&Value) + Sync),
     log: impl Fn(String),
 ) -> Result<(), Ended> {
-    // Pictures of a connection before are not this one's.
-    while pictures.try_recv().is_ok() {}
+    // A picture of a connection before is not this one's.
+    let _ = pictures.notified().now_or_never();
     let (mut open, mut played) = (false, false);
     let result = connected(
         url,
@@ -89,7 +90,7 @@ async fn connected(
     url: &str,
     token: &str,
     screen: &Screen,
-    (pictures, shown): (&mut UnboundedReceiver<()>, &mut bool),
+    (pictures, shown): (&Notify, &mut bool),
     input: &mut UnboundedReceiver<Vec<u8>>,
     asks: &mut UnboundedReceiver<Value>,
     heard: &(dyn Fn(&Value) + Sync),
@@ -262,7 +263,7 @@ async fn connected(
                 }
                 send(ask).await?;
             }
-            Some(()) = pictures.recv(), if !*shown => *shown = true,
+            () = pictures.notified(), if !*shown => *shown = true,
             _ = nudge.tick(), if *open && !*shown => {
                 send(json!({ "type": "requestFrame" })).await?;
             }
@@ -361,14 +362,14 @@ mod tests {
         });
         let told: crate::Tell<crate::screen::Told> = std::sync::Arc::new(|_| {});
         let screen = Screen::start(None, Out::Pipe, Some(crate::Kind::Iphone), told, None).unwrap();
-        let (_pictures_tx, mut pictures) = unbounded_channel();
+        let pictures = Notify::new();
         let (_input_tx, mut input) = unbounded_channel();
         let (_asks_tx, mut asks) = unbounded_channel();
         let viewing = run(
             &url,
             "t",
             &screen,
-            &mut pictures,
+            &pictures,
             &mut input,
             &mut asks,
             &|_| {},

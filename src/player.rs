@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use libwebrtc::peer_connection_factory::{PeerConnectionFactory, RtcConfiguration};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 use crate::console::{self, About, Chrome, Console, Link, Wire};
 use crate::control::{self, Action};
@@ -81,7 +81,7 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
     let view = (out == Out::Terminal).then(screen::View::open);
     let clock = machine.is_none().then(demo::Clock::new);
     let kind = machine.map(|m| m.kind);
-    let (shown, mut pictures) = unbounded_channel();
+    let pictures = Arc::new(Notify::new());
     let screen = Screen::start(
         clock.map(demo::Clock::probe),
         out,
@@ -90,7 +90,7 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
             let tell = tell.clone();
             Arc::new(move |told| tell(Msg::Screen(told)))
         },
-        Some(shown),
+        Some(pictures.clone()),
     )?;
     let (control, mut controls) = unbounded_channel();
     let (asks, mut asked) = unbounded_channel();
@@ -138,7 +138,7 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
             match (machine, clock) {
                 (Some(machine), _) => {
                     let lost = || tell(Msg::Link(Link::Reconnecting));
-                    let wire = (&mut pictures, &mut controls, &mut asked);
+                    let wire = (&*pictures, &mut controls, &mut asked);
                     keep_up(machine, &screen, wire, &heard, lost, &journal).await
                 }
                 (None, Some(clock)) => pretend(&screen, clock, controls, &heard, &journal).await,
@@ -514,7 +514,7 @@ async fn keep_up(
     machine: &Machine,
     screen: &Screen,
     (pictures, input, asks): (
-        &mut UnboundedReceiver<()>,
+        &Notify,
         &mut UnboundedReceiver<Vec<u8>>,
         &mut UnboundedReceiver<serde_json::Value>,
     ),
