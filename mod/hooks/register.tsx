@@ -71,6 +71,12 @@ let wasOpen = false
 /** How long the agent's `stream-device` waits to learn whether the pane draws. */
 const OUTCOME_MS = 15_000
 
+/**
+ * What a create that did not finish says, as `lim … create 2>&1` prints it:
+ * "could not be created" has the word created in it too.
+ */
+const FAILED = /\b(?:error|failed|could not|cannot|can't)\b/i
+
 /** Whether the pane follows the machines the agent starts. The `follow` option. */
 let follows = true
 
@@ -553,7 +559,9 @@ export const register: Register = (on, options) => {
       if (created !== undefined) {
         // Its id as printed; failing that, the machine lim remembers here.
         const id = machineIn(printed, created.kind)
-        if (id !== undefined || /\bready\b|created/i.test(printed)) await follow($, id, created.kind)
+        // With no id, only a create that says it is done, and no failure.
+        const isDone = /\bready\b|\bcreated\b/i.test(printed) && !FAILED.test(printed)
+        if (id !== undefined || isDone) await follow($, id, created.kind)
       }
     } catch {
       // The pane's trouble, not the agent's.

@@ -72,6 +72,9 @@ test('what is not a finished create is left alone', async ($, on) => {
   await $.tool.call({ tool: 'Bash', command: `lim ios tap 1 2 --id ${IOS}` })
   w.prints('Error: Windows is not enabled for this organization\n')
   await $.tool.call({ tool: 'Bash', command: 'lim windows create' })
+  // Its error printed with what it printed: created, but not.
+  w.prints('The instance could not be created: quota reached\n')
+  await $.tool.call({ tool: 'Bash', command: 'lim ios create 2>&1' })
   expect(w.opened).toEqual([])
 })
 
