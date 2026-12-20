@@ -132,6 +132,21 @@ test("stream-device is Limrun's to answer where the pane is not the person's vie
   await settle()
 })
 
+test("Limrun's answer reaches the agent when the pane cannot open or close", async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  w.breakUi()
+  w.answers({ instanceId: IOS, consoleUrl: CONSOLE })
+  const shown = await $.tool.run({ tool: STREAM, instanceId: IOS } as never)
+  expect('isError' in shown && shown.isError).toBeFalsy()
+  expect('result' in shown && shown.result).toEqual({ instanceId: IOS, consoleUrl: CONSOLE })
+  w.answers({ ok: true })
+  const gone = await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__delete-instance', instanceId: IOS } as never)
+  expect('result' in gone && gone.result).toEqual({ ok: true })
+  w.exit()
+  await settle()
+})
+
 test('away from a terminal nothing is followed: Limrun draws its own view there', async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })

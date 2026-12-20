@@ -571,42 +571,47 @@ export const register: Register = (on, options) => {
     const ran = await next(e)
     const asked = (e as { instanceId?: unknown }).instanceId
     if (('deny' in ran && ran.deny) || ran.isError || typeof asked !== 'string') return ran
-    if (e.tool.endsWith('__delete-instance')) {
-      if (showing !== undefined && asked === showing.machine?.id) {
-        leave($)
-        await $.ui.close({ id: PANE })
+    // What Limrun answered reaches the agent whatever happens to the pane.
+    try {
+      if (e.tool.endsWith('__delete-instance')) {
+        if (showing !== undefined && asked === showing.machine?.id) {
+          leave($)
+          await $.ui.close({ id: PANE })
+        }
+        await closeSplit($, asked)
+        return ran
       }
-      await closeSplit($, asked)
+      if (machineIn(asked) === undefined) return ran
+      let followed = await follow($, asked)
+      const s = showing
+      if (followed === 'shown' && s?.machine?.id === asked) {
+        // Whether the pane draws is known from the first frames: the agent is
+        // told where it really is.
+        for (let waited = 0; s.outcome === undefined && s.moved === undefined && waited < OUTCOME_MS; waited += 250) {
+          await $.clock.sleep(250)
+        }
+        if (s.moved !== undefined) followed = (await s.moved) ? undefined : 'split'
+      }
+      const link = /https:\/\/\S+?(?=["\s]|$)/.exec(ran.text ?? '')?.[0]
+      const where =
+        followed === 'split' && inSplit === asked
+          ? 'live in a terminal split beside this conversation'
+          : showing?.machine?.id !== asked || showing.isLeaving
+            ? undefined
+            : followed === 'waits'
+              ? 'in the limtui pane, which opens beside this conversation once the terminal is wide enough'
+              : 'live in the limtui pane beside this conversation'
+      // Shown just now, or before; not the person's own other machine.
+      if (surface !== 'terminal' || where === undefined) return ran
+      const there = followed === 'split' ? 'the split' : 'the pane'
+      const text =
+        `${asked} is showing ${where}, where the person can watch it and tap, click or type on it. ` +
+        `Tell them it is in ${there}. Give them no link unless they say they see no picture there` +
+        (link ? `; then this one: ${link}` : '') + '.'
+      return { result: ran.result, content: [{ type: 'text' as const, text }] }
+    } catch {
       return ran
     }
-    if (machineIn(asked) === undefined) return ran
-    let followed = await follow($, asked)
-    const s = showing
-    if (followed === 'shown' && s?.machine?.id === asked) {
-      // Whether the pane draws is known from the first frames: the agent is
-      // told where it really is.
-      for (let waited = 0; s.outcome === undefined && s.moved === undefined && waited < OUTCOME_MS; waited += 250) {
-        await $.clock.sleep(250)
-      }
-      if (s.moved !== undefined) followed = (await s.moved) ? undefined : 'split'
-    }
-    const link = /https:\/\/\S+?(?=["\s]|$)/.exec(ran.text ?? '')?.[0]
-    const where =
-      followed === 'split' && inSplit === asked
-        ? 'live in a terminal split beside this conversation'
-        : showing?.machine?.id !== asked || showing.isLeaving
-          ? undefined
-          : followed === 'waits'
-            ? 'in the limtui pane, which opens beside this conversation once the terminal is wide enough'
-            : 'live in the limtui pane beside this conversation'
-    // Shown just now, or before; not the person's own other machine.
-    if (surface !== 'terminal' || where === undefined) return ran
-    const there = followed === 'split' ? 'the split' : 'the pane'
-    const text =
-      `${asked} is showing ${where}, where the person can watch it and tap, click or type on it. ` +
-      `Tell them it is in ${there}. Give them no link unless they say they see no picture there` +
-      (link ? `; then this one: ${link}` : '') + '.'
-    return { result: ran.result, content: [{ type: 'text' as const, text }] }
   })
 
   // The person's own close of the pane: the child quits. The machine runs on.

@@ -42,6 +42,8 @@ export function world(on: On) {
   const closed: string[] = []
   let denying: string | undefined
   let isPlaced = true
+  /** The pane cannot be opened or closed: the engine throws. */
+  let isUiBroken = false
   const said: string[] = []
   let wake: (() => void) | undefined
   let hasExited = false
@@ -97,10 +99,12 @@ export function world(on: On) {
   })
   on('state.get', () => ({ value: { value: { width: 10, height: 20 }, version: 1 } }))
   on('ui.open', (_, e) => {
+    if (isUiBroken) throw new Error('the pane broke')
     opensAsked.push({ ...(e.focus ? { focus: e.focus } : {}) })
     return { value: isPlaced ? { isPlaced: true } : { isPlaced: false, reason: 'narrow' } }
   })
   on('ui.close', (_, e) => {
+    if (isUiBroken) throw new Error('the pane broke')
     closed.push(e.id)
     return { value: undefined }
   })
@@ -153,6 +157,9 @@ export function world(on: On) {
     },
     narrow() {
       isPlaced = false
+    },
+    breakUi() {
+      isUiBroken = true
     },
   }
 }
