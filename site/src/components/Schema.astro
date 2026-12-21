@@ -1,0 +1,46 @@
+---
+// Structured data, as ligament's: SoftwareApplication, since limtui is a program someone installs and runs, with
+// its author and the site.
+import { ABOUT, REPO, SITE } from "../consts";
+
+const graph: Record<string, unknown>[] = [
+  {
+    "@type": "SoftwareApplication",
+    "@id": `${SITE}/#software`,
+    name: "limtui",
+    description: ABOUT,
+    keywords: "Limrun, iOS simulator, Android emulator, Windows, macOS, terminal, Claude Code, coding agent, kitty graphics, plugin",
+    url: SITE,
+    applicationCategory: "DeveloperApplication",
+    operatingSystem: "macOS, Linux",
+    codeRepository: REPO,
+    license: "https://opensource.org/licenses/MIT",
+    author: { "@id": `${SITE}/#author` },
+    image: `${SITE}/og.png`,
+    offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+  },
+  {
+    "@type": "Person",
+    "@id": `${SITE}/#author`,
+    name: "Furkan Kalaycioglu",
+    url: "https://furkankly.dev",
+    sameAs: ["https://github.com/furkankly", "https://x.com/furkanklyy", "https://bsky.app/profile/furkankly.dev"],
+  },
+  {
+    "@type": "WebSite",
+    "@id": `${SITE}/#website`,
+    url: SITE,
+    name: "limtui",
+    publisher: { "@id": `${SITE}/#author` },
+  },
+];
+
+// A literal "</script>" inside the JSON would close the tag early, so the three characters that could spell one
+// are written as escapes.
+const json = JSON.stringify({ "@context": "https://schema.org", "@graph": graph })
+  .replace(/</g, "\\u003c")
+  .replace(/>/g, "\\u003e")
+  .replace(/&/g, "\\u0026");
+---
+
+<script type="application/ld+json" is:inline set:html={json} />

@@ -11,4 +11,4 @@ ratatui = "ratatui"
 
 [files]
 # Limrun's frames and the pictures are binary; the frames' JSON is generated.
-extend-exclude = ["assets/**", "site/*.png"]
+extend-exclude = ["assets/**", "site/public/*.png", "site/pnpm-lock.yaml"]

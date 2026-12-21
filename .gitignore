@@ -2,3 +2,8 @@ target
 __pycache__
 mod/.claude-plugin/types
 /limtui-*.png
+
+# The site builds here.
+node_modules/
+/site/dist
+/site/.astro

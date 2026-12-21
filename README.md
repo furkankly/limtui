@@ -41,11 +41,6 @@ Built on [ratatui](https://ratatui.rs) and [libwebrtc](https://webrtc.org).
   <img src="https://raw.githubusercontent.com/furkankly/limtui/main/assets/readme/limtui.png" width="720" alt="A terminal split in half: on the left Claude Code, asked only to start an iPhone, starts one on Limrun; on the right limtui shows that iPhone live on its Home screen, with its buttons above it and Limrun's inspector beside it">
 </p>
 
-Claude Code on a Mac drives a Limrun Windows machine shown in limtui: it types into
-Claude Code there, which draws a graph with [ligament](https://github.com/furkankly/ligament);
-then the person at the terminal takes over and types `/graph` on Windows themselves.
-[With sound](https://limtui.furkankly.dev/#demo) on the website.
-
 ![Two panes side by side: on the left Claude Code on a Mac asks to draw a login-flow graph on a Limrun Windows machine; on the right limtui shows that machine, where the request is typed into Claude Code and a graph of five steps is drawn; then the person types /graph on Windows and the graph opens as a canvas](https://raw.githubusercontent.com/furkankly/limtui/main/assets/readme/demo.gif)
 
 ## Supported machines

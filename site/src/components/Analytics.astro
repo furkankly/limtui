@@ -1,0 +1,17 @@
+---
+// Both collectors for this site, in one place, as on ligament, zoetrope and rataflow.
+//
+// - Analytics (Vercel): baseline traffic. Vercel serves its script from a first-party path, so ad blockers barely
+//   touch it, and this is the count that survives when Umami's is blocked.
+// - Umami: self-hosted at umami.furkankly.dev, the instance the other sites report to, so every project shares one
+//   dashboard. Its id is public, since it ships in the HTML, so it is written in src/consts.ts and not read from an
+//   env var a deploy could forget. With no id there, the script is left out.
+//
+// data-domains keeps localhost and *.vercel.app preview builds out of the stats: the script does nothing on a host
+// not listed. is:inline keeps Astro's bundler out of the third-party script.
+import Analytics from "@vercel/analytics/astro";
+import { SITE, UMAMI_ID } from "../consts";
+---
+
+<Analytics />
+{UMAMI_ID && <script is:inline defer src="https://umami.furkankly.dev/script.js" data-website-id={UMAMI_ID} data-domains={new URL(SITE).host} />}

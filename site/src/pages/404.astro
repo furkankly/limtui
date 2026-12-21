@@ -1,0 +1,13 @@
+---
+// What an address with no page answers: the status is the host's, from this file being named 404, and the page
+// says where to go. It is kept out of search results and out of the sitemap.
+import Base from "../layouts/Base.astro";
+import { REPO } from "../consts";
+---
+
+<Base title="Not found" description="There is no page at this address." index={false}>
+  <h1>There is no page here.</h1>
+  <p>
+    The address may have changed. <a href="/">The first page</a> says what limtui is, and the <a href={`${REPO}#readme`}>README</a> has the rest.
+  </p>
+</Base>

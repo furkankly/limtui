@@ -2,3 +2,5 @@
 # and how to install and use it.
 User-agent: *
 Allow: /
+
+Sitemap: https://limtui.furkankly.dev/sitemap-index.xml

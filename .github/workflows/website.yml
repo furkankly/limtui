@@ -1,7 +1,7 @@
 name: Website
 
-# The site is site/ as it is: plain pages, nothing to build. Pull requests
-# check that the pages are there; main deploys them.
+# The site is built from site/ alone, so a build needs no Rust. Built on pull
+# requests so a broken page fails there, and only deployed from main.
 on:
   push:
     branches: [main]
@@ -19,37 +19,81 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: Check
+  build:
+    name: Build
     runs-on: ubuntu-latest
     steps:
+      # Full history, not the default depth of 1: the sitemap dates each page by
+      # the last commit that touched its source (see `lastmod` in
+      # site/astro.config.mjs), and a shallow clone knows only one commit, which
+      # would date every page to the build. The config detects that and drops
+      # lastmod rather than write a wrong one, so getting this wrong costs the
+      # recrawl hint silently.
       - uses: actions/checkout@v7
-      - name: Check the pages are there
-        run: |
-          for f in index.html llms.txt style.css og.png favicon.svg robots.txt; do
-            test -s "site/$f" || { echo "::error::site/$f is missing"; exit 1; }
-          done
+        with:
+          fetch-depth: 0
 
-  # Split from the check so that `environment:` only ever applies to a real
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Install Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+
+      - name: Install website dependencies
+        working-directory: site
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check
+        working-directory: site
+        run: pnpm run typecheck
+
+      - name: Build
+        working-directory: site
+        run: pnpm run build
+
+      # Pull requests stop here: the build runs so a broken site fails the PR,
+      # and the artifact is only handed on when there is something to deploy.
+      - name: Upload the site
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          name: site
+          path: site/dist
+          retention-days: 1
+
+  # Split from the build so that `environment:` only ever applies to a real
   # deploy. `environment:` cannot be conditional, so leaving it on a job that
-  # also runs for pull requests would file every PR as a production deployment.
-  # This job is what puts the live URL in the repo's sidebar.
+  # also runs for pull requests would file every PR build as a production
+  # deployment. This job is what puts the live URL in the repo's sidebar.
   deploy:
     name: Deploy
-    needs: check
+    needs: build
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     environment:
       name: production
       url: https://limtui.furkankly.dev
     steps:
-      - uses: actions/checkout@v7
+      - name: Download the site
+        uses: actions/download-artifact@v8
+        with:
+          name: site
+          path: dist
 
       - name: Install Vercel CLI
         run: npm install -g vercel
 
+      # dist/vercel.json, from site/public, goes up with the pages: it is what
+      # makes every address end in a slash on the host, as the pages' own
+      # canonical links say.
       - name: Deploy to Vercel
-        run: vercel deploy --prod site --token=${{ secrets.VERCEL_TOKEN }}
+        run: vercel deploy --prod dist --token=${{ secrets.VERCEL_TOKEN }}
         env:
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}

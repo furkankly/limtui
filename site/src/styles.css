@@ -28,7 +28,6 @@ figure { margin: 2rem 0 2rem 50%; width: min(1200px, calc(100vw - 2.5rem)); tran
 figure img, figure video { display: block; width: 100%; height: auto; }
 figure.still { width: min(1000px, calc(100vw - 2.5rem)); }
 figure.wide { width: min(1440px, calc(100vw - 2.5rem)); }
-figcaption { margin-top: 0.6rem; text-align: center; font-size: 0.9rem; color: var(--muted); }
 .note { border-left: 4px solid var(--green); background: #e8f3ec; padding: 0.7rem 1rem; margin: 0 0 1rem; }
 .note.warn { border-color: #c98a12; background: #f8efdc; }
 .note p { margin: 0.2rem 0 0; }

@@ -1,0 +1,72 @@
+---
+// Every page: what a link to it unfurls as, the name across the top, and the foot.
+import "../styles.css";
+import Analytics from "../components/Analytics.astro";
+import Schema from "../components/Schema.astro";
+import { ABOUT, CARD, HOME_TITLE, REPO, SITE } from "../consts";
+
+interface Props {
+  /** What the tab says before the site's name; absent on the first page. */
+  title?: string;
+  description?: string;
+  /** False on a page a search engine should not list. */
+  index?: boolean;
+}
+const { title, description = ABOUT, index = true } = Astro.props;
+const here = Astro.url.pathname.replace(/\/?$/, "/");
+const heading = title ? `${title} · limtui` : HOME_TITLE;
+const card = title ? description : CARD;
+const canonical = new URL(here, SITE).href;
+// One sentence for the picture, said to someone who cannot see it.
+const CARD_ALT = "A terminal split in half: Claude Code on the left, and limtui showing a live Limrun iPhone on the right.";
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{heading}</title>
+    <meta name="description" content={description} />
+    <meta name="author" content="Furkan Kalaycioglu" />
+    <meta name="theme-color" content="#f5f4f0" />
+    {index ? <link rel="canonical" href={canonical} /> : <meta name="robots" content="noindex" />}
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="limtui" />
+    <meta property="og:locale" content="en_US" />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:title" content={title ? heading : "limtui"} />
+    <meta property="og:description" content={card} />
+    <meta property="og:image" content={`${SITE}/og.png`} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content={CARD_ALT} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:creator" content="@furkanklyy" />
+    <meta name="twitter:title" content={title ? heading : "limtui"} />
+    <meta name="twitter:description" content={card} />
+    <meta name="twitter:image" content={`${SITE}/og.png`} />
+    <meta name="twitter:image:alt" content={CARD_ALT} />
+    {/* The .ico is the one a search result reads off the first page; the rest are a tab, a bookmark and a home screen. */}
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-96.png" type="image/png" sizes="96x96" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    <link rel="alternate" type="text/markdown" href="/llms.txt" title="Instructions for coding agents" />
+    {index && <Schema />}
+    <Analytics />
+  </head>
+  <body>
+    <header>
+      <a class="name" href="/"><img src="/favicon.svg" alt="" width="22" height="22" />limtui</a>
+      <a href={REPO}>GitHub</a>
+    </header>
+
+    <main>
+      <slot />
+    </main>
+
+    <footer>limtui · <a href={`${REPO}/blob/main/LICENSE`}>MIT licensed</a> · not affiliated with Limrun</footer>
+  </body>
+</html>
