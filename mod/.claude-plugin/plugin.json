@@ -1,6 +1,6 @@
 {
   "name": "limtui",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Shows a cloud machine or phone live in a pane beside the conversation, and passes it your mouse and keys",
   "author": {
     "name": "Furkan Kalaycioglu",
