@@ -4,6 +4,9 @@
 //! when the view is told to stop.
 
 use std::io::Write;
+use std::sync::Once;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use ratatui::backend::CrosstermBackend;
 use ratatui::layout::Rect;
@@ -22,10 +25,109 @@ pub struct Taken {
 
 pub fn take() -> Result<Taken, String> {
     let raw = screen::Raw::enter()?;
-    Ok(Taken {
+    let taken = Taken {
         _view: screen::View::open(),
         _raw: raw,
-    })
+    };
+    end_at_once_when_asked_again();
+    Ok(taken)
+}
+
+/// Whether the view has begun to close: a stop asked from now on ends it
+/// at once.
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+/// Whether a recording is starting, running or being saved, which ending at
+/// once may lose.
+static RECORDING: AtomicBool = AtomicBool::new(false);
+
+/// The view has begun to close, as Ctrl+Q or Close have it, and may wait a
+/// while: for a recording to be saved.
+pub fn ending() {
+    ENDING.store(true, Ordering::Release);
+}
+
+/// Whether the view has a recording on its way, to say should it end at once.
+pub fn recording(on: bool) {
+    RECORDING.store(on, Ordering::Release);
+}
+
+/// How often `limtui close` is looked for, while the view closes.
+const LOOK_FOR_CLOSE: Duration = Duration::from_millis(200);
+
+/// A stop asked while the view closes, or a second one, ends it at once: a
+/// signal or `limtui close`. The first is the view's own to close as it
+/// does; a closing view that waits for a recording would hold the terminal
+/// for minutes otherwise. Watched on a thread of its own, from the first
+/// time the terminal is taken.
+fn end_at_once_when_asked_again() {
+    static WATCHING: Once = Once::new();
+    WATCHING.call_once(|| {
+        std::thread::spawn(|| {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(async {
+                let mut signals = stop_signals();
+                let mut asked = crate::shown::times_asked();
+                let mut stops = 0u32;
+                loop {
+                    let signalled = async {
+                        if signals.is_empty() {
+                            std::future::pending::<()>().await;
+                        }
+                        let each = signals.iter_mut().map(|s| Box::pin(s.recv()));
+                        futures_util::future::select_all(each).await;
+                    };
+                    let new = tokio::select! {
+                        () = signalled => 1,
+                        () = tokio::time::sleep(LOOK_FOR_CLOSE) => {
+                            let now = crate::shown::times_asked();
+                            let new = now.wrapping_sub(asked);
+                            asked = now;
+                            new
+                        }
+                    };
+                    if new == 0 {
+                        continue;
+                    }
+                    stops = stops.saturating_add(new);
+                    if ENDING.load(Ordering::Acquire) || stops >= 2 {
+                        end_at_once();
+                    }
+                    ending();
+                }
+            });
+        });
+    });
+}
+
+/// Gives the terminal back and ends the program, saying what may be lost.
+fn end_at_once() -> ! {
+    let said = if RECORDING.load(Ordering::Acquire) {
+        "limtui: closed at once, before the recording was saved: it may be lost, \
+         or still be recording on the machine"
+    } else {
+        "limtui: closed at once"
+    };
+    screen::leave_now(said, 1)
+}
+
+/// The signals that stop a view: a closed pane, window or terminal, or Ctrl+C
+/// sent to it.
+fn stop_signals() -> Vec<tokio::signal::unix::Signal> {
+    [
+        SignalKind::hangup(),
+        SignalKind::terminate(),
+        SignalKind::interrupt(),
+    ]
+    .into_iter()
+    .filter_map(|k| signal(k).ok())
+    .collect()
 }
 
 /// Reads the terminal's keys and mouse on a thread of its own, giving each
@@ -51,12 +153,11 @@ pub fn read_keys(
 /// Once the view is told to stop: a signal (a closed pane, window or
 /// terminal), or `limtui close`, maybe asked before this listened.
 pub async fn told_to_stop() {
-    let kinds = [
-        SignalKind::hangup(),
-        SignalKind::terminate(),
-        SignalKind::interrupt(),
-    ];
-    let mut signals: Vec<_> = kinds.into_iter().filter_map(|k| signal(k).ok()).collect();
+    let mut signals = stop_signals();
+    if signals.is_empty() {
+        crate::shown::asked_to_close().notified().await;
+        return;
+    }
     let each = signals.iter_mut().map(|s| Box::pin(s.recv()));
     tokio::select! {
         _ = futures_util::future::select_all(each) => {}

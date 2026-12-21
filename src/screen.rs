@@ -3,8 +3,9 @@
 
 use std::collections::VecDeque;
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
+use std::sync::{Arc, Mutex, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use libwebrtc::video_frame::{
@@ -41,8 +42,27 @@ pub fn write_through(sequence: &str) -> std::io::Result<()> {
     write(picture(sequence).as_bytes())
 }
 
+/// One of this process's own picture ids, `n` of 1 to 7: from its pid, so
+/// views in tmux panes of one terminal, which share its pictures, never
+/// take each other's. Below 2^24, the most a placeholder's colour carries.
+pub(crate) fn own_id(n: u32) -> u32 {
+    (std::process::id() % (1 << 21)) * 8 + (n & 7)
+}
+
 /// The picture's id inside tmux, where one placement is redrawn in place.
-const PLACED: u8 = 77;
+fn placed() -> u32 {
+    own_id(1)
+}
+
+/// The first of the ids frames take in turn outside tmux, each new: above
+/// every id of `own_id`, so never the mark's.
+const FIRST_FRAME: u32 = 1 << 24;
+
+/// The id of the `n`th frame drawn outside tmux: a late answer for an earlier
+/// one is never taken for it.
+fn frame_id(n: u64) -> u32 {
+    FIRST_FRAME + (n % u64::from(u32::MAX - FIRST_FRAME)) as u32
+}
 
 /// The other screen, no cursor, every mouse move, in pixels where known,
 /// pastes marked as such, and the window's coming and going.
@@ -50,8 +70,18 @@ const ENTER: &[u8] =
     b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1003h\x1b[?1006h\x1b[?1016h\x1b[?2004h\x1b[?1004h\x1b[?1016$p\x1b[>1u";
 const LEAVE: &[u8] =
     b"\x1b[<u\x1b[?1004l\x1b[?2004l\x1b[?1016l\x1b[?1006l\x1b[?1003l\x1b[?25h\x1b[?1049l";
-/// Takes every picture away.
-const CLEAR: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
+/// Takes this view's pictures away. Inside tmux, by their ids: the terminal
+/// tmux runs in shows other panes' pictures too.
+fn clear() -> String {
+    if in_tmux() {
+        [placed(), crate::logo::id()]
+            .iter()
+            .map(|id| picture(&format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\")))
+            .collect()
+    } else {
+        "\x1b_Ga=d,d=A,q=2\x1b\\".to_owned()
+    }
+}
 
 /// A terminal that has not answered by now will not.
 const ANSWER: Duration = Duration::from_millis(500);
@@ -519,6 +549,7 @@ impl Screen {
             next: None,
             again: false,
             in_flight: None,
+            last: None,
         };
         std::thread::spawn(move || painter.run(&asked));
         Ok(Self { to })
@@ -722,6 +753,8 @@ struct Painter {
     /// The frame in shared memory not yet answered for, which nobody else
     /// would remove should this end first.
     in_flight: Option<String>,
+    /// The id of the picture drawn last, taken away once the next is drawn.
+    last: Option<u32>,
 }
 
 impl Painter {
@@ -996,11 +1029,12 @@ impl Painter {
         self.in_flight = Some(name.clone());
         let moved = self.looks.window != window || self.looks.place != place;
         (self.looks.window, self.looks.place) = (window, place);
-        // Two pictures take turns, so one is always on the screen.
-        let (new, old) = if self.frames.is_multiple_of(2) {
-            (1, 2)
+        // Each frame a picture of its own, the one before taken away once it
+        // is there, so one is always on the screen.
+        let new = if self.tmux {
+            placed()
         } else {
-            (2, 1)
+            frame_id(self.frames)
         };
         let (column, row) = (place.x / cw + 1, place.y / ch + 1);
         // What was there goes: all of the terminal, or only the stage.
@@ -1024,7 +1058,7 @@ impl Painter {
                 format!(
                     "{clear}{}",
                     placeholder::cells(
-                        PLACED,
+                        new,
                         column,
                         row,
                         columns,
@@ -1036,7 +1070,7 @@ impl Painter {
                 String::new()
             };
             let send = picture(&format!(
-                "\x1b_Ga=T,U=1,t=s,f=32,s={w},v={h},S={},i={PLACED},c={},r={},q=2;{}\x1b\\",
+                "\x1b_Ga=T,U=1,t=s,f=32,s={w},v={h},S={},i={new},c={},r={},q=2;{}\x1b\\",
                 pixels.len(),
                 place.width / cw,
                 place.height / ch,
@@ -1045,10 +1079,14 @@ impl Painter {
             format!("\x1b[?2026h{send}{cells}\x1b[?2026l")
         } else {
             let clear = if moved { clear.as_str() } else { "" };
+            let old = self
+                .last
+                .map(|old| format!("\x1b_Ga=d,d=I,i={old},q=2\x1b\\"))
+                .unwrap_or_default();
             format!(
                 "\x1b[?2026h{clear}\x1b[{row};{column}H\
                  \x1b_Ga=T,t=s,f=32,s={w},v={h},S={},i={new},p=1,C=1;{}\x1b\\\
-                 \x1b_Ga=d,d=I,i={old},q=2\x1b\\\x1b[?2026l",
+                 {old}\x1b[?2026l",
                 pixels.len(),
                 base64(name.as_bytes()),
             )
@@ -1059,9 +1097,10 @@ impl Painter {
             self.in_flight = None;
             return skip(done);
         }
+        self.last = Some(new);
         self.waiting = Some(Waiting {
             name,
-            id: if self.tmux { u32::from(PLACED) } else { new },
+            id: new,
             started,
             prepared,
             done,
@@ -1196,6 +1235,16 @@ fn check_tmux() -> Result<(), String> {
             }
         ));
     }
+    // The picture's cells name it by a 24-bit colour, which tmux passes on
+    // only to a terminal it knows has them; else it sends the nearest of
+    // 256, which names no picture.
+    let features = tmux(&["display-message", "-p", "#{client_termfeatures}"]);
+    if !features.is_empty() && !features.split(',').any(|f| f == "RGB") {
+        return Err(format!(
+            "tmux passes no 24-bit colour on to {outside}, which limtui needs inside tmux: \
+             run tmux set -as terminal-features ',{outside}:RGB' and attach again"
+        ));
+    }
     Ok(())
 }
 
@@ -1238,8 +1287,18 @@ fn listen_until(end: u8, time: Duration) -> Vec<u8> {
     said
 }
 
+/// The terminal as it was before a view made it raw, while one has it.
+static RAW: Mutex<Option<libc::termios>> = Mutex::new(None);
+
+/// Whether a view's own screen is up, to be given back.
+static VIEWED: AtomicBool = AtomicBool::new(false);
+
 /// The terminal in raw mode, put back when dropped.
-pub struct Raw(libc::termios);
+pub struct Raw {
+    old: libc::termios,
+    /// Whether this is the one that took it, which gives it back.
+    first: bool,
+}
 
 impl Raw {
     pub fn enter() -> Result<Self, String> {
@@ -1252,31 +1311,64 @@ impl Raw {
             libc::cfmakeraw(&mut raw);
             libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw);
         }
-        give_back_on_panic(old);
-        Ok(Self(old))
+        let first = {
+            let mut taken = RAW.lock().unwrap_or_else(PoisonError::into_inner);
+            let first = taken.is_none();
+            if first {
+                *taken = Some(old);
+            }
+            first
+        };
+        give_back_on_panic();
+        Ok(Self { old, first })
     }
 }
 
 /// Should anything panic, the terminal is given back before the message is
 /// said, so it stays to be read, and the program ends: a view whose thread
-/// died would draw on in a terminal that is no longer its own.
-fn give_back_on_panic(old: libc::termios) {
-    let before = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let mut out = std::io::stdout();
-        let _ = out.write_all(picture(CLEAR).as_bytes());
-        let _ = out.write_all(LEAVE);
-        let _ = out.flush();
+/// died would draw on in a terminal that is no longer its own. Set once,
+/// however often the terminal is taken.
+fn give_back_on_panic() {
+    static SET: Once = Once::new();
+    SET.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            // Held till the end: nothing is drawn after the terminal is given back.
+            let mut out = std::io::stdout().lock();
+            give_back(&mut out);
+            before(info);
+            std::process::exit(101);
+        }));
+    });
+}
+
+/// Gives the terminal back, as far as it is still taken: its own screen,
+/// with this view's pictures taken away, and its mode.
+fn give_back(out: &mut impl Write) {
+    leave_screen(out);
+    let old = RAW.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(old) = old {
         unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &old) };
-        before(info);
-        std::process::exit(101);
-    }));
+    }
+}
+
+/// Ends the program now, from any thread, the terminal given back first and
+/// `said` said once it is: nothing waited for.
+pub fn leave_now(said: &str, code: i32) -> ! {
+    // Held till the end: nothing is drawn after the terminal is given back.
+    let mut out = std::io::stdout().lock();
+    give_back(&mut out);
+    eprintln!("{said}");
+    std::process::exit(code)
 }
 
 impl Drop for Raw {
     fn drop(&mut self) {
+        if self.first {
+            RAW.lock().unwrap_or_else(PoisonError::into_inner).take();
+        }
         // Discards what the terminal still says, or the shell would read it.
-        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.0) };
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.old) };
     }
 }
 
@@ -1286,14 +1378,24 @@ pub struct View;
 impl View {
     pub fn open() -> Self {
         let _ = write(ENTER);
+        VIEWED.store(true, Ordering::Release);
         Self
     }
 }
 
 impl Drop for View {
     fn drop(&mut self) {
-        let _ = write(picture(CLEAR).as_bytes());
-        let _ = write(LEAVE);
+        leave_screen(&mut std::io::stdout().lock());
+    }
+}
+
+/// Leaves the view's own screen, its pictures taken away, where it is still
+/// up: once, whoever ends first.
+fn leave_screen(out: &mut impl Write) {
+    if VIEWED.swap(false, Ordering::AcqRel) {
+        let _ = out.write_all(clear().as_bytes());
+        let _ = out.write_all(LEAVE);
+        let _ = out.flush();
     }
 }
 
@@ -1577,6 +1679,21 @@ mod tests {
         );
         assert_eq!(Turn::Upright.apply(&pixels, (2, 3)), pixels);
         assert_eq!(Turn::Quarter.shown((900, 1962)), (1962, 900));
+    }
+
+    #[test]
+    fn each_frame_is_a_picture_of_its_own_and_the_marks_is_apart() {
+        // A late answer for one frame is never taken for the next ones.
+        assert_ne!(frame_id(1), frame_id(2));
+        assert_ne!(frame_id(1), frame_id(3));
+        // It wraps far on, back to the first.
+        assert_eq!(frame_id(u64::from(u32::MAX - FIRST_FRAME)), FIRST_FRAME);
+        // This process's own ids, which a placeholder's colour carries, are
+        // below every frame's.
+        for n in 1..8 {
+            assert!(own_id(n) > 0 && own_id(n) < FIRST_FRAME);
+        }
+        assert_ne!(placed(), crate::logo::id());
     }
 
     #[test]

@@ -647,6 +647,25 @@ fn a_narrow_header_keeps_home_and_close() {
 }
 
 #[test]
+fn a_long_model_name_is_cut_and_leaves_the_buttons_their_room() {
+    let (mut console, _asked) = of(Some(Kind::Iphone), (120, 40), None);
+    console.ui.model = Some("iPhone ".repeat(40));
+    let shown = text(&drawn(&mut console, &seen()));
+    let header = shown.lines().nth(1).unwrap().to_owned();
+    assert!(header.contains('…') && header.contains('✕'), "{header}");
+    // Every button, by its glyph at least.
+    for button in buttons(&console.about, &console.ui) {
+        assert!(header.contains(button.1), "{} in {header}", button.1);
+    }
+    // Narrow, Close still.
+    let (mut console, _asked) = of(Some(Kind::Iphone), (40, 40), None);
+    console.ui.model = Some("iPhone ".repeat(40));
+    let shown = text(&drawn(&mut console, &seen()));
+    let header = shown.lines().nth(1).unwrap().to_owned();
+    assert!(header.contains('✕'), "{header}");
+}
+
+#[test]
 fn the_prompt_takes_the_keys_and_opens_a_web_address_on_a_phone() {
     let (mut console, _controls, mut asked) = wired(Kind::Iphone);
     drawn(&mut console, &seen());
@@ -782,4 +801,21 @@ fn a_dropped_file_reads_as_its_path() {
     let about = About::of(Some(Kind::Android), "android_1");
     assert!(about.installs(Path::new("/x/app-debug.apk")));
     assert!(!about.installs(Path::new("/x/notes.txt")));
+}
+
+#[test]
+fn a_save_never_takes_an_earlier_ones_place() {
+    let folder = std::env::temp_dir().join(format!("limtui-unused-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("limtui-x-20261221-120000.png");
+    assert_eq!(unused(path.clone()), path);
+    // Named once and not yet written, as a screenshot waits for a frame:
+    // the next in that second is named apart all the same.
+    assert_eq!(
+        unused(path.clone()),
+        folder.join("limtui-x-20261221-120000-2.png")
+    );
+    std::fs::write(folder.join("build.log"), "").unwrap();
+    assert_eq!(unused(folder.join("build.log")), folder.join("build-2.log"));
+    let _ = std::fs::remove_dir_all(&folder);
 }

@@ -61,13 +61,17 @@ pub fn pixels(cell: (u32, u32), columns: u16) -> (Vec<u8>, u32, u32) {
     (out, w, h)
 }
 
-/// The mark's picture id: the device's are 1 and 2, and 77 inside tmux.
-pub const ID: u8 = 78;
+/// The mark's picture id: this process's own, as the device's inside tmux
+/// is, where views in other panes show theirs in the same terminal.
+pub fn id() -> u32 {
+    crate::screen::own_id(2)
+}
 
 /// The escape sequences that hand the terminal the mark, in pieces of the
 /// size kitty takes, to be shown by `place`. Nothing is answered.
 pub fn send(cell: (u32, u32), columns: u16) -> Vec<String> {
     let (pixels, w, h) = pixels(cell, columns);
+    let id = id();
     let data = crate::screen::base64(&pixels);
     let pieces: Vec<&str> = data
         .as_bytes()
@@ -81,7 +85,7 @@ pub fn send(cell: (u32, u32), columns: u16) -> Vec<String> {
         .map(|(n, piece)| {
             let more = u8::from(n < last);
             if n == 0 {
-                format!("\x1b_Ga=t,f=32,s={w},v={h},i={ID},q=2,m={more};{piece}\x1b\\")
+                format!("\x1b_Ga=t,f=32,s={w},v={h},i={id},q=2,m={more};{piece}\x1b\\")
             } else {
                 format!("\x1b_Gm={more};{piece}\x1b\\")
             }
@@ -93,15 +97,17 @@ pub fn send(cell: (u32, u32), columns: u16) -> Vec<String> {
 /// out as placeholder cells the header draws itself, `columns` wide.
 pub fn place(column: u16, row: u16, columns: u16, tmux: bool) -> String {
     if tmux {
-        format!("\x1b_Ga=p,U=1,i={ID},p=1,c={columns},r=1,q=2\x1b\\")
+        format!("\x1b_Ga=p,U=1,i={},p=1,c={columns},r=1,q=2\x1b\\", id())
     } else {
         let (row, column) = (row + 1, column + 1);
-        format!("\x1b[{row};{column}H\x1b_Ga=p,i={ID},p=1,C=1,q=2\x1b\\")
+        format!("\x1b[{row};{column}H\x1b_Ga=p,i={},p=1,C=1,q=2\x1b\\", id())
     }
 }
 
 /// Takes the mark off the screen, keeping it to be placed again.
-pub const HIDE: &str = "\x1b_Ga=d,d=i,i=78,q=2\x1b\\";
+pub fn hide() -> String {
+    format!("\x1b_Ga=d,d=i,i={},q=2\x1b\\", id())
+}
 
 /// The text of the cells standing for the mark inside tmux, in the
 /// mark's colour: the first marked as its row's and column's first.
@@ -199,7 +205,8 @@ mod tests {
         // 3 columns of 16 by 34: 6528 bytes of pixels, 8704 in base64.
         let sent = send((16, 34), 3);
         assert_eq!(sent.len(), 3);
-        assert!(sent[0].starts_with("\x1b_Ga=t,f=32,s=48,v=34,i=78,q=2,m=1;"));
+        let id = id();
+        assert!(sent[0].starts_with(&format!("\x1b_Ga=t,f=32,s=48,v=34,i={id},q=2,m=1;")));
         assert!(sent[1].starts_with("\x1b_Gm=1;"));
         assert!(sent[2].starts_with("\x1b_Gm=0;"));
         let data: String = sent
@@ -210,18 +217,22 @@ mod tests {
         // Shown where asked, the cursor left where it was.
         assert_eq!(
             place(2, 1, 3, false),
-            "\x1b[2;3H\x1b_Ga=p,i=78,p=1,C=1,q=2\x1b\\"
+            format!("\x1b[2;3H\x1b_Ga=p,i={id},p=1,C=1,q=2\x1b\\")
         );
         // Inside tmux, over the cells that stand for it.
         assert_eq!(
             place(2, 1, 3, true),
-            "\x1b_Ga=p,U=1,i=78,p=1,c=3,r=1,q=2\x1b\\"
+            format!("\x1b_Ga=p,U=1,i={id},p=1,c=3,r=1,q=2\x1b\\")
         );
         assert_eq!(
             cells(3),
             ["\u{10EEEE}\u{305}\u{305}", "\u{10EEEE}", "\u{10EEEE}"]
         );
-        assert!(HIDE.contains(&format!("i={ID},")));
+        assert!(hide().contains(&format!("i={id},")));
+        // This process's own, below what a placeholder's colour carries,
+        // and never the device's.
+        assert!(id < 1 << 24);
+        assert_ne!(id, crate::screen::own_id(1));
     }
 
     #[test]

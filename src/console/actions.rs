@@ -13,7 +13,7 @@ pub(super) const SAVING_MOST: Duration = Duration::from_secs(300);
 /// Stops a recording, by its id, and saves it in the saves folder.
 pub(super) fn save(device: &Device, machine: &str, id: &str) -> (String, Option<PathBuf>) {
     let name = format!("limtui-{machine}-{}.mp4", journal::stamp());
-    let path = place(&name);
+    let path = unused(place(&name));
     let file = path.to_string_lossy();
     // Its own, by id: never a recording an agent started on the machine.
     // Bounded, as a close waits for it.
@@ -211,7 +211,7 @@ impl Console {
                     self.flash("error: watch an app first");
                     return;
                 };
-                let path = here.join(format!("limtui-{app}-{stamp}.log"));
+                let path = unused(here.join(format!("limtui-{app}-{stamp}.log")));
                 (
                     path.clone(),
                     side.save_output(&path),
@@ -219,7 +219,7 @@ impl Console {
                 )
             }
             Tab::Logs => {
-                let path = here.join(format!("limtui-{id}-log-{stamp}.log"));
+                let path = unused(here.join(format!("limtui-{id}-log-{stamp}.log")));
                 (
                     path.clone(),
                     side.save_logs(&path),
@@ -230,7 +230,7 @@ impl Console {
                 let Some(api) = &self.api else {
                     return;
                 };
-                let path = here.join(format!("limtui-{id}-{stamp}.har"));
+                let path = unused(here.join(format!("limtui-{id}-{stamp}.har")));
                 let count = api.requests().1.len();
                 let saved = std::fs::write(&path, api.har());
                 let said = match saved {

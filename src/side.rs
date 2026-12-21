@@ -196,8 +196,9 @@ impl Device {
         api::shell(&*self.reach()?, command)
     }
 
-    /// Runs `lim <kind> <args> --id <id>` to its end: what it printed, or why
-    /// it failed.
+    /// Runs `lim <kind> <args> --id <id> --no-daemon` to its end: what it
+    /// printed, or why it failed. Never through `lim`'s daemon, which `lim`
+    /// starts on first use and leaves running after the view.
     pub fn run(&self, args: &[&str]) -> Result<String, String> {
         self.run_within(args, None)
     }
@@ -206,7 +207,7 @@ impl Device {
     pub fn run_within(&self, args: &[&str], wait: Option<Duration>) -> Result<String, String> {
         let mut all = vec![self.kind.lim()];
         all.extend(args.iter().take_while(|a| **a != "--"));
-        all.extend(["--id", self.id.as_str()]);
+        all.extend(["--id", self.id.as_str(), "--no-daemon"]);
         all.extend(args.iter().skip_while(|a| **a != "--"));
         crate::lim::run(&all, wait).map_err(|failed| match failed {
             Failed::Said(said) => {

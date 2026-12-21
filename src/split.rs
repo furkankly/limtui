@@ -186,16 +186,34 @@ impl Terminal {
         cwd: &str,
         program: &[String],
     ) -> Result<String, String> {
+        let mut argv = self.command(to, share, cwd, program)?;
         if let Self::Kitty { window } = self {
-            // vsplit and hsplit are the splits layout's alone: in the tab
-            // that holds this window, not whichever is in front.
-            let tab = format!("window_id:{window}");
-            let _ = run(
-                &words(&["kitten", "@", "goto-layout", "--match", &tab, "splits"])
-                    .collect::<Vec<_>>(),
-            );
+            // The person's layout is theirs, never changed: vsplit and hsplit
+            // are the splits layout's alone, and another layout places the
+            // new window as it places any.
+            let ls = run(&words(&["kitten", "@", "ls"]).collect::<Vec<_>>()).ok();
+            let layout = ls
+                .and_then(|ls| serde_json::from_str(&ls).ok())
+                .and_then(|ls| kitty_layout(&ls, window));
+            match layout.as_deref() {
+                None | Some("splits") => {}
+                Some("stack") => {
+                    return Err(
+                        "kitty's tab is in its stack layout, which shows one window \
+                                at a time: switch it to another, as splits, to see limtui beside"
+                            .into(),
+                    );
+                }
+                Some(_) => {
+                    for word in &mut argv {
+                        if word.starts_with("--location=") {
+                            *word = "--location=after".into();
+                        }
+                    }
+                }
+            }
         }
-        let said = run(&self.command(to, share, cwd, program)?)?;
+        let said = run(&argv)?;
         Ok(match self {
             Self::Rex { .. } => serde_json::from_str::<serde_json::Value>(&said)
                 .ok()
@@ -286,12 +304,12 @@ impl Place {
         let said = String::from_utf8_lossy(&out.stdout);
         let json = || serde_json::from_str::<serde_json::Value>(&said).ok();
         Some(match self.terminal.as_str() {
+            // A block Rex lists lives, placed in a window or not: one taken
+            // out of its window may be put back. A closed one is not listed.
             "rex" => json().is_some_and(|v| {
-                v["blocks"].as_array().is_some_and(|blocks| {
-                    blocks
-                        .iter()
-                        .any(|b| b["block_id"] == pane && b["placement"] == "placed")
-                })
+                v["blocks"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|b| b["block_id"] == pane))
             }),
             "tmux" => said.trim() == pane,
             "wezterm" => json().is_some_and(|v| {
@@ -304,6 +322,21 @@ impl Place {
             _ => true,
         })
     }
+}
+
+/// The layout of the kitty tab that holds `window`, from `kitten @ ls`.
+fn kitty_layout(ls: &serde_json::Value, window: &str) -> Option<String> {
+    let window: u64 = window.parse().ok()?;
+    ls.as_array()?
+        .iter()
+        .flat_map(|os_window| os_window["tabs"].as_array().into_iter().flatten())
+        .find(|tab| {
+            tab["windows"]
+                .as_array()
+                .is_some_and(|ws| ws.iter().any(|w| w["id"].as_u64() == Some(window)))
+        })
+        .and_then(|tab| tab["layout"].as_str())
+        .map(str::to_owned)
 }
 
 fn words<'a>(list: &'a [&'a str]) -> impl Iterator<Item = String> + 'a {
@@ -443,5 +476,19 @@ mod tests {
             "kitten @ launch --location=vsplit --keep-focus --type=window --next-to id:2 --bias 40 --cwd /w -- /bin/limtui demo"
         );
         assert!(line(Terminal::Kitty { window: "2".into() }, Direction::Up).is_err());
+    }
+
+    #[test]
+    fn kittys_layout_is_the_tab_of_the_window_split() {
+        let ls = serde_json::json!([{
+            "tabs": [
+                {"layout": "stack", "windows": [{"id": 1}]},
+                {"layout": "tall", "windows": [{"id": 3}, {"id": 2}]},
+            ]
+        }]);
+        assert_eq!(kitty_layout(&ls, "2").as_deref(), Some("tall"));
+        assert_eq!(kitty_layout(&ls, "1").as_deref(), Some("stack"));
+        assert_eq!(kitty_layout(&ls, "9"), None);
+        assert_eq!(kitty_layout(&ls, "x"), None);
     }
 }

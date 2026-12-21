@@ -308,18 +308,27 @@ pub const MARKS: [char; 297] = [
 /// The cell that stands for the picture.
 pub const CELL: char = '\u{10EEEE}';
 
-/// The text that lays out a picture of `id` (below 256) over `columns` by
+/// The colour that names picture `id` (below 2^24) to the terminal, as a
+/// 24-bit colour: room for ids of every process, where 256 colours would
+/// hold few. tmux passes it on as it is where the terminal it runs in says
+/// it has 24-bit colour, as Ghostty, kitty and Rex do.
+pub fn colour(id: u32) -> (u8, u8, u8) {
+    ((id >> 16) as u8, (id >> 8) as u8, id as u8)
+}
+
+/// The text that lays out a picture of `id` (below 2^24) over `columns` by
 /// `rows` cells from the 1-based `column` and `row`, on `background`: the
 /// terminal draws it through where the picture is clear, as round a phone.
 pub fn cells(
-    id: u8,
+    id: u32,
     column: u32,
     row: u32,
     columns: u32,
     rows: u32,
     background: Option<(u8, u8, u8)>,
 ) -> String {
-    let mut text = format!("\x1b[38;5;{id}m");
+    let (r, g, b) = colour(id);
+    let mut text = format!("\x1b[38;2;{r};{g};{b}m");
     if let Some((r, g, b)) = background {
         text += &format!("\x1b[48;2;{r};{g};{b}m");
     }
@@ -344,13 +353,15 @@ mod tests {
         let text = cells(7, 3, 2, 2, 2, None);
         assert_eq!(
             text,
-            "\x1b[38;5;7m\x1b[2;3H\u{10EEEE}\u{305}\u{305}\u{10EEEE}\x1b[3;3H\u{10EEEE}\u{30D}\u{305}\u{10EEEE}\x1b[39;49m"
+            "\x1b[38;2;0;0;7m\x1b[2;3H\u{10EEEE}\u{305}\u{305}\u{10EEEE}\x1b[3;3H\u{10EEEE}\u{30D}\u{305}\u{10EEEE}\x1b[39;49m"
         );
         // On the console's stage, the stage's colour shows round the picture.
         assert!(
             cells(7, 3, 2, 2, 2, Some((1, 2, 3)))
-                .starts_with("\x1b[38;5;7m\x1b[48;2;1;2;3m\x1b[2;3H")
+                .starts_with("\x1b[38;2;0;0;7m\x1b[48;2;1;2;3m\x1b[2;3H")
         );
+        // An id past 255 in all three of its bytes.
+        assert!(cells(0x0A_0B_0C, 1, 1, 1, 1, None).starts_with("\x1b[38;2;10;11;12m"));
         assert_eq!(MARKS[2], '\u{30E}');
     }
 }

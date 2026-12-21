@@ -11,7 +11,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -151,6 +151,10 @@ impl Drop for Entry {
 /// Whether `close` asked this view to close.
 static CLOSING: AtomicBool = AtomicBool::new(false);
 
+/// How many times `close` asked: once more while the view closes ends it
+/// at once.
+static ASKED: AtomicU32 = AtomicU32::new(0);
+
 /// Wakes the view once `close` asks it to close, however long after.
 pub fn asked_to_close() -> &'static Notify {
     static ASKED: OnceLock<Notify> = OnceLock::new();
@@ -160,6 +164,11 @@ pub fn asked_to_close() -> &'static Notify {
 /// Whether `close` asked this view to close, for what waits without a runtime.
 pub fn closing() -> bool {
     CLOSING.load(Ordering::Acquire)
+}
+
+/// How many times `close` asked this view to close.
+pub fn times_asked() -> u32 {
+    ASKED.load(Ordering::Acquire)
 }
 
 /// Answers one asker: what this view shows, or, asked to close, closes it
@@ -181,6 +190,7 @@ fn answer(asker: UnixStream, known: &Value) {
             // Kept till the view listens for it: asked while it starts, it
             // starts and ends at once, and gives the terminal back.
             CLOSING.store(true, Ordering::Release);
+            ASKED.fetch_add(1, Ordering::AcqRel);
             asked_to_close().notify_one();
         }
         _ => {}

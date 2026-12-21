@@ -950,7 +950,11 @@ fn act(s: &mut Seen, drawn: &Drawn, hit: Hit) -> bool {
             let Some((n, build)) = numbered(s) else {
                 return false;
             };
-            let path = desktop::place(&format!("limtui-{}-{}.log", drawn.machine, build.id));
+            // An earlier save of it is kept: this one is named apart.
+            let path = crate::console::unused(desktop::place(&format!(
+                "limtui-{}-{}.log",
+                drawn.machine, build.id
+            )));
             let mut text = build.log.join("\n");
             text.push('\n');
             if let Err(e) = std::fs::write(&path, text) {
@@ -1214,10 +1218,68 @@ fn edit(path: &Path, line: u32) -> String {
             }
         }
     }
-    match desktop::open_here(&Opens::File(path.to_owned())) {
+    match open_as_text(path) {
         Ok(()) => format!("Opened {shown} (set $EDITOR to open it at line {line})"),
         Err(e) => format!("error: could not open {shown}: {e}"),
     }
+}
+
+/// Kinds of file a double click runs, installs or follows rather than shows.
+const RUN_BY_A_CLICK: [&str; 22] = [
+    "app",
+    "command",
+    "tool",
+    "pkg",
+    "mpkg",
+    "dmg",
+    "fileloc",
+    "terminal",
+    "webloc",
+    "inetloc",
+    "url",
+    "desktop",
+    "sh",
+    "bash",
+    "zsh",
+    "csh",
+    "workflow",
+    "scpt",
+    "scptd",
+    "applescript",
+    "prefPane",
+    "jar",
+];
+
+/// Opens a file the build named as text, never run: in the text editor on a
+/// Mac, which `open -t` uses whatever the file is; elsewhere only a plain
+/// file of no kind a double click runs, nor marked to be run.
+fn open_as_text(path: &Path) -> Result<(), String> {
+    let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err("it is no file".into());
+    }
+    if cfg!(target_os = "macos") {
+        let mut child = Command::new("open")
+            .arg("-t")
+            .arg(path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        std::thread::spawn(move || child.wait());
+        return Ok(());
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let kind = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let runs = RUN_BY_A_CLICK.iter().any(|k| k.eq_ignore_ascii_case(&kind));
+    if runs || meta.permissions().mode() & 0o111 != 0 {
+        return Err("it could run if opened: set $EDITOR to open it".into());
+    }
+    desktop::open_here(&Opens::File(path.to_owned())).map_err(|e| e.to_string())
 }
 
 /// The machine's record, from `lim`, once: it holds the token.

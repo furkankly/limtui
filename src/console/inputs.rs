@@ -140,7 +140,7 @@ impl Console {
             Some(Hit::Close) => return Chrome::Quit,
             Some(Hit::Screenshot) => {
                 let name = format!("limtui-{}-{}.png", self.about.id, journal::stamp());
-                self.screen.screenshot(place(&name));
+                self.screen.screenshot(unused(place(&name)));
             }
             Some(Hit::Inspector) => ui.inspector = Some(ui.parts.inspector.width == 0),
             Some(Hit::Tab(tab)) => {

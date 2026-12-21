@@ -270,6 +270,10 @@ impl Brand {
     }
 }
 
+/// The fewest characters of the device's name kept where the buttons want
+/// its room: less-wanted buttons give way first.
+const NAME_LEAST: u16 = 20;
+
 /// The name, and what parts it from the machine's.
 pub(super) const NAMED: &str = "limtui  │  ";
 
@@ -320,17 +324,26 @@ pub(super) fn header(
         (_, true) => (RUNNING, "Running"),
         (_, false) => (WAITING, "Connecting"),
     };
-    let name = Line::from(vec![
-        Span::styled(
-            ui.model.as_deref().unwrap_or(about.name),
-            Style::new().fg(TEXT).add_modifier(Modifier::BOLD),
-        ),
+    let icons = buttons(about, ui);
+    // The device's name, cut where it would leave no room for every button
+    // by its glyph, down to NAME_LEAST; never so long that Close gives way.
+    let state = Line::from(vec![
         Span::styled("  ● ", Style::new().fg(dot)),
         Span::styled(word, Style::new().fg(MUTED)),
     ]);
+    let beside = line.width.saturating_sub(state.width() as u16 + 2);
+    let named_most = beside
+        .saturating_sub(icons.len() as u16 * 4)
+        .max(NAME_LEAST)
+        .min(beside.saturating_sub(4))
+        .max(1);
+    let mut name = Line::from(Span::styled(
+        cut(ui.model.as_deref().unwrap_or(about.name), named_most.into()),
+        Style::new().fg(TEXT).add_modifier(Modifier::BOLD),
+    ));
+    name.spans.extend(state.spans);
     // limtui named first, where that leaves every button and its name as
     // they would be without it.
-    let icons = buttons(about, ui);
     let room_for = |line: Rect| line.width.saturating_sub(name.width() as u16 + 2);
     let without = fitting(icons.clone(), room_for(line));
     let fits = |brand: &Brand| {
@@ -355,11 +368,13 @@ pub(super) fn header(
             let at = Rect::new(line.x, line.y, columns, 1);
             // Inside tmux, the cells that stand for it are the header's own.
             if ui.tmux {
+                let (r, g, b) = crate::placeholder::colour(logo::id());
+                let mark_colour = Color::Rgb(r, g, b);
                 let buffer = f.buffer_mut();
                 for (n, text) in logo::cells(columns).iter().enumerate() {
                     buffer[(at.x + n as u16, at.y)]
                         .set_symbol(text)
-                        .set_fg(Color::Indexed(logo::ID));
+                        .set_fg(mark_colour);
                 }
             }
             mark = Some(at);

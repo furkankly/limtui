@@ -584,8 +584,10 @@ impl Console {
 
     /// Whether a recording is starting or being saved: a close waits for it,
     /// so it is never stopped twice, nor left to start after the view is
-    /// gone.
+    /// gone. Asked as the view closes, which it marks: a stop asked while it
+    /// waits ends the view at once.
     pub fn recorder_busy(&self) -> bool {
+        tui::ending();
         self.ui.recorder_busy
     }
 
@@ -593,6 +595,8 @@ impl Console {
     /// saved first, as Record would: a recording left running could not be
     /// stopped by a later view. What became of it, to say.
     pub fn stop(&mut self) -> Option<String> {
+        // Saving may take minutes: a stop asked meanwhile ends the view at once.
+        tui::ending();
         let device = self.side.as_ref().map(Side::device);
         let saved = device.and_then(|device| {
             if self.ui.recorder_busy {
@@ -860,6 +864,8 @@ impl Console {
     /// A turn of the view's loop: draws what changed, each second's numbers,
     /// and the terminal's new size.
     pub fn tick(&mut self) {
+        // Said should the view end at once while it closes.
+        tui::recording(self.ui.recording.is_some() || self.ui.recorder_busy);
         let Some(mut terminal) = self.terminal.take() else {
             return;
         };
@@ -1057,8 +1063,32 @@ impl Console {
                 let place = logo::place(at.x, at.y, at.width, self.ui.tmux);
                 self.screen.write_through(&place);
             }
-            None => self.screen.write_through(logo::HIDE),
+            None => self.screen.write_through(&logo::hide()),
         }
         self.marked = now;
     }
+}
+
+/// `path`, or, where a file is there already or this program named it
+/// before, the same with `-2`, `-3`… before its extension: no save takes an
+/// earlier one's place, though two are asked for in one second.
+pub(crate) fn unused(path: PathBuf) -> PathBuf {
+    static NAMED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    let mut named = NAMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let taken = |p: &PathBuf| p.exists() || named.contains(p);
+    let mut found = path.clone();
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let mut n = 1;
+    while taken(&found) {
+        n += 1;
+        found = path.with_file_name(format!("{stem}-{n}{extension}"));
+    }
+    named.push(found.clone());
+    found
 }
