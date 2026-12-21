@@ -43,13 +43,33 @@
         use it, or use it yourself with the mouse and keyboard.
       </p>
 
-      <figure>
+      <figure class="still">
         <img
           src="/limtui.png"
           width="2540"
           height="1284"
           alt="A terminal split in half: on the left Claude Code, asked only to start an iPhone, starts one on Limrun; on the right limtui shows that iPhone live on its Home screen, with its buttons above it and Limrun's inspector beside it."
         />
+      </figure>
+
+      <figure id="demo" class="wide">
+        <video
+          src="/demo.mp4"
+          poster="/demo.jpg"
+          width="1920"
+          height="970"
+          autoplay
+          muted
+          loop
+          playsinline
+          controls
+          preload="metadata"
+          aria-label="Two panes side by side: on the left Claude Code on a Mac asks to draw a login-flow graph on a Limrun Windows machine; on the right limtui shows that machine, where the request is typed into Claude Code and a graph is drawn; then the person types /graph on Windows and the graph opens as a canvas."
+        ></video>
+        <figcaption>
+          Claude Code on a Mac drives a Windows instance shown in limtui, then the person at the
+          terminal takes over. Turn the sound on for the music.
+        </figcaption>
       </figure>
 
       <div class="note">
