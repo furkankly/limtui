@@ -1,0 +1,104 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Publishes to crates.io, tags, and cuts the GitHub release. With
+  # `release_always = false` in release-plz.toml this only acts on a merged
+  # release PR; every other push to main is a no-op.
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+      # Trusted publishing: crates.io authenticates this workflow by its GitHub
+      # OIDC identity and issues a credential that lives for the run, so no
+      # long-lived registry token exists to store or rotate. Requires the crate
+      # to be registered for trusted publishing on crates.io against this
+      # repository and this workflow filename.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # git-cliff walks the whole history to build the changelog.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+
+  # Opens (and keeps updating) the PR that carries the version bump and the
+  # changelog entry. Merging it is what the job above acts on.
+  release-pr:
+    name: Release PR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    # Never cancel in progress: a half-written release PR is worse than a slow
+    # one, and these runs are cheap.
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - name: Run release-plz
+        id: release-plz
+        uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          # A PAT rather than the default GITHUB_TOKEN: pull requests opened
+          # with GITHUB_TOKEN do not trigger workflows, so the release PR would
+          # sit there with no CI run on the very commit about to be published.
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      # release-plz bumps Cargo.toml and knows nothing of the mod, which ships
+      # as the same version and says so in its manifest. CI's
+      # `scripts/mod-version --check` refuses a mod that says another, so every
+      # release PR would fail it. Move the mod on the release branch instead.
+      # release-plz rewrites that branch on every run, which is fine: this step
+      # runs again right after it does.
+      - name: Give the mod the release's version
+        env:
+          PR: ${{ steps.release-plz.outputs.pr }}
+          # The same PAT: a push with the default token would not trigger CI on
+          # the release PR either.
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: |
+          set -euo pipefail
+          branch=$(jq -r '.head_branch // empty' <<<"${PR:-}")
+          if [[ -z "$branch" ]]; then
+            echo "no release PR this run; nothing to move"
+            exit 0
+          fi
+          # The checkout keeps no credentials, so the token reads the branch
+          # as it writes it: a fetch from `origin` only works while anyone may
+          # read the repository.
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git fetch "$remote" "$branch"
+          git checkout -B "$branch" FETCH_HEAD
+          scripts/mod-version --write
+          if git diff --quiet -- mod; then
+            echo "the mod already says the release's version; nothing to commit"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(mod): give the mod the release's version" -- mod
+          git push "$remote" "HEAD:${branch}"

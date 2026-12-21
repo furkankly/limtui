@@ -1,0 +1,161 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+# A second push to the same PR cancels the first. `github.run_id` as the
+# fallback keeps pushes to main from cancelling each other.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+  # libwebrtc is C++ built against the system's toolchain, so the lints run
+  # where limtui is used: macOS.
+  clippy:
+    name: Clippy
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Lint
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+  # macOS is where limtui is tested; Linux builds and is released untested.
+  # The tests check limtui's runs against the specs in spec/ as well.
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install libwebrtc's build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglib2.0-dev libclang-dev pkg-config libjpeg-turbo8-dev clang
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests
+        run: cargo test --locked
+
+  msrv:
+    name: MSRV
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read rust-version from Cargo.toml
+        id: msrv
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "limtui") | .rust_version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Install Rust ${{ steps.msrv.outputs.version }}
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Check
+        run: cargo check --locked
+
+  # Every model in spec/ is checked whole, the models of how limtui was before
+  # included: each must break where its `expect` says. `cargo test` checks
+  # only limtui's runs against the models it follows.
+  specs:
+    name: Specs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install spock
+        run: cargo install spock-cli --version 0.18.0 --locked
+      - name: Check every model
+        run: spock check spec/
+
+  # The mod is TypeScript that Claude Code loads as it is, so there is nothing
+  # to build: its manifest is read as Claude Code reads it, and its hooks are
+  # run with the host and the engine both mocked. `claude plugin test` needs
+  # no sign-in and no network. tsc is not run here: it reads the API types
+  # Claude Code writes beside a mod it loads in a signed-in session.
+  mod:
+    name: Mod
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Install Claude Code
+        run: npm install -g @anthropic-ai/claude-code@latest
+      - name: Validate the plugin
+        run: claude plugin validate mod
+      - name: Test the hooks
+        run: claude plugin test mod
+      # The binary and the mod ship as one version, and the mod's manifest
+      # says which: a release has to move it with Cargo.toml.
+      - name: Check the mod's version is the crate's
+        run: scripts/mod-version --check
+
+  typos:
+    name: Typos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: crate-ci/typos@master
+
+  # cliff.toml sets filter_unconventional = true: a commit that does not parse
+  # as a conventional commit is silently dropped from the changelog. This job is
+  # what keeps that from happening quietly.
+  commits:
+    name: Lint commits
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: crate-ci/committed@v1.1.12
+        with:
+          args: "-vv"
+          commits: ${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}
+
+  # `include` in Cargo.toml is an allow-list: the crate takes the sources and
+  # the frames drawn into the binary, and leaves out the specs, the mod and the
+  # site. Packaging on every PR proves the tarball still builds on its own.
+  package:
+    name: Package
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify the published tarball
+        run: cargo publish --dry-run --locked

@@ -1,0 +1,55 @@
+name: Website
+
+# The site is site/ as it is: plain pages, nothing to build. Pull requests
+# check that the pages are there; main deploys them.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - ".github/workflows/website.yml"
+  pull_request:
+    paths:
+      - "site/**"
+      - ".github/workflows/website.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: website-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the pages are there
+        run: |
+          for f in index.html llms.txt style.css og.png favicon.svg robots.txt; do
+            test -s "site/$f" || { echo "::error::site/$f is missing"; exit 1; }
+          done
+
+  # Split from the check so that `environment:` only ever applies to a real
+  # deploy. `environment:` cannot be conditional, so leaving it on a job that
+  # also runs for pull requests would file every PR as a production deployment.
+  # This job is what puts the live URL in the repo's sidebar.
+  deploy:
+    name: Deploy
+    needs: check
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://limtui.furkankly.dev
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Vercel CLI
+        run: npm install -g vercel
+
+      - name: Deploy to Vercel
+        run: vercel deploy --prod site --token=${{ secrets.VERCEL_TOKEN }}
+        env:
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}

@@ -3,9 +3,17 @@ name = "limtui"
 version = "0.0.1"
 edition = "2024"
 rust-version = "1.95"
+authors = ["Furkan Kalaycioglu <furkankalaycioglu12@gmail.com>"]
 description = "See and use a cloud machine or phone from your terminal, beside your agent"
 license = "MIT"
-publish = false
+repository = "https://github.com/furkankly/limtui"
+homepage = "https://limtui.furkankly.dev"
+readme = "README.md"
+keywords = ["limrun", "simulator", "emulator", "terminal", "claude-code"]
+categories = ["command-line-utilities", "development-tools"]
+# The frames are drawn into the binary; the specs, the plugin and the site
+# are the repository's.
+include = ["/src/**/*.rs", "/assets/frames/**", "/README.md", "/LICENSE"]
 
 [dependencies]
 futures-util = "0.3"

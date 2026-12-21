@@ -1,0 +1,14 @@
+# configuration for https://github.com/crate-ci/typos
+
+[default]
+# Unicode escapes, such as the placeholder's diacritics \u{2DED}.
+extend-ignore-re = ["\\\\u\\{[0-9A-Fa-f]+\\}"]
+
+[default.extend-words]
+# The dictionary reads it as a misspelling of "ratatouille". It is the library
+# limtui draws its console with.
+ratatui = "ratatui"
+
+[files]
+# Limrun's frames and the pictures are binary; the frames' JSON is generated.
+extend-exclude = ["assets/**", "site/*.png"]

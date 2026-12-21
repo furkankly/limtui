@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# limtui and its mod carry one version number, the crate's, and the mod says
+# so in its manifest. Cargo.toml is the one a release bumps.
+#
+#   scripts/mod-version --check   fails when the manifest differs from Cargo.toml
+#   scripts/mod-version --write   sets the manifest to Cargo.toml's
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+version=$(sed -nE 's/^version = "(.+)"$/\1/p' Cargo.toml | head -1)
+manifest=mod/.claude-plugin/plugin.json
+
+case "${1:-}" in
+  --write)
+    sed -i.bak -E "s/^(  \"version\": \")[^\"]+/\1${version}/" "$manifest"
+    rm -f "$manifest.bak"
+    ;;
+  --check) ;;
+  *)
+    echo "usage: scripts/mod-version --check|--write" >&2
+    exit 2
+    ;;
+esac
+
+in_manifest=$(sed -nE 's/^  "version": "([^"]+)".*/\1/p' "$manifest")
+if [[ "$in_manifest" != "$version" ]]; then
+  echo "the crate is $version and $manifest says ${in_manifest:-nothing}" >&2
+  echo "run scripts/mod-version --write" >&2
+  exit 1
+fi
+echo "limtui and its mod are both $version"

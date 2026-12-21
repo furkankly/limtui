@@ -1,0 +1,74 @@
+name: Marketplace
+
+# The mod is installed from furkankly/claude-plugins, whose entry for it names a
+# tag of this repository. It names a tag and not the branch so that nobody is
+# handed a mod newer than the limtui they can install: main's mod may already
+# speak lines only main's limtui answers. A release moves that tag here, after
+# release-plz has made it, so the entry never names a tag that is not there.
+# The first release adds the entry.
+on:
+  release:
+    types: [published]
+  # Point the entry at an existing tag again without a release.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag the marketplace should install the mod from"
+        required: true
+
+jobs:
+  pin:
+    name: Pin the mod to the release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the marketplace
+        uses: actions/checkout@v7
+        with:
+          repository: furkankly/claude-plugins
+          # A token that can push to furkankly/claude-plugins; the built-in one
+          # only reaches this repository.
+          token: ${{ secrets.GH_TOKEN }}
+
+      - name: Name the release's tag
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          file=.claude-plugin/marketplace.json
+          jq --arg tag "$TAG" '
+            def entry: {
+              name: "limtui",
+              source: {
+                source: "git-subdir",
+                url: "https://github.com/furkankly/limtui.git",
+                path: "mod",
+                ref: $tag
+              },
+              description: "Shows a Limrun cloud machine or phone live in a pane beside the conversation, and passes it your mouse and keys",
+              homepage: "https://limtui.furkankly.dev",
+              repository: "https://github.com/furkankly/limtui",
+              license: "MIT",
+              keywords: ["limrun", "simulator", "iphone", "android", "remote desktop"]
+            };
+            if any(.plugins[]; .name == "limtui")
+            then (.plugins[] | select(.name == "limtui") | .source.ref) = $tag
+            else .plugins += [entry]
+            end' "$file" > "$file.new"
+          mv "$file.new" "$file"
+
+      - name: Commit and push
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .claude-plugin/marketplace.json
+          # A re-run for the same tag changes nothing; committing nothing is
+          # the correct outcome, not a failure.
+          if git diff --quiet --cached; then
+            echo "the marketplace already installs limtui from ${TAG}"
+          else
+            git commit -m "chore(limtui): install the mod from ${TAG}"
+            git push
+          fi

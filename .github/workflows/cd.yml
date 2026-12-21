@@ -1,0 +1,200 @@
+name: CD
+
+# release-plz cuts the GitHub release; this builds the binaries for it. The
+# release is created with a PAT rather than the built-in GITHUB_TOKEN, which is
+# what allows it to trigger this workflow at all.
+on:
+  release:
+    types: [published]
+  # Re-run the asset and formula steps for an existing tag without republishing.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build assets for"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  upload-assets:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # libwebrtc comes prebuilt for glibc, not musl, so each Linux binary
+          # is built on a runner of its own architecture.
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          # Both on an Intel machine, the Apple-silicon binary cross-compiled
+          # there: `macos-latest` is Apple silicon, and a job asking for one
+          # has waited fifteen minutes and been cancelled unstarted, where the
+          # Intel pool hands a machine out at once.
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-15-intel
+
+    steps:
+      # The release tag, not the branch: the binaries have to come from exactly
+      # the commit that was published.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      # release-plz.toml sets the tag to `v1.2.3`; an optional package prefix is
+      # stripped as well, in case that is ever left to its default.
+      - name: Get the version from the release tag
+        shell: bash
+        run: echo "RELEASE_VERSION=$(echo "$TAG" | sed -E 's/^(limtui-)?v//')" >> $GITHUB_ENV
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - name: Install libwebrtc's build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglib2.0-dev libclang-dev pkg-config libjpeg-turbo8-dev clang
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build the binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Prepare the archive
+        run: |
+          archive="limtui-${{ env.RELEASE_VERSION }}-${{ matrix.target }}"
+          echo "ARCHIVE=$archive" >> $GITHUB_ENV
+          mkdir "$archive"
+          cp "target/${{ matrix.target }}/release/limtui" "$archive/"
+          # CHANGELOG.md is in the tree because release-plz committed it.
+          cp README.md LICENSE CHANGELOG.md "$archive/"
+
+      - name: Import the GPG key
+        uses: crazy-max/ghaction-import-gpg@v7
+        with:
+          gpg_private_key: ${{ secrets.GPG_RELEASE_KEY }}
+          passphrase: ${{ secrets.GPG_PASSPHRASE }}
+
+      - name: Create the tarball and sign it
+        run: |
+          tar czf "${{ env.ARCHIVE }}.tar.gz" "${{ env.ARCHIVE }}"
+          shasum -a 512 "${{ env.ARCHIVE }}.tar.gz" > "${{ env.ARCHIVE }}.tar.gz.sha512"
+          gpg --detach-sign --armor "${{ env.ARCHIVE }}.tar.gz"
+
+      - name: Attach the assets to the release
+        uses: svenstaro/upload-release-action@v2
+        with:
+          file: limtui-${{ env.RELEASE_VERSION }}-${{ matrix.target }}*
+          file_glob: true
+          overwrite: true
+          tag: ${{ github.event.release.tag_name || inputs.tag }}
+          repo_token: ${{ secrets.GH_TOKEN }}
+
+  # The formula is rendered whole rather than bumped in place: it carries one
+  # url + sha256 per platform, and the bump actions only understand a formula
+  # with a single pair. Rendering also means the tap needs no formula seeded by
+  # hand before the first release.
+  update-homebrew-formula:
+    name: Update the Homebrew formula
+    needs: upload-assets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tap
+        uses: actions/checkout@v7
+        with:
+          repository: furkankly/homebrew-tap
+          token: ${{ secrets.TAP_TOKEN }}
+
+      - name: Render the formula
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          # Matches the version parsing in the build job above.
+          VERSION="$(echo "$TAG" | sed -E 's/^(limtui-)?v//')"
+          base="https://github.com/furkankly/limtui/releases/download/${TAG}"
+
+          # Four platforms means four checksums. The published assets are the
+          # source of truth for them, so they are hashed as downloaded rather
+          # than carried over from the build jobs.
+          sha() {
+            curl -fsSL "${base}/limtui-${VERSION}-$1.tar.gz" | sha256sum | cut -d' ' -f1
+          }
+          macos_arm=$(sha aarch64-apple-darwin)
+          macos_intel=$(sha x86_64-apple-darwin)
+          linux_arm=$(sha aarch64-unknown-linux-gnu)
+          linux_intel=$(sha x86_64-unknown-linux-gnu)
+
+          mkdir -p Formula
+          cat > Formula/limtui.rb <<EOF
+          class Limtui < Formula
+            desc "See and use a Limrun cloud machine or phone from your terminal"
+            homepage "https://limtui.furkankly.dev"
+            version "${VERSION}"
+            license "MIT"
+
+            on_macos do
+              on_arm do
+                url "${base}/limtui-${VERSION}-aarch64-apple-darwin.tar.gz"
+                sha256 "${macos_arm}"
+              end
+              on_intel do
+                url "${base}/limtui-${VERSION}-x86_64-apple-darwin.tar.gz"
+                sha256 "${macos_intel}"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "${base}/limtui-${VERSION}-aarch64-unknown-linux-gnu.tar.gz"
+                sha256 "${linux_arm}"
+              end
+              on_intel do
+                url "${base}/limtui-${VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+                sha256 "${linux_intel}"
+              end
+            end
+
+            def install
+              bin.install "limtui"
+            end
+
+            test do
+              system "#{bin}/limtui", "--version"
+            end
+          end
+          EOF
+
+      - name: Commit and push
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # Each run: block is its own shell, so VERSION does not carry over.
+          VERSION="$(echo "$TAG" | sed -E 's/^(limtui-)?v//')"
+          git add Formula/limtui.rb
+          # A re-run of the same release renders an identical formula; committing
+          # nothing is the correct outcome, not a failure.
+          if git diff --quiet --cached; then
+            echo "formula already up to date"
+          else
+            git commit -m "limtui ${VERSION}"
+            git push
+          fi
