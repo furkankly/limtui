@@ -48,16 +48,15 @@ Usage:
                       the one an agent here uses
   limtui open <id>    Show a machine by its id. A build machine's (xcode_…,
                       gradle_…) lists its builds, each with how it ended, and
-                      shows the chosen one's log: / finds, e goes to the
-                      next error, a click on an error opens its file at its
-                      line in $EDITOR, c copies, s saves and opens it in less
+                      shows the chosen one's log (its keys are below)
   limtui demo         A test screen made on this computer, to check that this
                       terminal can show limtui. Needs no Limrun machine
   limtui close [<id>] Close the views of a machine, or all; it runs on
+  limtui help         This text
 
 Machines are started and deleted with Limrun's lim (lim ios create, lim ios
 delete, and so on for android, windows and macos), or by an agent through
-Limrun's skills.
+Limrun's skills. limtui needs lim 0.84 or newer, logged in.
 
 Options:
   --split right|left|down|up
@@ -69,29 +68,47 @@ Options:
               text and each frame by name, and read the mouse and keys from
               stdin (the Claude Code plugin's pane does)
   --plain     The picture alone, without Limrun's console around it
+  -h, --help  This text
+  -V, --version
+              limtui's version
 
-It draws in a terminal that shows pictures the way kitty does: Ghostty,
-kitty and Rex do. Inside tmux it draws through to the terminal tmux runs in,
-once tmux allows it: tmux set -g allow-passthrough on.
+It draws in a terminal that shows pictures the way kitty does, on this
+computer and not over SSH: Ghostty, kitty and Rex do, and WezTerm is
+supported but not tested. Inside tmux it draws through to the terminal tmux
+runs in, once tmux allows it: tmux set -g allow-passthrough on.
 
 The view is Limrun's console: the device in its frame, with its buttons,
 numbers and events around it.
-  Keys      go to the machine; a paste is typed there (an iPhone's clipboard
-            gets it too, and what is copied there comes back when you leave
-            the window). Alt+drag pinches. Ctrl+Q or Close closes the view.
-  Buttons   Home, Rotate, Inspect (point at the screen to see its
-            elements), Sound, Record (an mp4, saved and opened when pressed
-            again, and saved when the view closes), Screenshot and Open (a
-            web address, or an app to install); Back and Recents on Android.
+  Keys      go to the machine. Alt+drag pinches. Ctrl+Q or Close closes the
+            view.
+  Paste     on a Mac, an iPhone or an Android, goes on its clipboard and is
+            pasted, whole; on Windows it is typed. What is copied on an
+            iPhone comes back when you leave the window. A Mac paste over
+            about 256 KB is not sent, a longer phone paste is typed in
+            pieces, and Windows gets the first 10,000 characters. No paste
+            over 1 MB is sent.
+  Buttons   Home, Rotate and Inspect (point at the screen to see its
+            elements) on a phone, Back and Recents on Android; Sound,
+            Record (an mp4, saved and opened when pressed again, and saved
+            when the view closes), Open (a web address, or an app to
+            install), Screenshot, Connect (not on Windows), Inspector (shows
+            or hides it, in a wide view) and Close.
   Inspector Console (one app's output), Events (what you or an agent did on
             the device), Network (what passes through a lim tunnel), Perf
             (each app's CPU and memory), Stats, the device's log, and
             Connect (Limrun's commands for this machine; a click copies).
             Save writes the output or log as it comes and follows it with
             less in a split; Network saves a HAR file.
+  Build log / finds, then n and N go to the next and previous match and Esc
+            clears it; e goes to the next error, and a click on an error
+            opens its file at its line in $EDITOR; c copies, s saves and
+            opens it in less, [ and ] move between builds; g and G, Home
+            and End, the arrows and PgUp and PgDn scroll.
   Notices   when a build ends, and when an app on the phone crashes.
-An app dropped on the terminal installs. A lost connection is made again.
-Closing the view leaves the machine running.
+An app dropped on the terminal installs: .ipa, .app, .zip or .tar.gz on an
+iPhone, .apk or .apks on Android, .app, .dmg, .pkg or .zip on a Mac, and
+.exe, .msi, .msix, .appx or .zip on Windows. A lost connection is made
+again. Closing the view leaves the machine running.
 
 The inspector reads the machine's own API, as Limrun's console does, with
 the token lim gives as the view starts; the token is kept in memory only.
@@ -139,8 +156,12 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let (flags, words): (Vec<&str>, Vec<&str>) = rest.into_iter().partition(|a| a.starts_with('-'));
-    if flags.iter().any(|f| matches!(*f, "-h" | "--help")) {
+    if flags.iter().any(|f| matches!(*f, "-h" | "--help")) || words == ["help"] {
         println!("{USAGE}");
+        return Ok(());
+    }
+    if flags.iter().any(|f| matches!(*f, "-V" | "--version")) {
+        println!("limtui {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     let known = ["--pipe", "--in-split", "--plain"];
