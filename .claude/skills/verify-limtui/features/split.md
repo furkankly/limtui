@@ -45,7 +45,7 @@ terminal's name: where Claude Code draws (Ghostty, kitty), the pane is used.
 
 ## How to get to it (user POV)
 
-In Rex, tmux, WezTerm or kitty: `limtui demo --split right`, or
+In Rex, tmux, kitty, or WezTerm on Linux: `limtui demo --split right`, or
 `limtui open <id> --split right`. Through the plugin in Rex: `/limtui demo`
 shows the pane, which Claude Code leaves empty, and a moment later the phone
 is in a split beside the conversation; `/limtui close` closes it.

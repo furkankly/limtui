@@ -848,7 +848,7 @@ def split(run):
     def refuses_other_terminals():
         # Ghostty, Terminal.app and the like make no split for another program.
         said = refused("demo", "--split", "right", env={**plain, "TERM_PROGRAM": "ghostty"})
-        assert "Rex, tmux, WezTerm and kitty" in said, said
+        assert "Rex, tmux and kitty are, and WezTerm on Linux" in said, said
         said = refused("demo", "--split", "sideways")
         assert "right, left, down or up" in said, said
         said = refused("demo", "--split", "right", "--pipe")

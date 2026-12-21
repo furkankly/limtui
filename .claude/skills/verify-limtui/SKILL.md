@@ -20,7 +20,7 @@ It needs `python3` (3.9 or later) and nothing else. The terminal is
 out of shared memory, answers as kitty's protocol asks, keeps the text where
 the cursor puts it (enough to find and click a word of the console), and sends
 the mouse in pixels. No real terminal is needed for drawing. limtui calls a terminal
-only for `--split`, to have it open a pane: Rex, tmux, WezTerm or kitty. The
+only for `--split`, to have it open a pane: Rex, tmux, kitty, or WezTerm on Linux. The
 `rex` and `split` journeys check real ones when run inside Rex.
 
 ## Launch
