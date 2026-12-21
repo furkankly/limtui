@@ -2,6 +2,13 @@
 
 [**limtui**](https://limtui.furkankly.dev): See and use a Limrun cloud machine or phone from your terminal, beside your agent.
 
+## 0.1.1 - 2026-12-21
+
+### 🐛 Bug Fixes
+
+- *(mod)* Show the agent's MCP-created machine on /limtui by @furkankly
+- *(mod)* Redraw the pane with a fresh frame, so the picture does not flicker by @furkankly
+
 ## 0.1.0 - 2026-12-21
 
 First release.
