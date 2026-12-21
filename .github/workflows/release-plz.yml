@@ -13,7 +13,9 @@ jobs:
   # release PR; every other push to main is a no-op.
   release:
     name: Release
-    runs-on: ubuntu-latest
+    # cargo publish builds the crate before uploading it, and libwebrtc builds
+    # on Ubuntu 24.04 as in CI and cd.yml.
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
       pull-requests: read
@@ -29,6 +31,17 @@ jobs:
           # git-cliff walks the whole history to build the changelog.
           fetch-depth: 0
           persist-credentials: false
+      - name: Install libwebrtc's build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libglib2.0-dev libclang-dev pkg-config libjpeg-turbo8-dev
+          # libwebrtc's hermetic libc++ needs clang 21 or newer, and Ubuntu
+          # 24.04 has 18: LLVM's own apt repository has it. Fetched outside
+          # the checkout, which cargo publish wants clean.
+          wget -qO "$RUNNER_TEMP/llvm.sh" https://apt.llvm.org/llvm.sh
+          sudo bash "$RUNNER_TEMP/llvm.sh" 21
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
       - name: Run release-plz
