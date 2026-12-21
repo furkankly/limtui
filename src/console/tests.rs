@@ -404,6 +404,25 @@ fn in_a_hosts_pane_the_console_says_what_differs_and_asks_the_host_to_copy() {
 }
 
 #[test]
+fn the_footer_is_red_only_for_an_error() {
+    let (mut console, _) = console((140, 40));
+    // The style of the footer's first word.
+    let first = |console: &mut Console| {
+        let buffer = drawn(console, &seen());
+        let y = buffer.area.bottom() - 1;
+        buffer[(1, y)].style()
+    };
+    console.flash("Installed Demo.apk");
+    assert_eq!(first(&mut console).fg, Some(TEXT));
+    console.flash_to("Saved the screenshot", Opens::Folder("/tmp".into()));
+    let link = first(&mut console);
+    assert_eq!(link.fg, Some(TEXT));
+    assert!(link.add_modifier.contains(Modifier::UNDERLINED));
+    console.flash("error: could not install Demo.apk: no room");
+    assert_eq!(first(&mut console).fg, Some(STOPPED));
+}
+
+#[test]
 fn a_button_under_the_pointer_says_what_it_does_in_the_footer() {
     let (mut console, _) = console((140, 40));
     let bottom = |b: &ratatui::buffer::Buffer| text(b).lines().last().unwrap().to_owned();

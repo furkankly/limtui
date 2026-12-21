@@ -115,9 +115,10 @@ pub(super) fn footer(f: &mut Frame, ui: &Ui, area: Rect, drawn: &mut Drawing) {
                 let width = (Line::raw(text.as_str()).width() as u16).min(area.width);
                 let opens = ui.flash_opens.clone().unwrap_or(Opens::Url(String::new()));
                 drawn.link(Rect { width, ..area }, opens);
-                Span::styled(text, fg(ACCENT).add_modifier(Modifier::UNDERLINED))
+                Span::styled(text, fg(TEXT).add_modifier(Modifier::UNDERLINED))
             }
-            None => Span::styled(fitted(said), fg(ACCENT)),
+            // Plain news in plain ink: only an error is red.
+            None => Span::styled(fitted(said), fg(TEXT)),
         },
         (None, Some(busy)) => Span::styled(format!(" {busy}"), fg(WAITING)),
         (None, None) => match ui.hover.and_then(|hit| told(hit, ui)) {

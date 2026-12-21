@@ -1880,9 +1880,10 @@ fn bottom(f: &mut Frame, s: &Seen, area: Rect, first: Option<usize>, drawn: &mut
                 let text = format!(" {said}");
                 let width = (Line::raw(text.as_str()).width() as u16).min(area.width);
                 drawn.link(Rect { width, ..area }, Target::Here(opens.clone()));
-                Span::styled(text, fg(ACCENT).add_modifier(Modifier::UNDERLINED))
+                Span::styled(text, fg(TEXT).add_modifier(Modifier::UNDERLINED))
             }
-            (None, None) => Span::styled(format!(" {said}"), fg(ACCENT)),
+            // Plain news in plain ink: only an error is red.
+            (None, None) => Span::styled(format!(" {said}"), fg(TEXT)),
         };
         f.render_widget(Paragraph::new(Line::from(span)), area);
         return;
