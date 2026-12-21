@@ -45,8 +45,11 @@ export async function settle() {
 
 export function world(on: On) {
   const opened: string[][] = []
-  /** Every command run to its end, as \`limtui … --split right\`. */
+  /** Every command run to its end, as \`limtui … --split right\`, and how long each may take. */
   const ran: string[][] = []
+  const runTimeouts: (number | undefined)[] = []
+  /** The binary is not installed: it cannot be started. */
+  let isMissing = false
   let splitRefused: string | undefined
   /** The splits limtui has open, as it knows them. */
   const splitsOpen = new Set<string>()
@@ -83,6 +86,7 @@ export function world(on: On) {
   })
 
   on('process.open', (_, e) => {
+    if (isMissing) return { deny: `spawn ${e.argv[0]} ENOENT` }
     opens += 1
     opened.push([...e.argv])
     return { value: { pid: 1000 + opens } }
@@ -94,7 +98,9 @@ export function world(on: On) {
   on('process.close', () => ({ value: undefined }))
   // \`limtui … --split\` and \`limtui close\`, which run to their end.
   on('process.run', (_, e) => {
+    if (isMissing) return { deny: `spawn ${e.argv[0]} ENOENT` }
     ran.push([...e.argv])
+    runTimeouts.push(e.init?.timeoutMs)
     const words = e.argv.slice(1)
     const done = (stdout: string, exitCode = 0, stderr = '') =>
       ({ value: { exitCode, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false } })
@@ -114,7 +120,8 @@ export function world(on: On) {
     if (text === undefined) return { value: { exit: { code: 0, signal: null } } }
     return { value: { stream: 'stdout' as const, text } }
   })
-  on('state.get', () => ({ value: { value: { width: 10, height: 20 }, version: 1 } }))
+  let cell = { width: 10, height: 20 }
+  on('state.get', () => ({ value: { value: cell, version: 1 } }))
   on('ui.open', (_, e) => {
     if (isUiBroken) throw new Error('the pane broke')
     opensAsked.push({ ...(e.focus ? { focus: e.focus } : {}) })
@@ -144,12 +151,22 @@ export function world(on: On) {
   return {
     opened,
     ran,
+    runTimeouts,
     toasts,
+    /** A cell's pixels, as the terminal measures them. */
+    cellPixels(width: number, height: number) {
+      cell = { width, height }
+    },
+    /** The binary is not on this computer. */
+    missing() {
+      isMissing = true
+    },
     /** The terminal will not split, for this reason. */
     refuseSplits(why: string) {
       splitRefused = why
     },
     opensAsked,
+    /** What the next command prints: stdout and stderr, as the Bash tool joins them. */
     prints(text: string) {
       printed = text
     },

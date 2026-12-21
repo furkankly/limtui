@@ -1,6 +1,6 @@
 import type { ClientModule } from 'claude-code'
 
-import { keyLine, mouseLine, type Cell, type Numbered } from './lines'
+import { keyLines, mouseLine, type Cell, type Numbered, type Post } from './lines'
 
 // A transparent region over the console the child draws, which takes no
 // input of its own: it turns the pointer and the keys into the child's lines
@@ -9,7 +9,8 @@ import { keyLine, mouseLine, type Cell, type Numbered } from './lines'
 //
 // A post landing in the same frame as an undelivered one replaces it, so each
 // carries the newest lines with their numbers, and the hooks module passes on
-// the ones it has not seen.
+// the ones it has not seen. Each mount counts from one, under a name of its
+// own, so the hooks module knows a new count from an old one.
 
 export type ViewProps = { columns: number; rows: number; cell: Cell }
 
@@ -21,6 +22,7 @@ type ViewState = { push: (line: string | undefined) => void }
 const View: ClientModule<ViewProps, ViewState> = (props, surface) => {
   let state = surface.state
   if (state === undefined) {
+    const mount = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
     let seq = 0
     let lines: Numbered[] = []
     const push = (line: string | undefined) => {
@@ -31,9 +33,12 @@ const View: ClientModule<ViewProps, ViewState> = (props, surface) => {
       const isMove = (l: string | undefined) => l !== undefined && /^mouse (3[2-9]|4\d|5\d|6[0-3]) /.test(l)
       const isMoveRun = isMove(lines.at(-1)?.line) && isMove(line)
       lines = [...(isMoveRun ? lines.slice(0, -1) : lines), { seq, line }].slice(-KEPT)
-      surface.post({ lines })
+      const post: Post = { mount, lines }
+      surface.post(post)
     }
-    surface.onKey(k => push(keyLine(k)))
+    surface.onKey(k => {
+      for (const line of keyLines(k)) push(line)
+    })
     state = { push }
     surface.setState(state)
   }

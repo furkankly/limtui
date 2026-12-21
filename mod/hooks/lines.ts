@@ -115,10 +115,19 @@ export function wholeLines(text: string): { lines: string[]; rest: string } {
 
 /** What `/limtui` was asked, as the child's own words. */
 export type Asked =
-  | { does: 'show'; words: string[]; title: string; isDesktop: boolean }
+  | {
+      does: 'show'
+      words: string[]
+      title: string
+      isDesktop: boolean
+      /** A build machine's id, `xcode_…` or `gradle_…`: it has no screen for a pane. */
+      isBuilder?: true
+    }
   | { does: 'close' }
   | { does: 'help' }
 
+/** The kinds of build machine, as their ids start. */
+const BUILDERS = ['xcode', 'gradle']
 
 export function readAsked(args: string): Asked {
   const words = args.trim().split(/\s+/).filter(Boolean)
@@ -132,7 +141,13 @@ export function readAsked(args: string): Asked {
   // An id starts with its kind, as `lim` names it: `ios_euca_01ma…`.
   if (first === 'open' && second !== undefined && words.length === 2 && /^[a-z]+_[A-Za-z0-9_]+$/.test(second)) {
     const kind = second.split('_')[0] ?? ''
-    return { does: 'show', words: ['open', second], title: second, isDesktop: kind === 'windows' || kind === 'macos' }
+    return {
+      does: 'show',
+      words: ['open', second],
+      title: second,
+      isDesktop: kind === 'windows' || kind === 'macos',
+      ...(BUILDERS.includes(kind) ? { isBuilder: true as const } : {}),
+    }
   }
   // Machines are started through Limrun, by the agent or the person: never here.
   return { does: 'help' }
@@ -181,6 +196,7 @@ const KEYS: Record<string, string> = {
   tab: 'tab',
   backspace: 'backspace',
   delete: 'delete',
+  escape: 'escape',
   pageup: 'pageup',
   pagedown: 'pagedown',
   home: 'home',
@@ -189,43 +205,85 @@ const KEYS: Record<string, string> = {
   ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`f${i + 1}`, `f${i + 1}`])),
 }
 
+/**
+ * Names the host gives keys the child has none for: sent as nothing, not
+ * typed as their letters. A run typed fast arrives as one key too, so only
+ * names a key reader gives are here.
+ */
+const UNNAMED = /^(?:clear|begin|f(?:1[3-9]|[2-9]\d)|capslock|numlock|scrolllock|printscreen|pause|menu|undefined)$/
+
 /** A space may arrive as the character or under a name. */
 const SPACES = new Set([' ', 'space', 'spacebar'])
 
-export function keyLine(k: ClientKeyEvent): string | undefined {
+/** The control characters a run may hold, as the keys they are. */
+const CONTROLS: Record<string, string> = {
+  '\r\n': 'enter',
+  '\r': 'enter',
+  '\n': 'enter',
+  '\t': 'tab',
+  '\b': 'backspace',
+  '\u007f': 'backspace',
+  '\u001b': 'escape',
+}
+
+/**
+ * Keys typed fast, and a paste, arrive as one key holding the text: its
+ * characters as text, as a JSON string so that two spaces stay two, and each
+ * control character in it as its key. A sequence a terminal sends for a key
+ * goes as its bytes; another control character as nothing.
+ */
+function typed(text: string): string[] {
+  const lines: string[] = []
+  const pieces = /([^\u0000-\u001f\u007f]+)|(\u001b(?:\[[0-?]*[ -/]*[@-~]|O[^\u0000-\u001f]))|(\r\n|[\u0000-\u001f\u007f])/g
+  for (const [, run, sequence, control] of text.matchAll(pieces)) {
+    if (run !== undefined) lines.push(`text ${JSON.stringify(run)}`)
+    else if (sequence !== undefined) lines.push(`keys ${JSON.stringify(sequence)}`)
+    else if (control !== undefined && CONTROLS[control] !== undefined) lines.push(`key ${CONTROLS[control]}`)
+  }
+  return lines
+}
+
+/** A key as the child's lines: most are one, a typed run with Enter in it more, a key it has no name for none. */
+export function keyLines(k: ClientKeyEvent): string[] {
   // What is held, as limtui names it: a Client's meta is Alt.
   const held = [k.shift && 'shift', k.meta && 'alt', k.ctrl && 'ctrl'].filter(Boolean).join(' ')
   const named = KEYS[k.key]
-  if (named !== undefined) return `key ${named}${held && ` ${held}`}`
+  if (named !== undefined) return [`key ${named}${held && ` ${held}`}`]
+  if (UNNAMED.test(k.key)) return []
   // A key the host has no name for arrives as the bytes the terminal sent for
   // it, which limtui reads as it reads a terminal's.
-  if (k.key.startsWith('\u001b')) return `keys ${JSON.stringify(k.key)}`
+  if (k.key.startsWith('\u001b')) return [`keys ${JSON.stringify(k.key)}`]
   const key = SPACES.has(k.key) ? ' ' : k.key
   if (k.ctrl || k.meta) {
-    if ([...key].length !== 1) return undefined
-    if (k.ctrl && !k.meta && /^[a-z]$/.test(key)) return `control ${key}`
-    return `key ${JSON.stringify(key)} ${held}`
+    if ([...key].length !== 1) return []
+    // Ctrl and a letter alone is the control character; with Shift or Alt
+    // too, a chord that keeps them.
+    if (k.ctrl && !k.meta && !k.shift && /^[a-z]$/.test(key)) return [`control ${key}`]
+    return [`key ${JSON.stringify(key)} ${held}`]
   }
-  if (key === ' ') return 'text " "'
-  // Keys typed fast, and a paste, arrive as one key holding the text. As a
-  // JSON string, so that two spaces stay two.
-  const text = k.key.replace(/[\u0000-\u001f\u007f]+/g, ' ')
-  return text ? `text ${JSON.stringify(text)}` : undefined
+  if (key === ' ') return ['text " "']
+  return typed(k.key)
 }
 
 /** A line the overlay posts, under its own count. */
 export type Numbered = { seq: number; line: string }
-export type Post = { lines: Numbered[] }
+/** What the overlay posts: its newest lines, under the name of the mount that counted them. */
+export type Post = { mount?: string; lines: Numbered[] }
 
 /**
  * The overlay's lines not yet passed on. Its posts coalesce, so each carries
  * its last few and every one is passed on once: a dropped `down` is a drag
- * the machine never sees begin. A remounted overlay counts from one again.
+ * the machine never sees begin. A remounted overlay counts from one again:
+ * `isNewMount` says it is one, and a count gone back says so too.
  */
-export function unseen(lines: readonly Numbered[], seen: number): { lines: string[]; seen: number } {
+export function unseen(
+  lines: readonly Numbered[],
+  seen: number,
+  isNewMount = false,
+): { lines: string[]; seen: number } {
   const newest = lines.at(-1)?.seq
-  if (newest === undefined) return { lines: [], seen }
-  let highest = newest < seen ? 0 : seen
+  if (newest === undefined) return { lines: [], seen: isNewMount ? 0 : seen }
+  let highest = isNewMount || newest < seen ? 0 : seen
   const fresh: string[] = []
   for (const { seq, line } of lines) {
     if (seq <= highest) continue
@@ -239,34 +297,216 @@ export function unseen(lines: readonly Numbered[], seen: number): { lines: strin
 const LIM_KINDS = ['ios', 'android', 'windows', 'macos'] as const
 export type LimKind = (typeof LIM_KINDS)[number]
 
-/** What a shell command asks `lim` to do with a machine: each `lim <kind> create|delete`. */
-export type LimAct = { kind: LimKind; does: 'create' | 'delete'; id?: string }
+/**
+ * What a shell command asks `lim` to do with a machine: each `lim <kind>
+ * create|delete`. `isCaptured`: what that command prints goes to another
+ * command or a file, `$(…)`, a pipe or `>`, so the agent's output need not
+ * hold it.
+ */
+export type LimAct = { kind: LimKind; does: 'create' | 'delete'; id?: string; isCaptured?: true }
+
+/** One simple command of a shell line: its words, as the shell splits and unquotes them. */
+export type Simple = { words: string[]; isCaptured: boolean }
+
+/**
+ * The simple commands in a shell line, as a shell reads it, roughly: quotes
+ * keep their text a word and run nothing, but `$(…)` and backquotes in double
+ * quotes do; `;`, `&`, `&&`, `||`, `|`, newlines and parentheses part
+ * commands; `#` at a word's start comments to the line's end; a heredoc's
+ * lines are its command's input, not commands.
+ */
+export function simpleCommands(line: string): Simple[] {
+  type Level = { words: string[]; word?: string; quote: '' | '"' | "'"; close: string; isSub: boolean }
+  const done: Simple[] = []
+  const outer: Level[] = []
+  let at: Level = { words: [], quote: '', close: '', isSub: false }
+  /** The heredocs begun on this line, which start on the next: their ends, and whether tabs before one go. */
+  const heredocs: { end: string; isIndented: boolean }[] = []
+  const add = (text: string) => {
+    at.word = (at.word ?? '') + text
+  }
+  const endWord = () => {
+    if (at.word !== undefined) at.words.push(at.word)
+    at.word = undefined
+  }
+  const endCommand = (isPiped = false) => {
+    endWord()
+    if (at.words.length > 0) {
+      const isRedirected = at.words.some(w => /^(?:1|&)?>/.test(w))
+      done.push({ words: at.words, isCaptured: at.isSub || isPiped || isRedirected })
+    }
+    at.words = []
+  }
+  // `$(`, a backquote or `(`: a command within, ended by `close`.
+  const open = (close: string, isSub: boolean) => {
+    outer.push(at)
+    at = { words: [], quote: '', close, isSub: isSub || at.isSub }
+  }
+  const shut = () => {
+    endCommand()
+    const isSub = at.isSub
+    const back = outer.pop()
+    if (back === undefined) return
+    at = back
+    // What it printed stands in the word it was in.
+    if (isSub) add('')
+  }
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i] ?? ''
+    const next = line[i + 1]
+    if (at.quote === "'") {
+      if (c === "'") at.quote = ''
+      else add(c)
+      continue
+    }
+    if (at.quote === '"') {
+      if (c === '"') at.quote = ''
+      else if (c === '\\' && next !== undefined && '$`"\\\n'.includes(next)) {
+        add(next)
+        i += 1
+      } else if (c === '$' && next === '(') {
+        i += 1
+        open(')', true)
+      } else if (c === '`') open('`', true)
+      else add(c)
+      continue
+    }
+    if (at.close !== '' && c === at.close) {
+      shut()
+      continue
+    }
+    if (c === '\\') {
+      if (next !== undefined && next !== '\n') add(next)
+      i += 1
+    } else if (c === "'" || c === '"') {
+      at.quote = c
+      add('')
+    } else if (c === '$' && next === '(') {
+      i += 1
+      open(')', true)
+    } else if (c === '`') open('`', true)
+    else if (c === '(') {
+      endCommand()
+      open(')', false)
+    } else if (c === '#' && at.word === undefined) {
+      while (i + 1 < line.length && line[i + 1] !== '\n') i += 1
+    } else if (c === '<' && next === '<' && line[i + 2] !== '<') {
+      const doc = /^<<(-?)[ \t]*(['"]?)([A-Za-z0-9_.-]+)\2/.exec(line.slice(i))
+      if (doc === null) add(c)
+      else {
+        heredocs.push({ end: doc[3] ?? '', isIndented: doc[1] === '-' })
+        add(doc[0])
+        i += doc[0].length - 1
+      }
+    } else if (c === '\n' && heredocs.length > 0) {
+      endCommand()
+      // Each heredoc's lines, to its end's line, are input.
+      for (const { end, isIndented } of heredocs.splice(0)) {
+        for (;;) {
+          const from = i + 1
+          if (from >= line.length) break
+          const to = line.indexOf('\n', from)
+          const text = line.slice(from, to < 0 ? line.length : to)
+          i = to < 0 ? line.length : to
+          if ((isIndented ? text.replace(/^\t+/, '') : text) === end) break
+        }
+      }
+    } else if (c === ' ' || c === '\t') endWord()
+    else if (c === '&' && (next === '>' || at.word?.endsWith('>') || at.word?.endsWith('<'))) add(c)
+    else if (c === '|') {
+      // `||` runs the next command after; `|` and `|&` hand it the output.
+      const isPipe = next !== '|'
+      if (next === '|' || next === '&') i += 1
+      endCommand(isPipe)
+    } else if (c === ';' || c === '&' || c === '\n' || c === ')') {
+      if ((c === '&' && next === '&') || (c === ';' && next === ';')) i += 1
+      endCommand()
+    } else add(c)
+  }
+  // An unended quote or `$(` ends with the line.
+  for (;;) {
+    endCommand()
+    if (outer.length === 0) break
+    shut()
+  }
+  return done
+}
+
+/** What may stand before a command and run it: `sudo lim …`, `npx -y lim …`. */
+const RUNNERS = new Set(['sudo', 'env', 'time', 'command', 'exec', 'nohup', 'npx', 'bunx', 'pnpx'])
 
 export function limActs(command: string): LimAct[] {
   const acts: LimAct[] = []
-  const pattern = /(?:^|[\s;&|(`$])(?:npx\s+(?:-y\s+)?)?lim\s+(ios|android|windows|macos)\s+(create|delete)\b([^;&|)`\n]*)/g
-  for (const [, kind, does, rest = ''] of command.matchAll(pattern)) {
-    const id = machineIn(rest, kind as LimKind)
-    acts.push({ kind: kind as LimKind, does: does as LimAct['does'], ...(id ? { id } : {}) })
+  for (const { words, isCaptured } of simpleCommands(command)) {
+    let i = 0
+    let isRun = false
+    // Variables set for it, what runs it, and that one's flags.
+    for (; i < words.length; i += 1) {
+      const word = words[i] ?? ''
+      if (RUNNERS.has(word)) isRun = true
+      else if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) && !(isRun && word.startsWith('-'))) break
+    }
+    if (!/^(?:.*\/)?lim$/.test(words[i] ?? '')) continue
+    const [kind = '', does = '', ...rest] = words.slice(i + 1)
+    if (!(LIM_KINDS as readonly string[]).includes(kind) || (does !== 'create' && does !== 'delete')) continue
+    // Asked for its help, it does nothing.
+    if (rest.some(w => w === '--help' || w === '-h')) continue
+    const id = rest.find(w => isMachineId(w) && w.startsWith(`${kind}_`))
+    acts.push({
+      kind: kind as LimKind,
+      does,
+      ...(id ? { id } : {}),
+      ...(isCaptured ? { isCaptured: true as const } : {}),
+    })
   }
   return acts
 }
 
+/** A machine id's pattern, of one kind or any. */
+const idOf = (kind?: LimKind) => `(?:${kind ?? LIM_KINDS.join('|')})_[a-z0-9]+_[a-z0-9]{8,}`
+
+/** Whether some text is a machine id, whole: `ios_euca_01ma2vt9v9e8ka2mqrntbhyy56`. */
+export function isMachineId(text: string): boolean {
+  return new RegExp(`^${idOf()}$`).test(text)
+}
+
 /**
- * The machines `lim <kind> delete` says it deleted: "Deleted iOS instance:
- * <id>", or with `--json` `{"ok": true, "id": "<id>"}`. A delete that failed,
- * or a command that only names one, says neither.
+ * The machines lim says it deleted: `lim <kind> delete` as "Deleted iOS
+ * instance: <id>", or with `--json` `{"ok": true, "id": "<id>"}`; and
+ * `create --rm` as "<id> is deleted" once it is stopped. A delete that failed,
+ * or a command that only names one, says none of them.
  */
 export function deletedIn(printed: string, kind: LimKind): string[] {
-  const id = `${kind}_[a-z0-9]+_[a-z0-9]{8,}`
-  const said = new RegExp(`Deleted [\\w ]*instance: (${id})\\b|"ok"\\s*:\\s*true[^}]*"id"\\s*:\\s*"(${id})"`, 'g')
-  return [...printed.matchAll(said)].map(m => m[1] ?? m[2] ?? '').filter(Boolean)
+  const id = idOf(kind)
+  const said = new RegExp(
+    `Deleted [\\w ]*instance: (${id})\\b|"ok"\\s*:\\s*true[^}]*"id"\\s*:\\s*"(${id})"|\\b(${id}) is deleted\\b`,
+    'g',
+  )
+  return [...printed.matchAll(said)].map(m => m[1] ?? m[2] ?? m[3] ?? '').filter(Boolean)
+}
+
+/**
+ * The machine a `lim <kind> create` printed it made, in what a whole command
+ * printed: never one the same output says was deleted. Where the create says
+ * so in its own words ("ID: <id>", "Created Windows instance: <id>", its
+ * console link `…/stream/<id>`), the last it said; else the one id of the
+ * kind printed, as `--quiet` prints it. Others printed too, by a `lim ios
+ * list` say, and it is not known which: none.
+ */
+export function createdIn(printed: string, kind: LimKind): string | undefined {
+  const id = idOf(kind)
+  const gone = new Set(deletedIn(printed, kind))
+  const said = new RegExp(`(?:\\bID:\\s*|\\bCreated [\\w ]*?instance:?\\s+|/stream/)(${id})\\b`, 'g')
+  const told = [...printed.matchAll(said)].map(m => m[1] ?? '').filter(each => each && !gone.has(each))
+  if (told.length > 0) return told.at(-1)
+  const all = new Set([...printed.matchAll(new RegExp(`\\b${id}\\b`, 'g'))].map(m => m[0]))
+  const [only] = all
+  return all.size === 1 && only !== undefined && !gone.has(only) ? only : undefined
 }
 
 /** The first machine id of a kind in some text: `ios_euca_01ma2vt9v9e8ka2mqrntbhyy56`. */
 export function machineIn(text: string, kind?: LimKind): string | undefined {
-  const kinds = kind ?? LIM_KINDS.join('|')
-  return new RegExp(`\\b(?:${kinds})_[a-z0-9]+_[a-z0-9]{8,}\\b`).exec(text)?.[0]
+  return new RegExp(`\\b${idOf(kind)}\\b`).exec(text)?.[0]
 }
 
 /**

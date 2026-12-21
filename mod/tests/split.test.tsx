@@ -29,6 +29,8 @@ test('where Claude Code draws no pictures at all, the machine moves to a split o
   const w = world(on)
   const ui = await refusedForGood($, w)
   expect(w.ran).toEqual([['limtui', 'demo', '--split', 'right']])
+  // limtui waits up to 30 seconds for the view in the split: the run is given longer.
+  expect(w.runTimeouts[0]).toBeGreaterThanOrEqual(60_000)
   // The pane's child is told to go, and the pane closes.
   expect(w.sent).toContain('quit')
   expect(w.closed).toEqual(['limtui'])

@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { keyLine, mouseLine, readAsked, readLine, unseen, wheelLines } from '../hooks/lines'
+import { keyLines, mouseLine, readAsked, readLine, unseen, wheelLines } from '../hooks/lines'
 
 test('a frame line is read only as an Image can take it', () => {
   const good = { says: 'frame', shm: '/limtui-12-3', width: 280, height: 600, columns: 28, rows: 30, column: 6, row: 1 }
@@ -29,6 +29,9 @@ test('the command is read into the child\'s words', () => {
   expect(readAsked('open windows_euca_01')).toMatchObject({ words: ['open', 'windows_euca_01'], isDesktop: true })
   expect(readAsked('stop')).toEqual({ does: 'close' })
   expect(readAsked('open -rf')).toEqual({ does: 'help' })
+  // A build machine is asked for as one: the pane cannot show it.
+  expect(readAsked('open xcode_euca_01abcdefgh')).toMatchObject({ words: ['open', 'xcode_euca_01abcdefgh'], isBuilder: true })
+  expect(readAsked('open ios_euca_01abcdefgh')).not.toHaveProperty('isBuilder')
 })
 
 test('the pointer is told as a terminal reports the mouse, in pixels of the room', () => {
@@ -69,19 +72,40 @@ test("the console's lines are read, and a bad one is not", () => {
 })
 
 test('keys are named, typed or left out', () => {
-  expect(keyLine({ key: 'pagedown' })).toBe('key pagedown')
-  expect(keyLine({ key: ' ' })).toBe('text " "')
-  expect(keyLine({ key: 'a\nb"' })).toBe('text "a b\\""')
+  expect(keyLines({ key: 'pagedown' })).toEqual(['key pagedown'])
+  expect(keyLines({ key: ' ' })).toEqual(['text " "'])
   // What is held goes with it; a Client's meta is Alt.
-  expect(keyLine({ key: 'up', shift: true, meta: true })).toBe('key up shift alt')
-  expect(keyLine({ key: 'f5' })).toBe('key f5')
-  expect(keyLine({ key: 'v', meta: true })).toBe('key "v" alt')
-  expect(keyLine({ key: '1', ctrl: true })).toBe('key "1" ctrl')
-  expect(keyLine({ key: 'space', ctrl: true })).toBe('key " " ctrl')
-  expect(keyLine({ key: 'c', ctrl: true })).toBe('control c')
-  expect(keyLine({ key: 'ab', ctrl: true })).toBeUndefined()
+  expect(keyLines({ key: 'up', shift: true, meta: true })).toEqual(['key up shift alt'])
+  expect(keyLines({ key: 'f5' })).toEqual(['key f5'])
+  expect(keyLines({ key: 'v', meta: true })).toEqual(['key "v" alt'])
+  expect(keyLines({ key: '1', ctrl: true })).toEqual(['key "1" ctrl'])
+  expect(keyLines({ key: 'space', ctrl: true })).toEqual(['key " " ctrl'])
+  expect(keyLines({ key: 'c', ctrl: true })).toEqual(['control c'])
+  // Ctrl+Shift+A keeps its Shift: a chord, not the control character.
+  expect(keyLines({ key: 'a', ctrl: true, shift: true })).toEqual(['key "a" shift ctrl'])
+  expect(keyLines({ key: 'A', ctrl: true, shift: true })).toEqual(['key "A" shift ctrl'])
+  expect(keyLines({ key: 'ab', ctrl: true })).toEqual([])
+  // A key the host names and the child has no name for is nothing, not its letters typed.
+  for (const name of ['clear', 'f13', 'f24', 'capslock']) expect(keyLines({ key: name }), name).toEqual([])
   // A key without a name, as the terminal's bytes.
-  expect(keyLine({ key: '\u001b[15;2~' })).toBe('keys "\\u001b[15;2~"')
+  expect(keyLines({ key: '\u001b[15;2~' })).toEqual(['keys "\\u001b[15;2~"'])
+})
+
+test('a typed run sends its control characters as their keys', () => {
+  expect(keyLines({ key: 'two  words' })).toEqual(['text "two  words"'])
+  expect(keyLines({ key: 'a\nb"' })).toEqual(['text "a"', 'key enter', 'text "b\\""'])
+  // A paste's lines, ended as Windows ends them, and a tab.
+  expect(keyLines({ key: 'ls -la\r\ncd x\tdone\r' })).toEqual([
+    'text "ls -la"',
+    'key enter',
+    'text "cd x"',
+    'key tab',
+    'text "done"',
+    'key enter',
+  ])
+  expect(keyLines({ key: '\r' })).toEqual(['key enter'])
+  // A key's sequence within the run goes as its bytes; another control character as nothing.
+  expect(keyLines({ key: 'a\u001b[Ab\u0007' })).toEqual(['text "a"', 'keys "\\u001b[A"', 'text "b"'])
 })
 
 test('each numbered line is passed on once, also from a remounted overlay', () => {
@@ -90,4 +114,8 @@ test('each numbered line is passed on once, also from a remounted overlay', () =
   expect(unseen([{ seq: 2, line: 'b' }, { seq: 3, line: 'c' }], 2)).toEqual({ lines: ['c'], seen: 3 })
   expect(unseen([{ seq: 1, line: 'again' }], 3)).toEqual({ lines: ['again'], seen: 1 })
   expect(unseen([], 3)).toEqual({ lines: [], seen: 3 })
+  // A new mount's first post may already count past the old one's: all of it is new.
+  const lines = [1, 2, 3, 4, 5].map(seq => ({ seq, line: `l${seq}` }))
+  expect(unseen(lines, 3, true)).toEqual({ lines: ['l1', 'l2', 'l3', 'l4', 'l5'], seen: 5 })
+  expect(unseen(lines, 3)).toEqual({ lines: ['l4', 'l5'], seen: 5 })
 })

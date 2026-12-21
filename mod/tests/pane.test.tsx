@@ -139,8 +139,11 @@ test('the pointer and the keys reach the child as its lines', async ($, on) => {
   await ui.key({ key: 'h', in: 'input' })
   await ui.key({ key: 'return', in: 'input' })
   await ui.key({ key: 'c', ctrl: true, in: 'input' })
+  await ui.key({ key: 'a', ctrl: true, shift: true, in: 'input' })
   await ui.key({ key: 'two  words', in: 'input' })
-  await ui.key({ key: '\u001b[24~', in: 'input' })
+  await ui.key({ key: 'ls\rpwd', in: 'input' })
+  await ui.key({ key: 'clear', in: 'input' })
+  await ui.key({ key: '\u001b[1;5P', in: 'input' })
   await settle()
 
   // As a terminal reports them, in pixels of the room: what each means is
@@ -152,9 +155,15 @@ test('the pointer and the keys reach the child as its lines', async ($, on) => {
     'text "h"',
     'key enter',
     'control c',
+    'key "a" shift ctrl',
     'text "two  words"',
-    // F12, which the host has no name for, as the terminal's bytes.
-    'keys "\\u001b[24~"',
+    // A run with Enter in it: the Enter is the key, not a space.
+    'text "ls"',
+    'key enter',
+    'text "pwd"',
+    // `clear`, a key the child has no name for, is nothing.
+    // A key that comes as the terminal's bytes (Ctrl+F1 here) goes as them.
+    'keys "\\u001b[1;5P"',
   ])
   w.exit()
   await settle()
@@ -216,6 +225,28 @@ test('a child that ends by itself says why in the pane', async ($, on) => {
   // Its pane still closes.
   await $.command.run(asked('close'))
   expect(w.closed).toEqual(['limtui'])
+})
+
+test('the room is told in whole pixels, and the pointer in the same', async ($, on) => {
+  const w = world(on)
+  // A cell of fractional pixels, as some terminals measure it.
+  w.cellPixels(10.4, 20.6)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(asked('demo'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(w.sent.filter(l => l.startsWith('room'))).toEqual(['room 40 32 10 21'])
+  w.exit()
+  await settle()
+  await ui.unmount()
+})
+
+test('a build machine is refused for the pane, saying why', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  const said = await $.command.run(asked('open xcode_euca_01abcdefgh'))
+  expect('text' in said && said.text).toMatch(/xcode_euca_01abcdefgh is a build machine/)
+  expect(w.opened).toEqual([])
+  expect(w.opensAsked).toEqual([])
 })
 
 test('words it cannot act on are help, and nothing is started', async ($, on) => {

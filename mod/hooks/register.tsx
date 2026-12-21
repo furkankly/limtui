@@ -3,7 +3,9 @@ import type { EngineInterface, Register } from 'claude-code'
 import {
   LIMRUN_MCP,
   wheelLines,
+  createdIn,
   deletedIn,
+  isMachineId,
   limActs,
   machineIn,
   readAsked,
@@ -78,8 +80,39 @@ const opened = new Set<string>()
 /** Whether the last split asked for was one already open, so none opened. */
 let wasOpen = false
 
-/** How long the agent's `stream-device` or create waits to learn whether the pane draws. */
+/**
+ * How long the agent's `stream-device` or create waits to learn whether the
+ * pane draws: at most this, and never past its hook's budget, less a margin.
+ */
 const OUTCOME_MS = 15_000
+const BUDGET_MARGIN_MS = 1_500
+
+/**
+ * How long `limtui … --split` may take: it waits up to 30 seconds for the
+ * view in the split to show, and lim to find the machine before that.
+ */
+const SPLIT_MS = 90_000
+
+/** What the engine says when the binary is not there to run. */
+const MISSING = /ENOENT|not found|no such file/i
+
+/** Whether the binary was found missing: the agent's machines are not followed till the person asks again. */
+let isMissing = false
+
+/** What the person is told when the binary is not there. */
+const notInstalled = () =>
+  `${binary === DEFAULT_BINARY ? 'limtui is' : `limtui (${binary}) is`} not installed: ` +
+  'brew install furkankly/tap/limtui, or cargo install limtui'
+
+/** Why the binary could not run, as the person reads it; and whether it is missing is recorded. */
+function couldNotRun(err: unknown): string {
+  const why = String(err)
+  if (MISSING.test(why)) {
+    isMissing = true
+    return notInstalled()
+  }
+  return `could not run ${binary}: ${why.slice(0, 160)}`
+}
 
 /**
  * What a create that did not finish says, as `lim … create 2>&1` prints it:
@@ -157,9 +190,14 @@ type Showing = {
   cell?: Cell
   /** Whether the pane had the keys, as last told to the child. */
   focus?: 'focus in' | 'focus out'
-  /** The overlay's count of the lines passed on. */
+  /** The overlay's count of the lines passed on, and the mount that counted them. */
   seen: number
+  mount?: string
   isLeaving: boolean
+  /** Whether the child ended. */
+  hasEnded: boolean
+  /** Whether the pane opened on it by following the agent, not by the person's asking. */
+  isFollowed: boolean
   error?: string
 }
 
@@ -251,16 +289,19 @@ async function pump($: EngineInterface, s: Showing) {
       }
     }
   } catch (err) {
-    s.error ??= String(err).slice(0, 200)
+    s.error ??= MISSING.test(String(err)) ? couldNotRun(err) : String(err).slice(0, 200)
     // No longer read: it is not left showing the machine to no one.
     say($, s, 'quit')
     await $.process.close({ token: s.token }).catch(() => undefined)
   }
+  s.hasEnded = true
   if (s.moved === undefined) s.outcome ??= 'ended'
-  if (showing === s) showing = undefined
   // The child's own last words, when it did not say why in a line.
   const words = errors.trim().split('\n').at(-1) ?? ''
+  if (showing !== s) return
+  showing = undefined
   ended = s.isLeaving ? '' : (s.error ?? words) || 'the machine went away'
+  if (isMissing && s.error === notInstalled()) $.ui.toast(s.error)
   $.ui.invalidate('ui.render')
 }
 
@@ -284,10 +325,12 @@ async function moveToSplit($: EngineInterface, s: Showing): Promise<string> {
 async function split($: EngineInterface, words: string[]): Promise<string> {
   let ran
   try {
-    ran = await $.process.run([binary, ...words, '--split', 'right'])
+    // Not the default 30 seconds: limtui itself waits as long for the view.
+    ran = await $.process.run([binary, ...words, '--split', 'right'], { timeoutMs: SPLIT_MS })
   } catch (err) {
-    return `could not run ${binary}: ${String(err).slice(0, 160)}`
+    return couldNotRun(err)
   }
+  isMissing = false
   const last = (text: string) => text.trim().split('\n').at(-1) ?? ''
   if (ran.exitCode === 0) {
     try {
@@ -320,8 +363,9 @@ async function closeSplit($: EngineInterface, id?: string) {
 }
 
 /** Starts the child for what was asked. Throws when it cannot be run. */
-async function start($: EngineInterface, asked: Extract<Asked, { does: 'show' }>) {
+async function start($: EngineInterface, asked: Extract<Asked, { does: 'show' }>, isFollowed: boolean) {
   const { token } = await $.process.open({ argv: [binary, ...asked.words, '--pipe'] })
+  isMissing = false
   const s: Showing = {
     token,
     title: asked.title,
@@ -332,6 +376,8 @@ async function start($: EngineInterface, asked: Extract<Asked, { does: 'show' }>
     room: '',
     seen: 0,
     isLeaving: false,
+    hasEnded: false,
+    isFollowed,
   }
   // Opened by its id, the machine is known before the child says so, and a
   // delete in that time is not missed.
@@ -355,40 +401,55 @@ function leave($: EngineInterface) {
   say($, s, 'quit')
   void $.clock
     .sleep(QUIT_MS)
-    .then(() => (showing === s ? $.process.close({ token: s.token }) : undefined))
+    .then(() => (s.hasEnded ? undefined : $.process.close({ token: s.token })))
     .catch(() => undefined)
 }
 
 /**
  * Shows a machine the agent started or asked to show, unless the person has
- * the pane on another: theirs is not taken from them. `id` absent: the one
- * `lim` remembers for this workspace.
+ * the pane on another: theirs is not taken from them. One the pane shows
+ * because it followed the agent gives way to the agent's next. `id` absent:
+ * the one `lim` remembers for this workspace.
  */
 async function follow(
   $: EngineInterface,
   id: string | undefined,
   kind = id?.split('_')[0] ?? '',
 ): Promise<'shown' | 'waits' | 'split' | undefined> {
-  if (!follows || surface !== 'terminal') return
+  // Not there to run: said once, and not again at every create.
+  if (!follows || surface !== 'terminal' || isMissing) return
   if (splits) {
     const why = await split($, id === undefined ? [] : ['open', id])
     if (why) $.ui.toast(`limtui: ${why}`)
     return why ? undefined : 'split'
   }
-  if (showing !== undefined) return
+  const was = showing
+  if (was !== undefined) {
+    // The person's own, or the one asked for already.
+    if (!was.isFollowed && !was.isLeaving) return
+    if (id !== undefined && was.machine?.id === id && !was.isLeaving) return
+    // The agent's last machine, or one closing: the new one takes the pane.
+    leave($)
+    showing = undefined
+  }
   const asked: Extract<Asked, { does: 'show' }> = {
     does: 'show',
     words: id === undefined ? [] : ['open', id],
     title: id ?? 'this workspace\'s machine',
     isDesktop: kind === 'windows' || kind === 'macos',
   }
-  const text = await open($, asked, false)
-  if (text.startsWith('could not run')) $.ui.toast(`limtui ${text}`)
+  const text = await open($, asked, false, true)
+  if (showing === undefined && text) $.ui.toast(text.startsWith('limtui') ? text : `limtui: ${text}`)
   return showing === undefined ? undefined : text ? 'waits' : 'shown'
 }
 
 /** Opens the pane and starts what was asked; the words for whoever asked. */
-async function open($: EngineInterface, asked: Extract<Asked, { does: 'show' }>, focus: boolean): Promise<string> {
+async function open(
+  $: EngineInterface,
+  asked: Extract<Asked, { does: 'show' }>,
+  focus: boolean,
+  isFollowed = false,
+): Promise<string> {
   if (splits) {
     const why = await split($, asked.words)
     if (why) return why
@@ -401,10 +462,15 @@ async function open($: EngineInterface, asked: Extract<Asked, { does: 'show' }>,
       ? `${showing.title} is still closing; try again in a moment`
       : `${showing.title} is shown already: /limtui close first`
   }
+  // `--pipe` names no build machine's screen: only a split of its own shows one.
+  if (asked.isBuilder) {
+    return `${asked.title} is a build machine, which has no screen for this pane: ` +
+      `limtui open ${asked.title} shows it in a terminal`
+  }
   try {
-    await start($, asked)
+    await start($, asked, isFollowed)
   } catch (err) {
-    return `could not run ${binary}: ${String(err).slice(0, 160)}`
+    return couldNotRun(err)
   }
   const placed = await $.ui.open({
     id: PANE,
@@ -461,7 +527,9 @@ export const register: Register = (on, options) => {
 
     // Recorded before anything else: this is the only place the pane's size
     // is known, and the child lays its console out in it.
-    const { value: cell = FALLBACK_CELL } = await $.state.get({ plugin: 'engine', key: 'cellPixels' } as const)
+    const { value: measured = FALLBACK_CELL } = await $.state.get({ plugin: 'engine', key: 'cellPixels' } as const)
+    // Whole pixels, as the child reads the room; the pointer is told in the same.
+    const cell = { width: Math.max(1, Math.round(measured.width)), height: Math.max(1, Math.round(measured.height)) }
     s.cell = cell
     const cells = (n: number) => Math.min(255, Math.max(1, Math.floor(n)))
     const room = { columns: cells(e.props.bodyColumns), rows: cells(e.props.scroll.bodyRows) }
@@ -563,7 +631,10 @@ export const register: Register = (on, options) => {
     const post = e.data as Post
     const s = showing
     if (s === undefined || s.isLeaving || !Array.isArray(post?.lines)) return next(e)
-    const passed = unseen(post.lines, s.seen)
+    // Another mount of the overlay counts from one again.
+    const mount = typeof post.mount === 'string' ? post.mount : undefined
+    const passed = unseen(post.lines, s.seen, mount !== s.mount)
+    s.mount = mount
     s.seen = passed.seen
     for (const line of passed.lines) {
       // Only what a person does: the room and the quit are this module's.
@@ -582,11 +653,12 @@ export const register: Register = (on, options) => {
     if (at.column < 0 || at.row < 0 || at.row >= s.chrome.rows.length) return next(e)
     for (const line of wheelLines(at.column, at.row, e.by, s.cell)) say($, s, line)
     return {}
-  })
+  }).catch(($, e, next) => next(e))
 
-  // The agent's `lim <kind> create` and `delete`, however the command is
-  // written. Acted on once the command has run, by what it printed: a delete
-  // only where lim says it deleted the machine.
+  // The agent's `lim <kind> create` and `delete`, as the shell reads the
+  // command: not its words in quotes, nor a `--help`. Acted on once the command
+  // has run, by what it printed: a delete only where lim says it deleted the
+  // machine, and a create's machine only as lim printed it, never one deleted.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const ran = await next(e)
     if (e.tool !== 'Bash' || e.run_in_background) return ran
@@ -594,11 +666,15 @@ export const register: Register = (on, options) => {
     try {
       const acts = limActs(e.command)
       if (acts.length === 0) return ran
-      const result = (ran as { result?: { stdout?: unknown } }).result
+      const isError = 'isError' in ran && ran.isError === true
+      const result = isError ? undefined : (ran as { result?: { stdout?: unknown; stderr?: unknown; interrupted?: unknown } }).result
       const printed = typeof result?.stdout === 'string' ? result.stdout : ''
-      for (const act of acts) {
-        if (act.does !== 'delete') continue
-        const gone = deletedIn(printed, act.kind)
+      const errors = typeof result?.stderr === 'string' ? result.stderr : ''
+      // An error's text holds what was printed before it.
+      const said = isError ? (typeof ran.text === 'string' ? ran.text : '') : printed
+      // A delete, or a `create --rm` stopped: the machine lim says is gone.
+      for (const kind of new Set(acts.map(act => act.kind))) {
+        const gone = deletedIn(said, kind)
         if (showing?.machine !== undefined && gone.includes(showing.machine.id)) {
           leave($)
           await $.ui.close({ id: PANE })
@@ -606,18 +682,20 @@ export const register: Register = (on, options) => {
         for (const id of gone) await closeSplit($, id)
       }
       const created = acts.findLast(act => act.does === 'create')
-      if (created !== undefined) {
-        // Its id as printed; failing that, the machine lim remembers here.
-        const id = machineIn(printed, created.kind)
-        // With no id, only a create that says it is done, and no failure.
-        const isDone = /\bready\b|\bcreated\b/i.test(printed) && !FAILED.test(printed)
-        if (id !== undefined || isDone) await follow($, id, created.kind)
-      }
+      if (created === undefined || result === undefined || result.interrupted === true) return ran
+      const id = createdIn(printed, created.kind)
+      // No id printed at all: the machine lim remembers here, where the create
+      // says it is done, or where its output went elsewhere (`ID=$(lim ios
+      // create --json | jq …)`) and nothing says it failed.
+      const isUnnamed = machineIn(printed, created.kind) === undefined
+      const isDone = /\bready\b|\bcreated\b/i.test(printed) && !FAILED.test(printed)
+      const isCapturedFine = created.isCaptured === true && !FAILED.test(`${printed}\n${errors}`)
+      if (id !== undefined || (isUnnamed && (isDone || isCapturedFine))) await follow($, id, created.kind)
     } catch {
       // The pane's trouble, not the agent's.
     }
     return ran
-  })
+  }).catch(($, e, next) => next(e))
 
   // Limrun's MCP server. A `create-…` is the agent starting a machine, as
   // `lim <kind> create` is: the pane opens on it, and the agent is told so
@@ -646,16 +724,36 @@ export const register: Register = (on, options) => {
         await closeSplit($, asked)
         return ran
       }
-      if (machineIn(asked) === undefined) return ran
+      if (!isMachineId(asked)) return ran
       let followed = await follow($, asked)
       const s = showing
       if (followed === 'shown' && s?.machine?.id === asked) {
         // Whether the pane draws is known from the first frames: the agent is
-        // told where it really is.
+        // told where it really is. A sleep spends the hook's own budget, so the
+        // wait ends well inside it.
+        const left = () => next.budget.remainingMs - BUDGET_MARGIN_MS
         for (let waited = 0; s.outcome === undefined && s.moved === undefined && waited < OUTCOME_MS; waited += 250) {
-          await $.clock.sleep(250)
+          if (left() < 250) break
+          await $.clock.sleep(250, { signal: next.signal })
         }
-        if (s.moved !== undefined) followed = (await s.moved) ? undefined : 'split'
+        if (s.moved !== undefined) {
+          // The move to a split runs a command; awaited no longer than the budget lets.
+          const wait = Math.max(0, Math.min(SPLIT_MS, left()))
+          const timer = new AbortController()
+          const stop = () => timer.abort()
+          next.signal.addEventListener('abort', stop)
+          const why = await Promise.race([
+            s.moved,
+            $.clock.sleep(wait, { signal: timer.signal }).then(
+              () => 'not yet known',
+              () => 'not yet known',
+            ),
+          ]).finally(() => {
+            next.signal.removeEventListener('abort', stop)
+            stop()
+          })
+          followed = why ? undefined : 'split'
+        }
       }
       const link = /https:\/\/\S+?(?=["\s]|$)/.exec(ran.text ?? '')?.[0]
       const where =
@@ -685,11 +783,11 @@ export const register: Register = (on, options) => {
     } catch {
       return ran
     }
-  })
+  }).catch(($, e, next) => next(e))
 
   // The person's own close of the pane: the child quits. The machine runs on.
   on('ui.close', async ($, e, next) => {
     if (e.id === PANE) leave($)
     return next(e)
-  })
+  }).catch(($, e, next) => next(e))
 }
