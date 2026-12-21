@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Takes Limrun's device frames out of @limrun/ui (MIT): the images its
+// Takes Limrun's device frames out of @limrun/ui: the images its
 // RemoteControl draws around a device, and where the screen sits in each.
 //
 //   bun scripts/extract-frames.ts [the @limrun/ui package's folder]
@@ -26,7 +26,7 @@ function fetched() {
   Bun.spawnSync(['tar', 'xzf', file], { cwd: at })
   return join(at, 'package')
 }
-const { version, license } = JSON.parse(readFileSync(join(ui, 'package.json'), 'utf8'))
+const { version } = JSON.parse(readFileSync(join(ui, 'package.json'), 'utf8'))
 const bundle = readFileSync(join(ui, 'dist/index.js'), 'utf8')
 
 // The images, by the name the bundle gives each.
@@ -110,7 +110,7 @@ const android = member(assets, 'android')
 const se = member(member(ios ?? '', 'modelFrames') ?? '', '"iphone-se"')
 
 const frames = {
-  source: `@limrun/ui ${version} (${license})`,
+  source: `@limrun/ui ${version}, under the licenses in LICENSE.md`,
   ios: {
     frame: save(ios, 'frame', 'ios.webp'),
     frameLandscape: save(ios, 'frameLandscape', 'ios-landscape.webp'),
@@ -136,8 +136,6 @@ const frames = {
 }
 
 writeFileSync(join(out, 'frames.json'), `${JSON.stringify(frames, null, 2)}\n`)
-writeFileSync(
-  join(out, 'LICENSE.md'),
-  `The device frames here are Limrun's, taken from @limrun/ui ${version} by\nscripts/extract-frames.ts. That package is under the ${license} license:\nhttps://www.npmjs.com/package/@limrun/ui\n`,
-)
+// LICENSE.md beside the frames is kept by hand: the package says MIT, its
+// repository Apache 2.0, and two frames are drawn from CC BY 4.0 models.
 console.log(JSON.stringify(frames, null, 2))
