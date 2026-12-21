@@ -81,6 +81,47 @@ test("the pane paints the console the child drew, and the picture where it said"
   await away.unmount()
 })
 
+test('a console that changes is drawn with a fresh frame, so the picture does not go', async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await $.command.run(asked('demo'))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  w.say(`${frame(1)}\n`)
+  await settle()
+  expect((await ui.find({ type: 'Image', key: 'view' }))?.props.source).toMatchObject({ shm: '/limtui-1-1' })
+  w.holdWaits()
+  const before = w.sent.length
+  // The Stats tab's numbers move, twice: the child is asked once for its
+  // newest frame, and the pane is not drawn without one.
+  w.say(`${chrome(' Last second 3 fps')}\n`)
+  w.say(`${chrome(' Last second 4 fps')}\n`)
+  await settle()
+  expect(w.sent.slice(before).filter(l => l === 'again')).toHaveLength(1)
+  expect(await ui.find({ type: 'Text', text: /Last second/ })).toBeUndefined()
+  // The frame it sends is drawn with the newest console: not swapped into a
+  // drawing whose pixels the terminal no longer has.
+  w.say(`${frame(2)}\n`)
+  await settle()
+  expect((await ui.find({ type: 'Text', text: /Last second 4 fps/ }))?.text).toBeDefined()
+  expect((await ui.find({ type: 'Image', key: 'view' }))?.props.source).toMatchObject({ shm: '/limtui-1-2' })
+  expect(w.blits).toEqual([])
+  expect(w.sent.slice(before).filter(l => l === 'shown')).toHaveLength(1)
+  // Frames after it are swapped in again.
+  w.say(`${frame(3)}\n`)
+  await settle()
+  expect(w.blits).toEqual(['/limtui-1-3'])
+  // No frame soon: the console is drawn anyway.
+  w.say(`${chrome(' Last second 2 fps')}\n`)
+  await settle()
+  expect(await ui.find({ type: 'Text', text: /Last second 2 fps/ })).toBeUndefined()
+  w.endWaits()
+  await settle()
+  expect((await ui.find({ type: 'Text', text: /Last second 2 fps/ }))?.text).toBeDefined()
+  w.exit()
+  await settle()
+  await ui.unmount()
+})
+
 test('what the console asks of the host is done, and its close closes the pane', async ($, on) => {
   const w = world(on)
   const copied: string[] = []

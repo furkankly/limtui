@@ -143,8 +143,14 @@ export function world(on: On) {
   })
   // The pane's own scroll, when the plugin leaves the wheel to it.
   on('ui.scroll', () => ({}))
-  // No wait is waited: what comes after one is what a test looks at.
-  on('clock.sleep', () => ({ value: undefined }))
+  // No wait is waited: what comes after one is what a test looks at. Held,
+  // each waits till the test lets them all end.
+  let held: (() => void)[] | undefined
+  on('clock.sleep', async () => {
+    const waits = held
+    if (waits !== undefined) await new Promise<void>(resolve => waits.push(resolve))
+    return { value: undefined }
+  })
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('tool.register', (_, e) => ({ value: { tool: `mcp__limtui__${e.name}` } }))
 
@@ -196,6 +202,16 @@ export function world(on: On) {
     },
     breakUi() {
       isUiBroken = true
+    },
+    /** Waits wait from now, till `endWaits`. */
+    holdWaits() {
+      held = []
+    },
+    /** The held waits end, and those after them are not held. */
+    endWaits() {
+      const waits = held ?? []
+      held = undefined
+      for (const end of waits) end()
     },
   }
 }

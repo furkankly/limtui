@@ -147,6 +147,12 @@ const QUIT_MS = 120_000
 /** A frame the terminal would not take is answered for this late, so a pane that cannot draw is not fed at full pace. */
 const DENIED_MS = 250
 
+/**
+ * How long a console that changed waits for a frame to be drawn with. The
+ * child sends its newest at once; a pane drawn without one shows none.
+ */
+const AGAIN_MS = 250
+
 const HELP =
   '/limtui              show the Limrun machine the agent uses in this workspace\n' +
   '/limtui open <id>    show a Limrun machine by its id\n' +
@@ -177,6 +183,8 @@ type Showing = {
   frame?: Frame
   /** Whether that frame is still to be answered for, which the drawing of it does. */
   isOwed: boolean
+  /** Whether the console changed, and the pane is drawn with the next frame. */
+  wantsDraw: boolean
   /** The cells of the Image as last drawn: a blit has to be of that size. */
   drawn?: { columns: number; rows: number }
   /** The room last told to the child. */
@@ -216,9 +224,10 @@ const sourceOf = (frame: Frame) =>
 /** A frame the child named: swapped into the Image, or left for a drawing of the pane to mount. */
 async function shown($: EngineInterface, s: Showing, frame: Frame) {
   s.frame = frame
-  if (s.drawn?.columns !== frame.columns || s.drawn.rows !== frame.rows) {
-    // An Image of another size, or none yet: only a drawing changes that,
-    // and it answers for the frame.
+  if (s.wantsDraw || s.drawn?.columns !== frame.columns || s.drawn.rows !== frame.rows) {
+    s.wantsDraw = false
+    // A console that changed, an Image of another size, or none yet: only a
+    // drawing shows that, and it answers for the frame.
     s.isOwed = true
     $.ui.invalidate('ui.render')
     return
@@ -245,6 +254,32 @@ async function shown($: EngineInterface, s: Showing, frame: Frame) {
   await $.clock.sleep(DENIED_MS)
   // Nobody read it, so the child removes it.
   say($, s, 'dropped')
+}
+
+/**
+ * The pane drawn again, as its console changed. A picture is drawn again
+ * with it, and the terminal removed the shown frame's pixels once it read
+ * them: drawn now, the picture would be gone till the next frame, which a
+ * still screen sends seldom. So the child is asked for its newest frame, and
+ * the pane drawn with that; without one soon, drawn anyway.
+ */
+function redraw($: EngineInterface, s: Showing) {
+  if (s.frame === undefined || s.drawn === undefined || s.isLeaving) {
+    $.ui.invalidate('ui.render')
+    return
+  }
+  // Asked already: that drawing shows this change too.
+  if (s.wantsDraw) return
+  s.wantsDraw = true
+  say($, s, 'again')
+  void $.clock
+    .sleep(AGAIN_MS)
+    .then(() => {
+      if (!s.wantsDraw) return
+      s.wantsDraw = false
+      $.ui.invalidate('ui.render')
+    })
+    .catch(() => undefined)
 }
 
 /** Reads the child until it ends: the loop is how its lines are heard. */
@@ -284,7 +319,7 @@ async function pump($: EngineInterface, s: Showing) {
             s.chrome = { rows: said.rows, ...(said.mark ? { mark: said.mark } : {}) }
           } else if (said.says === 'mark') s.mark = said.mark
           else s.error = said.text
-          $.ui.invalidate('ui.render')
+          redraw($, s)
         }
       }
     }
@@ -373,6 +408,7 @@ async function start($: EngineInterface, asked: Extract<Asked, { does: 'show' }>
     isDesktop: asked.isDesktop,
     status: 'finding the machine…',
     isOwed: false,
+    wantsDraw: false,
     room: '',
     seen: 0,
     isLeaving: false,
