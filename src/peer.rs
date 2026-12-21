@@ -30,6 +30,9 @@ pub struct Viewer {
     /// closing the connection does not end the track's stream, and a thread
     /// waiting on it would wait for ever.
     _drawn: watch::Sender<()>,
+    /// A frame came on this connection's own video: a picture shown before
+    /// it is the last connection's, drawn again.
+    framed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Drop for Viewer {
@@ -61,11 +64,14 @@ impl Viewer {
         let runtime = tokio::runtime::Handle::current();
         let screen = screen.clone();
         let (drawn, ended) = watch::channel(());
+        let framed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let got = framed.clone();
         pc.on_track(Some(Box::new(move |event| {
             let MediaStreamTrack::Video(track) = event.track else {
                 return;
             };
             let (runtime, screen, mut ended) = (runtime.clone(), screen.clone(), ended.clone());
+            let got = got.clone();
             // Drawing waits for the terminal, so it gets a thread. The stream
             // keeps one frame, the newest: a slow terminal skips, never lags.
             std::thread::spawn(move || {
@@ -79,6 +85,7 @@ impl Viewer {
                         }
                     });
                     let Some(frame) = frame else { break };
+                    got.store(true, std::sync::atomic::Ordering::Release);
                     screen.show(&frame);
                 }
             });
@@ -131,7 +138,13 @@ impl Viewer {
             pc,
             control,
             _drawn: drawn,
+            framed,
         })
+    }
+
+    /// Whether a frame has come on this connection's video.
+    pub fn framed(&self) -> bool {
+        self.framed.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub async fn offer(&self) -> Result<SessionDescription, String> {

@@ -188,7 +188,9 @@ async fn connected(
                         v.pc.set_remote_description(answer).await.map_err(text)?;
                         answered = true;
                         for candidate in early.drain(..) {
-                            v.pc.add_ice_candidate(candidate).await.map_err(text)?;
+                            if let Err(e) = v.pc.add_ice_candidate(candidate).await {
+                                log(format!("skipped an address: {}", text(e)));
+                            }
                         }
                     }
                     ("candidate", Some(v)) => {
@@ -198,14 +200,30 @@ async fn connected(
                             message["candidate"].as_str().unwrap_or(""),
                         );
                         match candidate {
-                            Ok(c) if answered => v.pc.add_ice_candidate(c).await.map_err(text)?,
+                            // One address the connection cannot take is not the
+                            // end of it, as in Limrun's viewer.
+                            Ok(c) if answered => {
+                                if let Err(e) = v.pc.add_ice_candidate(c).await {
+                                    log(format!("skipped an address: {}", text(e)));
+                                }
+                            }
                             Ok(c) => early.push(c),
                             Err(_) => log("skipped an address".into()),
                         }
                     }
+                    // As Limrun's viewer: only a refusal of this session's own
+                    // offer, or of its configuration, ends the connection.
                     ("signalingError", _) => {
                         let why = message["error"].as_str().unwrap_or("unknown");
-                        return Err(format!("the machine refused: {why}"));
+                        let ours = message["sessionId"].as_str() == Some(session.as_str());
+                        let setup = matches!(
+                            message["requestType"].as_str(),
+                            Some("offer" | "requestRtcConfiguration")
+                        );
+                        if ours && setup {
+                            return Err(format!("the machine refused: {why}"));
+                        }
+                        log(format!("the machine refused something else: {why}"));
                     }
                     _ => heard(Heard::Machine(message)),
                 }
@@ -273,7 +291,11 @@ async fn connected(
                 }
                 send(ask).await?;
             }
-            () = pictures.notified(), if !*shown => *shown = true,
+            // Only a picture of this connection: the last one's, drawn again
+            // for a mark or a resize, says nothing of it.
+            () = pictures.notified(), if !*shown => {
+                *shown = viewer.as_ref().is_some_and(Viewer::framed);
+            }
             _ = nudge.tick(), if *open && !*shown => {
                 send(json!({ "type": "requestFrame" })).await?;
             }
