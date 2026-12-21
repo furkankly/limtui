@@ -1,4 +1,0 @@
-# libwebrtc's Objective-C categories are dropped without this, and the
-# program aborts as it starts. rustflags of a dependency do not reach here.
-[target.'cfg(target_vendor = "apple")']
-rustflags = ["-C", "link-args=-ObjC"]
