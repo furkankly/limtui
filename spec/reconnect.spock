@@ -116,9 +116,11 @@ impl State {
         self.phase != Over(NoAnswer)
     }
 
-    // A view that never showed the machine ends only after trying again.
+    // A view that never showed the machine ends only after it connected
+    // three times in all, as Limrun's viewer does: not FIRST, which a model
+    // sets.
     fn tried_again_first(self) -> Bool {
-        self.phase == Over(NeverShown) ==> self.tries == FIRST
+        self.phase == Over(NeverShown) ==> self.tries == 2
     }
 
     // A deleted machine's view ends.
@@ -155,7 +157,6 @@ model one_blip_ends_it {
 model gave_up_at_once {
     ..limtui;
     const FIRST = 0;
-    invariants = [State::tried_again_first];
     properties = [];
     expect = invariant(State::tried_again_first);
 }
