@@ -16,6 +16,8 @@ pub enum Input {
     Text(String),
     /// Pasted, or a file dropped on the terminal, which pastes its path.
     Paste(String),
+    /// A paste past the most one holds: let go, the rest of it too.
+    Overlong,
     /// The terminal's window came to the front, or left it.
     Focus(bool),
     Key(Key),
@@ -184,6 +186,8 @@ impl Key {
 pub struct Reader {
     bytes: Vec<u8>,
     chunk: [u8; 4096],
+    /// Within a paste too long to hold, let go up to its end.
+    dropping: bool,
 }
 
 /// How long an Escape waits for what would make it a sequence, a read cut
@@ -195,6 +199,7 @@ impl Reader {
         Self {
             bytes: vec![],
             chunk: [0; 4096],
+            dropping: false,
         }
     }
 
@@ -204,7 +209,16 @@ impl Reader {
             Ok(n) if n > 0 => self.bytes.extend(&self.chunk[..n]),
             _ => return None,
         }
+        if self.dropping {
+            self.dropping = drop_paste(&mut self.bytes);
+            if self.dropping {
+                return Some(vec![]);
+            }
+        }
         let mut found = parse(&mut self.bytes);
+        if found.contains(&Input::Overlong) {
+            self.dropping = drop_paste(&mut self.bytes);
+        }
         // An Escape alone is the key, unless the rest of a sequence follows
         // at once.
         if self.bytes == [0x1b] && !readable(ESCAPE_WAIT_MS) {
@@ -213,6 +227,24 @@ impl Reader {
         }
         Some(found)
     }
+}
+
+/// Lets go of a too long paste's bytes up to its end, and says whether it
+/// has not come yet. Ctrl+Q, which a paste holds rarely, still quits: the
+/// rest is read from it.
+fn drop_paste(bytes: &mut Vec<u8>) -> bool {
+    if let Some(end) = pasted(bytes) {
+        bytes.drain(..end + 6);
+        return false;
+    }
+    if let Some(quit) = bytes.iter().position(|c| *c == 0x11) {
+        bytes.drain(..quit);
+        return false;
+    }
+    // The end's start may be what came last.
+    let keep = bytes.len().saturating_sub(5);
+    bytes.drain(..keep);
+    true
 }
 
 /// Whether the terminal has sent more within `ms`.
@@ -235,15 +267,20 @@ pub fn parse(bytes: &mut Vec<u8>) -> Vec<Input> {
         let Some((used, input)) = one(rest) else {
             break;
         };
+        // What follows a paste too long to hold is the caller's to let go.
+        let overlong = input == Some(Input::Overlong);
         found.extend(input);
         at += used;
+        if overlong {
+            break;
+        }
     }
     bytes.drain(..at);
     found
 }
 
-/// The most a paste holds before its end comes: past it, it is typed as it
-/// comes. Each read looks through it again for the end, so it bounds that too.
+/// The most a paste holds before its end comes: past it, it is let go. Each
+/// read looks through it again for the end, so it bounds that too.
 const PASTE_MOST: usize = 1 << 20;
 
 /// Where a paste's end marker is in what follows its start.
@@ -290,9 +327,10 @@ fn one(b: &[u8]) -> Option<(usize, Option<Input>)> {
                 Some((6 + end + 6, Some(Input::Paste(text.replace('\r', "\n")))))
             }
             // A paste whose end has not come keeps what follows, but not
-            // forever: Ctrl+Q still quits, and past PASTE_MOST it is taken as
-            // typed, as it comes. The start is let go.
-            None if body.len() > PASTE_MOST || body.contains(&0x11) => Some((6, None)),
+            // forever: Ctrl+Q still quits, typed as it comes, and past
+            // PASTE_MOST the paste is let go, to its end.
+            None if body.contains(&0x11) => Some((6, None)),
+            None if body.len() > PASTE_MOST => Some((6, Some(Input::Overlong))),
             None => None,
         },
         [0x1b, b'[', ..] => {
@@ -618,15 +656,25 @@ mod tests {
         // Ctrl+Q still quits.
         let (found, _) = all(b"\x1b[200~half\x11");
         assert_eq!(found, [Input::Text("half".into()), Input::Quit]);
-        // Past the most a paste holds, it is typed as it comes.
+        // Past the most a paste holds, it is let go, up to its end.
+        let mut reader = Reader::new();
         let mut long = b"\x1b[200~".to_vec();
         long.extend(std::iter::repeat_n(b'a', PASTE_MOST + 1));
-        let (found, rest) = all(&long);
-        assert!(
-            rest.is_empty() && matches!(&found[..], [Input::Text(t)] if t.len() == PASTE_MOST + 1)
-        );
-        // Its end, coming later, is nothing.
-        assert_eq!(all(b"\x1b[201~b").0, [Input::Text("b".into())]);
+        let mut found = vec![];
+        for piece in long.chunks(4096) {
+            found.extend(reader.next(&mut &piece[..]).unwrap());
+        }
+        found.extend(reader.next(&mut &b"aaa\x1b[20"[..]).unwrap());
+        found.extend(reader.next(&mut &b"1~b"[..]).unwrap());
+        assert_eq!(found, [Input::Overlong, Input::Text("b".into())]);
+        // Ctrl+Q within it still quits.
+        let mut reader = Reader::new();
+        let mut found = vec![];
+        for piece in long.chunks(4096) {
+            found.extend(reader.next(&mut &piece[..]).unwrap());
+        }
+        found.extend(reader.next(&mut &b"aa\x11"[..]).unwrap());
+        assert_eq!(found, [Input::Overlong, Input::Quit]);
     }
 
     #[test]

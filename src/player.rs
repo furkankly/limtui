@@ -131,7 +131,7 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
     }
     // Closes when the person quits, so that works while still connecting:
     // true if the player let go of something held, which is still to go out.
-    let (quit, mut quitted) = oneshot::channel::<bool>();
+    let (quit, mut asked_to_quit) = oneshot::channel::<bool>();
     let player = Player {
         // The test screen takes what an iPhone does.
         kind: kind.unwrap_or(Kind::Iphone),
@@ -162,11 +162,11 @@ fn run(machine: Option<&Machine>, out: Out, console: bool) -> Result<(), String>
         tokio::pin!(connected);
         let let_go = tokio::select! {
             result = &mut connected => return result,
-            let_go = &mut quitted => let_go,
+            let_go = &mut asked_to_quit => let_go,
             // A closed pane or window ends here; the machine runs on.
             () = tui::told_to_stop() => {
                 tell(Msg::Close);
-                (&mut quitted).await
+                (&mut asked_to_quit).await
             }
         };
         // The connection carries what the player let go of before it ends:
@@ -330,6 +330,11 @@ impl Player {
         }
         let messages = match input {
             Input::Quit => return false,
+            Input::Overlong => {
+                self.journal
+                    .note("error: the paste is over 1 MB, and was not sent");
+                vec![]
+            }
             Input::Shown(id, answer) => {
                 self.screen.answer(id, answer);
                 return true;
@@ -822,7 +827,8 @@ fn pressed(kind: Kind, key: Struck, mods: Mods) -> Vec<Vec<u8>> {
         let held: Vec<u16> = held.iter().filter(|h| h.0).map(|h| h.1).collect();
         return control::desktop_key(code, &held);
     }
-    if key == Struck::Char('m') && (mods.cmd || mods.ctrl) {
+    // Android's Menu key, as in Limrun's viewer; an iPhone has none.
+    if kind == Kind::Android && key == Struck::Char('m') && (mods.cmd || mods.ctrl) {
         return control::key(PHONE_MENU).to_vec();
     }
     let code = match key {
@@ -1052,12 +1058,7 @@ fn pointer(
         (_, true) => Action::Up,
         (_, false) => Action::Down,
     };
-    // A press ends the wheel's drag first: its finger lifts.
-    let mut out = if action == Action::Down {
-        wheel_rests(held, true)
-    } else {
-        vec![]
-    };
+    let mut out = vec![];
     // What went down on the picture also comes up, wherever the mouse is,
     // even where the picture is being laid out again.
     let at = looks.point(x, y, held.buttons != 0);
@@ -1090,7 +1091,14 @@ fn pointed(
     alt: bool,
 ) -> Vec<Vec<u8>> {
     let mut said = vec![];
-    let out = step(kind, held, action, button, point, alt, &mut said);
+    // A press ends the wheel's drag first, from a terminal or a host: its
+    // finger is the same as a press's.
+    let mut out = if action == Action::Down {
+        wheel_rests(held, true)
+    } else {
+        vec![]
+    };
+    out.extend(step(kind, held, action, button, point, alt, &mut said));
     if !kind.is_desktop() {
         let (event, button) = match action {
             Action::Down => ("press", Some(button)),
@@ -1169,8 +1177,16 @@ fn step(
                 said.extend([(Action::Up, Finger::Two), (Action::Up, Finger::One)]);
                 pinch(kind, Action::Up, fingers)
             }
-            // Other buttons do nothing to a finger.
-            _ => vec![],
+            // Other buttons do nothing to a finger, but are held: pressed
+            // again, they come up first, once.
+            Action::Down => {
+                held.buttons |= button;
+                vec![]
+            }
+            Action::Up => {
+                held.buttons &= !button;
+                vec![]
+            }
         };
     }
     let pinched = !desktop && alt && action == Action::Down && button == 1;
@@ -1427,21 +1443,40 @@ mod tests {
                 control::touch(Action::Move, left)
             ]
         );
-        // A press lifts it first; closing does too.
+        // A press lifts it first, from a terminal or a host's pointer line.
         let pressed = pointed(Kind::Android, &mut held, Action::Down, 1, AT, false);
-        assert_eq!(pressed, [control::touch(Action::Down, AT)]);
-        assert!(
-            held.wheel.is_some(),
-            "pointed leaves the wheel to pointer()"
-        );
         assert_eq!(
-            let_go(Kind::Android, &mut held)[0],
-            control::touch(Action::Up, left)
+            pressed,
+            [
+                control::touch(Action::Up, left),
+                control::touch(Action::Down, AT)
+            ]
         );
+        assert!(held.wheel.is_none());
+        // Closing lifts it too.
+        let mut held = Held::default();
+        wheel(Kind::Android, &mut held, AT, 0, 1);
+        assert!(!let_go(Kind::Android, &mut held).is_empty());
+        assert!(held.wheel.is_none());
         // A finger already down: the wheel leaves it be.
         let mut held = Held::default();
         pointed(Kind::Iphone, &mut held, Action::Down, 1, AT, false);
         assert!(wheel(Kind::Iphone, &mut held, AT, 0, 1).is_empty());
+    }
+
+    #[test]
+    fn another_button_pressed_again_through_a_pinch_comes_up_once() {
+        let mut held = Held::default();
+        pointed(Kind::Iphone, &mut held, Action::Down, 2, AT, false);
+        pointed(Kind::Iphone, &mut held, Action::Down, 1, AT, true);
+        // Up and down again while the pinch goes on: it ends, and nothing
+        // goes to the phone for it.
+        assert!(pointed(Kind::Iphone, &mut held, Action::Up, 2, AT, false).is_empty());
+        assert!(pointed(Kind::Iphone, &mut held, Action::Down, 2, AT, false).is_empty());
+        assert!(pointed(Kind::Iphone, &mut held, Action::Down, 2, AT, false).is_empty());
+        assert_eq!(held.buttons, 3);
+        let up = pointed(Kind::Iphone, &mut held, Action::Up, 1, AT, false);
+        assert_eq!(up.len(), 1, "the pinch's fingers come up");
     }
 
     #[test]
@@ -1465,6 +1500,9 @@ mod tests {
         assert!(pointed(Kind::Iphone, &mut held, Action::Down, 2, AT, false).is_empty());
         let up = pointed(Kind::Iphone, &mut held, Action::Up, 1, AT, false);
         assert_eq!(up, [control::two_fingers(Action::Up, to, other)]);
+        // The right button is still down, and comes up as nothing.
+        assert_eq!(held.buttons, 2);
+        assert!(pointed(Kind::Iphone, &mut held, Action::Up, 2, AT, false).is_empty());
         assert_eq!(held.buttons, 0);
         // After it, a press is one finger again.
         let one = pointed(Kind::Iphone, &mut held, Action::Down, 1, AT, false);
