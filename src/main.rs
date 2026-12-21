@@ -61,9 +61,9 @@ Limrun's skills. limtui needs lim 0.84 or newer, logged in.
 Options:
   --split right|left|down|up
               Show it in a new split beside this pane, made by the terminal:
-              Rex, tmux, WezTerm or kitty (kitty: right or down). Says
-              a line of JSON once it shows, and opens no second view of a
-              machine already shown
+              Rex, tmux or kitty (kitty: right or down), or WezTerm on
+              Linux. Says a line of JSON once it shows, and opens no second
+              view of a machine already shown
   --pipe      Draw nothing: tell a host what to draw on stdout, the console as
               text and each frame by name, and read the mouse and keys from
               stdin (the Claude Code plugin's pane does)
@@ -73,8 +73,9 @@ Options:
               limtui's version
 
 It draws in a terminal that shows pictures the way kitty does, on this
-computer and not over SSH: Ghostty, kitty and Rex do, and WezTerm is
-supported but not tested. Inside tmux it draws through to the terminal tmux
+computer and not over SSH: Ghostty, kitty and Rex do. WezTerm does not on
+macOS, where it cannot read the shared memory the pictures come through;
+on Linux it is untested. Inside tmux it draws through to the terminal tmux
 runs in, once tmux allows it: tmux set -g allow-passthrough on.
 
 The view is Limrun's console: the device in its frame, with its buttons,

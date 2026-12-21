@@ -1224,11 +1224,13 @@ fn check_tmux() -> Result<(), String> {
         return Err("tmux passes no pictures on: run tmux set -g allow-passthrough on".into());
     }
     let outside = tmux(&["display-message", "-p", "#{client_termtype}"]).to_lowercase();
-    let draws = ["ghostty", "kitty", "rex", "wezterm"];
-    if !draws.iter().any(|name| outside.contains(name)) {
+    // WezTerm draws through tmux only off macOS: see split::WEZTERM_ON_MACOS.
+    let wezterm = !cfg!(target_os = "macos") && outside.contains("wezterm");
+    let draws = ["ghostty", "kitty", "rex"];
+    if !wezterm && !draws.iter().any(|name| outside.contains(name)) {
         return Err(format!(
             "tmux runs in {}, which limtui cannot draw in from inside tmux. \
-             Ghostty, kitty, Rex and WezTerm can",
+             Ghostty, kitty and Rex can",
             if outside.is_empty() {
                 "a terminal that did not say which"
             } else {

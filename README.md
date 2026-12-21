@@ -68,10 +68,14 @@ computer as limtui: it does not work over SSH.
 | [kitty](https://sw.kovidgoyal.net/kitty/) | yes | right or down in the splits layout, with `allow_remote_control yes` in kitty.conf; other layouts place it their own way, and stack is refused |
 | [Rex](https://www.superlogical.com/rex) | yes | any side |
 | [tmux](https://github.com/tmux/tmux), inside one of these | yes, with `tmux set -g allow-passthrough on` | any side |
-| [WezTerm](https://wezterm.org) | supported, not tested | any side |
+| [WezTerm](https://wezterm.org) | not on macOS: it cannot read the shared memory the picture comes through ([wezterm#7631](https://github.com/wezterm/wezterm/issues/7631)); on Linux untested | on Linux |
+
+Alacritty, Apple's Terminal and Warp cannot show the picture: Alacritty and Terminal
+take no pictures the kitty way, and Warp takes them only inline. In any terminal that
+cannot show it, limtui says so as it starts.
 
 Keys held with others reach the machine through the kitty keyboard protocol, which
-Ghostty, kitty and WezTerm have: Cmd shortcuts too, except those the terminal or macOS
+Ghostty and kitty have: Cmd shortcuts too, except those the terminal or macOS
 keeps for itself (Cmd+C, Cmd+V, Cmd+Q, Cmd+Tab). Elsewhere Ctrl and Alt with a key,
 and Shift, Alt or Ctrl with arrows and F-keys, arrive as xterm sends them; Cmd does not.
 
@@ -136,7 +140,7 @@ The plugin runs the `limtui` installed above. Two options can be set as it insta
 default), whether the pane follows the agent.
 
 Where Claude Code draws no pictures in your terminal, the plugin opens limtui in a
-split beside the conversation instead: in Rex, tmux, WezTerm or kitty.
+split beside the conversation instead: in Rex, tmux or kitty.
 
 The pane is the same console as in a terminal, drawn by the same code: `limtui --pipe`
 lays it out in the pane and tells the plugin what to paint, and the plugin passes the

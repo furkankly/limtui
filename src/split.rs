@@ -49,6 +49,11 @@ pub enum Terminal {
     Kitty { window: String },
 }
 
+/// WezTerm on macOS reads a picture's shared memory as a file, which macOS
+/// refuses (wezterm/wezterm#7631), so not one frame would show in its split.
+pub const WEZTERM_ON_MACOS: &str = "WezTerm cannot show limtui's pictures on macOS: it cannot read \
+     the shared memory they come through. Run limtui in Ghostty, kitty or Rex";
+
 /// The terminal the caller is in, from its environment. A terminal started
 /// from another inherits the other's settings, so a pane's id counts only
 /// beside the mark its own terminal sets afresh in every pane: TERM_PROGRAM,
@@ -64,14 +69,17 @@ pub fn detect(env: &impl Fn(&str) -> Option<String>) -> Result<Terminal, String>
         return Ok(Terminal::Kitty { window });
     }
     if let Some(pane) = set("WEZTERM_PANE").filter(|_| program == "WezTerm") {
+        if cfg!(target_os = "macos") {
+            return Err(WEZTERM_ON_MACOS.into());
+        }
         return Ok(Terminal::Wezterm { pane });
     }
     if let Some(block) = set("REX_BLOCK").filter(|_| program == "rex") {
         return Ok(Terminal::Rex { block });
     }
     Err(
-        "this terminal is not one limtui can split: Rex, tmux, WezTerm and kitty are. \
-         Run limtui in a pane of your own instead"
+        "this terminal is not one limtui can split: Rex, tmux and kitty are, and WezTerm \
+         on Linux. Run limtui in a pane of your own instead"
             .into(),
     )
 }
@@ -429,7 +437,11 @@ mod tests {
         let wezterm = [("WEZTERM_PANE", "4"), ("TERM_PROGRAM", "WezTerm")];
         assert_eq!(
             detect(&env(&wezterm)),
-            Ok(Terminal::Wezterm { pane: "4".into() })
+            if cfg!(target_os = "macos") {
+                Err(WEZTERM_ON_MACOS.into())
+            } else {
+                Ok(Terminal::Wezterm { pane: "4".into() })
+            }
         );
         // Ghostty started from Rex: REX_BLOCK is left over, and Ghostty is no Rex.
         assert!(

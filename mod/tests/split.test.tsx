@@ -90,7 +90,7 @@ test("after the move, the agent's stream-device is answered from the split, and 
 
 test('a terminal that cannot split says why, and Limrun\'s own answer stands', async ($, on) => {
   const w = world(on)
-  w.refuseSplits('this terminal is not one limtui can split: Rex, tmux, WezTerm and kitty are')
+  w.refuseSplits('this terminal is not one limtui can split: Rex, tmux and kitty are, and WezTerm on Linux')
   const ui = await refusedForGood($, w)
   expect(w.toasts.join('\n')).toContain('not one limtui can split')
   w.exit()

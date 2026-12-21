@@ -155,7 +155,7 @@ const HELP =
   '/limtui close        close the pane, or the split; the machine runs on\n' +
   '\n' +
   'Where Claude Code draws no pictures in this terminal, the machine is shown in\n' +
-  'a split beside the conversation instead: in Rex, tmux, WezTerm or kitty.'
+  'a split beside the conversation instead: in Rex, tmux or kitty.'
 
 type Child = Awaited<ReturnType<EngineInterface['process']['open']>>['token']
 
