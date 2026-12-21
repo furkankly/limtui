@@ -110,13 +110,14 @@ pub fn hide() -> String {
 }
 
 /// The text of the cells standing for the mark inside tmux, in the
-/// mark's colour: the first marked as its row's and column's first.
-pub fn cells(columns: u16) -> Vec<String> {
+/// mark's colour: the first marked as its row's and column's first, and
+/// with `top`, the mark that names its id's top byte.
+pub fn cells(columns: u16, top: char) -> Vec<String> {
     use crate::placeholder::{CELL, MARKS};
     (0..columns)
         .map(|n| {
             if n == 0 {
-                [CELL, MARKS[0], MARKS[0]].iter().collect()
+                [CELL, MARKS[0], MARKS[0], top].iter().collect()
             } else {
                 CELL.to_string()
             }
@@ -225,13 +226,17 @@ mod tests {
             format!("\x1b_Ga=p,U=1,i={id},p=1,c=3,r=1,q=2\x1b\\")
         );
         assert_eq!(
-            cells(3),
-            ["\u{10EEEE}\u{305}\u{305}", "\u{10EEEE}", "\u{10EEEE}"]
+            cells(3, '\u{30E}'),
+            [
+                "\u{10EEEE}\u{305}\u{305}\u{30E}",
+                "\u{10EEEE}",
+                "\u{10EEEE}"
+            ]
         );
         assert!(hide().contains(&format!("i={id},")));
-        // This process's own, below what a placeholder's colour carries,
-        // and never the device's.
-        assert!(id < 1 << 24);
+        // This process's own, which a placeholder names by one of 256
+        // colours and a mark, and never the device's.
+        assert_eq!(id & 0x00FF_FF00, 0);
         assert_ne!(id, crate::screen::own_id(1));
     }
 

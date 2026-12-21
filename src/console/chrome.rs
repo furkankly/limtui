@@ -368,10 +368,10 @@ pub(super) fn header(
             let at = Rect::new(line.x, line.y, columns, 1);
             // Inside tmux, the cells that stand for it are the header's own.
             if ui.tmux {
-                let (r, g, b) = crate::placeholder::colour(logo::id());
-                let mark_colour = Color::Rgb(r, g, b);
+                let (colour, top) = crate::placeholder::naming(logo::id());
+                let mark_colour = Color::Indexed(colour);
                 let buffer = f.buffer_mut();
-                for (n, text) in logo::cells(columns).iter().enumerate() {
+                for (n, text) in logo::cells(columns, top).iter().enumerate() {
                     buffer[(at.x + n as u16, at.y)]
                         .set_symbol(text)
                         .set_fg(mark_colour);

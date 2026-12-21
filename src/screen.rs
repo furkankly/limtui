@@ -42,11 +42,12 @@ pub fn write_through(sequence: &str) -> std::io::Result<()> {
     write(picture(sequence).as_bytes())
 }
 
-/// One of this process's own picture ids, `n` of 1 to 7: from its pid, so
-/// views in tmux panes of one terminal, which share its pictures, never
-/// take each other's. Below 2^24, the most a placeholder's colour carries.
+/// One of this process's own picture ids, `n` of 1 to 7: its top byte from
+/// the pid, so views in tmux panes of one terminal, which share its
+/// pictures, seldom take each other's. Placeholders name it by `n` as one
+/// of 256 colours, which any tmux passes on, and the top byte as a mark.
 pub(crate) fn own_id(n: u32) -> u32 {
-    (std::process::id() % (1 << 21)) * 8 + (n & 7)
+    ((1 + std::process::id() % 255) << 24) | (n & 7)
 }
 
 /// The picture's id inside tmux, where one placement is redrawn in place.
@@ -54,14 +55,14 @@ fn placed() -> u32 {
     own_id(1)
 }
 
-/// The first of the ids frames take in turn outside tmux, each new: above
-/// every id of `own_id`, so never the mark's.
-const FIRST_FRAME: u32 = 1 << 24;
+/// The first of the ids frames take in turn outside tmux, each new: below
+/// 2^24, where no id of `own_id` is, so never the mark's.
+const FIRST_FRAME: u32 = 8;
 
 /// The id of the `n`th frame drawn outside tmux: a late answer for an earlier
 /// one is never taken for it.
 fn frame_id(n: u64) -> u32 {
-    FIRST_FRAME + (n % u64::from(u32::MAX - FIRST_FRAME)) as u32
+    FIRST_FRAME + (n % u64::from((1 << 24) - FIRST_FRAME)) as u32
 }
 
 /// The other screen, no cursor, every mouse move, in pixels where known,
@@ -1235,16 +1236,6 @@ fn check_tmux() -> Result<(), String> {
             }
         ));
     }
-    // The picture's cells name it by a 24-bit colour, which tmux passes on
-    // only to a terminal it knows has them; else it sends the nearest of
-    // 256, which names no picture.
-    let features = tmux(&["display-message", "-p", "#{client_termfeatures}"]);
-    if !features.is_empty() && !features.split(',').any(|f| f == "RGB") {
-        return Err(format!(
-            "tmux passes no 24-bit colour on to {outside}, which limtui needs inside tmux: \
-             run tmux set -as terminal-features ',{outside}:RGB' and attach again"
-        ));
-    }
     Ok(())
 }
 
@@ -1687,11 +1678,12 @@ mod tests {
         assert_ne!(frame_id(1), frame_id(2));
         assert_ne!(frame_id(1), frame_id(3));
         // It wraps far on, back to the first.
-        assert_eq!(frame_id(u64::from(u32::MAX - FIRST_FRAME)), FIRST_FRAME);
-        // This process's own ids, which a placeholder's colour carries, are
-        // below every frame's.
+        assert_eq!(frame_id(u64::from((1 << 24) - FIRST_FRAME)), FIRST_FRAME);
+        assert!(frame_id(u64::from((1 << 24) - FIRST_FRAME) - 1) < 1 << 24);
+        // This process's own ids, which placeholders name by a colour and a
+        // mark, are above every frame's.
         for n in 1..8 {
-            assert!(own_id(n) > 0 && own_id(n) < FIRST_FRAME);
+            assert!(own_id(n) >= 1 << 24 && own_id(n) & 0x00FF_FFFF == n);
         }
         assert_ne!(placed(), crate::logo::id());
     }

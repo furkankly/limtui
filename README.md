@@ -63,7 +63,7 @@ computer as limtui: it does not work over SSH.
 | [Ghostty](https://ghostty.org) | yes | |
 | [kitty](https://sw.kovidgoyal.net/kitty/) | yes | right or down in the splits layout, with `allow_remote_control yes` in kitty.conf; other layouts place it their own way, and stack is refused |
 | [Rex](https://www.superlogical.com/rex) | yes | any side |
-| [tmux](https://github.com/tmux/tmux), inside one of these | yes, with `tmux set -g allow-passthrough on` and 24-bit colour (`COLORTERM=truecolor`, or a terminal whose terminfo says `Tc`, as kitty's and Ghostty's do) | any side |
+| [tmux](https://github.com/tmux/tmux), inside one of these | yes, with `tmux set -g allow-passthrough on` | any side |
 | [WezTerm](https://wezterm.org) | supported, not tested | any side |
 
 Keys held with others reach the machine through the kitty keyboard protocol, which
