@@ -41,6 +41,9 @@ Built on [ratatui](https://ratatui.rs) and [libwebrtc](https://webrtc.org).
   <img src="https://raw.githubusercontent.com/furkankly/limtui/main/assets/readme/limtui.png" width="720" alt="A terminal split in half: on the left Claude Code, asked only to start an iPhone, starts one on Limrun; on the right limtui shows that iPhone live on its Home screen, with its buttons above it and Limrun's inspector beside it">
 </p>
 
+Testing [ligament](https://github.com/furkankly/ligament), a graph your agent draws that you can
+rewire and hand back, on a Limrun Windows machine:
+
 ![Two panes side by side: on the left Claude Code on a Mac asks to draw a login-flow graph on a Limrun Windows machine; on the right limtui shows that machine, where the request is typed into Claude Code and a graph of five steps is drawn; then the person types /graph on Windows and the graph opens as a canvas](https://raw.githubusercontent.com/furkankly/limtui/main/assets/readme/demo.gif)
 
 ## Supported machines
