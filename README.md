@@ -185,12 +185,19 @@ and `/limtui close`.
 
 ## Features
 
+limtui supports every feature of Limrun's web console, except:
+
+- Starting, stopping or deleting a machine. `lim`, or your agent, does that.
+- Sending your computer's camera and microphone to the device.
+- The foldable and Duo iPhones' fold, hinge and side-button controls, and the 3D frames of
+  those iPhones and the MacBook.
+
 **The device, live**
 
 - The device in its frame, drawn at the terminal's own pixel size and the stream's frame rate.
 - Click and drag to touch, Alt+drag to pinch. Keys go to the machine.
-- The wheel scrolls, up and down and sideways. On a phone it drags a finger, as Limrun's own viewer does, and lifts it once the wheel stops.
-- A paste reaches the machine as Limrun's viewer sends it: on a Mac it goes on the clipboard and Cmd+V pastes it, on an iPhone or an Android it goes on the clipboard and is pasted, so any text arrives whole. On Windows, where Limrun's viewer pastes nothing, it is typed. What is copied on an iPhone comes back to your computer when you leave the window.
+- The wheel scrolls, up and down and sideways. On a phone it drags a finger, and lifts it once the wheel stops.
+- A paste arrives whole: on a Mac it goes on the clipboard and Cmd+V pastes it, on an iPhone or an Android it goes on the clipboard and is pasted, and on Windows it is typed. What is copied on an iPhone comes back to your computer when you leave the window.
 - Paste limits: a Mac paste over about 256 KB is not sent (an error says so), a longer phone paste is typed in pieces, and Windows types the first 10,000 characters. No paste over 1 MB is sent, on any machine.
 - An app dropped on the terminal installs: on an iPhone `.ipa`, `.app`, `.zip` or `.tar.gz`; on Android `.apk` or `.apks`; on macOS `.app`, `.dmg`, `.pkg` or `.zip`; on Windows `.exe`, `.msi`, `.msix`, `.appx` or `.zip`.
 - A lost connection is made again; the view says when it is reconnecting.
@@ -229,7 +236,7 @@ and `/limtui close`.
 | Key | Does |
 | --- | --- |
 | any key | goes to the machine, with Shift, Alt (Option), Ctrl or Cmd held, and F1 to F12 |
-| Cmd+M or Ctrl+M on Android | its Menu key, as in Limrun's viewer. Ctrl+M needs a terminal with the kitty keyboard protocol (elsewhere it is Enter); Cmd+M works where the terminal passes Cmd |
+| Cmd+M or Ctrl+M on Android | its Menu key. Ctrl+M needs a terminal with the kitty keyboard protocol (elsewhere it is Enter); Cmd+M works where the terminal passes Cmd |
 | Ctrl+Q | closes the view, as Close does; the machine runs on |
 | Alt+drag | pinches |
 | Cmd+V / paste | pastes on the machine |
@@ -249,7 +256,7 @@ In a build's log:
 
 - **One loop per view.** Everything a view does (the picture, your input, the inspector, the console's own state) runs on one loop that owns it, and the threads that read the network or the terminal tell it what they heard. Nothing is shared behind a lock.
 - **The picture thread owns the terminal.** It alone writes to it: frames through shared memory with the kitty graphics protocol, and the console's cells drawn by ratatui around them.
-- **WebRTC to the machine.** The video comes over the machine's own WebRTC stream, as in Limrun's web console, and input goes back on its data channel.
+- **WebRTC to the machine.** The video comes over the machine's own WebRTC stream, and input goes back on its data channel.
 - **The machine's own API.** The inspector reads the machine's API directly, with the token `lim` gives as the view starts. The token is kept in memory only: never written to disk, a log or the screen.
 - **limtui never creates or deletes a machine.** Closing the view, however it ends, leaves the machine as it was.
 
