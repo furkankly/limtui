@@ -213,6 +213,13 @@ let showing: Showing | undefined
 /** Why the last one ended, when it was not asked to. */
 let ended = ''
 
+/**
+ * The machine the agent last started or showed, with lim or Limrun's MCP
+ * server, till it is deleted: what `/limtui` alone shows. lim remembers its
+ * own creates for the workspace; an MCP create it never sees.
+ */
+let agentMachine: string | undefined
+
 /** One line to the child. Sends go in the order made. */
 function say($: EngineInterface, s: Showing, line: string) {
   void $.process.send({ token: s.token, text: `${line}\n` }).catch(() => undefined)
@@ -452,6 +459,8 @@ async function follow(
   id: string | undefined,
   kind = id?.split('_')[0] ?? '',
 ): Promise<'shown' | 'waits' | 'split' | undefined> {
+  // Unnamed, it is the one lim remembers here, which /limtui alone asks for.
+  agentMachine = id
   // Not there to run: said once, and not again at every create.
   if (!follows || surface !== 'terminal' || isMissing) return
   if (splits) {
@@ -533,7 +542,12 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'limtui' }, async ($, e) => {
-    const asked = readAsked(e.args)
+    const named = readAsked(e.args)
+    // Nothing named: the machine the agent last started or showed, which an
+    // MCP create leaves lim no record of; else the one lim remembers here.
+    const asked = named.does === 'show' && named.words.length === 0 && agentMachine !== undefined
+      ? readAsked(`open ${agentMachine}`)
+      : named
     if (asked.does === 'help') return { text: HELP }
     if (asked.does === 'close') {
       // The pane may still be open on a viewer that ended by itself.
@@ -715,7 +729,10 @@ export const register: Register = (on, options) => {
           leave($)
           await $.ui.close({ id: PANE })
         }
-        for (const id of gone) await closeSplit($, id)
+        for (const id of gone) {
+          if (agentMachine === id) agentMachine = undefined
+          await closeSplit($, id)
+        }
       }
       const created = acts.findLast(act => act.does === 'create')
       if (created === undefined || result === undefined || result.interrupted === true) return ran
@@ -753,6 +770,7 @@ export const register: Register = (on, options) => {
     // What Limrun answered reaches the agent whatever happens to the pane.
     try {
       if (e.tool.endsWith('__delete-instance')) {
+        if (agentMachine === asked) agentMachine = undefined
         if (showing !== undefined && asked === showing.machine?.id) {
           leave($)
           await $.ui.close({ id: PANE })

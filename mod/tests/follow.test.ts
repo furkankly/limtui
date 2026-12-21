@@ -357,6 +357,51 @@ test("a machine Limrun's MCP server creates is shown, and the agent told so besi
   await settle()
 })
 
+test("/limtui alone shows the machine the agent created with Limrun's MCP server, which lim has no record of", async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  w.answers({ instanceId: IOS })
+  await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__create-ios-simulator' } as never)
+  // The person closes the pane, and asks for the agent's machine again.
+  await $.command.run(asked('close'))
+  w.exit()
+  await settle()
+  await $.command.run(asked(''))
+  expect(w.opened).toEqual([
+    ['limtui', 'open', IOS, '--pipe'],
+    ['limtui', 'open', IOS, '--pipe'],
+  ])
+  await settle()
+  // Deleted, it is forgotten: /limtui alone asks lim again.
+  await $.tool.run({ tool: 'mcp__plugin_limrun_limrun__delete-instance', instanceId: IOS } as never)
+  await $.command.run(asked('close'))
+  await settle()
+  await $.command.run(asked(''))
+  expect(w.opened.at(-1)).toEqual(['limtui', '--pipe'])
+  await settle()
+})
+
+test("/limtui alone shows the agent's lim machine, and lim's own where the create named none", async ($, on) => {
+  const w = world(on)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  w.prints(created(IOS))
+  await $.tool.call({ tool: 'Bash', command: 'lim ios create' })
+  await $.command.run(asked('close'))
+  w.exit()
+  await settle()
+  await $.command.run(asked(''))
+  expect(w.opened.at(-1)).toEqual(['limtui', 'open', IOS, '--pipe'])
+  await settle()
+  // A create whose id went elsewhere: the one lim remembers here.
+  w.prints('')
+  await $.tool.call({ tool: 'Bash', command: 'ID=$(lim ios create --json | jq -r .metadata.id)' })
+  await $.command.run(asked('close'))
+  await settle()
+  await $.command.run(asked(''))
+  expect(w.opened.at(-1)).toEqual(['limtui', '--pipe'])
+  await settle()
+})
+
 test("a create Limrun's MCP server failed, or that names no machine, opens nothing", async ($, on) => {
   const w = world(on)
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
