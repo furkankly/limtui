@@ -59,14 +59,20 @@
       <div class="note warn">
         <strong>Prerequisites</strong>
         <p>
-          Limrun's <a href="https://www.npmjs.com/package/lim">lim</a> CLI
-          (<code>npm install -g lim</code>, then <code>lim login</code>), Rust 1.95 or newer, and
-          Ghostty, kitty or Rex, or tmux inside one of them.
+          Limrun's <a href="https://www.npmjs.com/package/lim">lim</a> CLI, 0.84 or newer
+          (<code>npm install -g lim</code>, then <code>lim login</code>), and Ghostty, kitty or
+          <a href="https://www.superlogical.com/rex">Rex</a>, or tmux inside one of them. WezTerm is
+          supported but not tested. Tested on macOS; Linux builds are provided but untested.
+          Windows is not supported, nor is SSH: the terminal must be on the same computer.
         </p>
       </div>
 
       <h2>Install</h2>
-      <div class="cmd"><code>cargo install --git https://github.com/furkankly/limtui --locked</code><button type="button">Copy</button></div>
+      <div class="cmd"><code>brew install furkankly/tap/limtui</code><button type="button">Copy</button></div>
+      <p>
+        Or with Rust 1.95 or newer: <code>cargo install limtui --locked</code>. Prebuilt binaries are
+        on each <a href="https://github.com/furkankly/limtui/releases">release</a>.
+      </p>
       <p>Then run <code>limtui demo</code> to check that your terminal can show it.</p>
 
       <h2>Teach your agent to use it</h2>
@@ -74,7 +80,8 @@
       <p>Works with Claude Code, Codex, Cursor and other agents that read skills.</p>
 
       <h2>In Claude Code</h2>
-      <div class="cmd"><code>/plugin install limtui --marketplace furkankly/limtui</code><button type="button">Copy</button></div>
+      <div class="cmd"><code>/plugin marketplace add furkankly/claude-plugins</code><button type="button">Copy</button></div>
+      <div class="cmd"><code>/plugin install limtui@furkankly</code><button type="button">Copy</button></div>
       <p>The instance the agent starts opens in a pane next to the conversation.</p>
 
       <p class="more">

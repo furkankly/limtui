@@ -29,9 +29,10 @@ figure img { display: block; width: 100%; height: auto; }
 .note { border-left: 4px solid var(--green); background: #e8f3ec; padding: 0.7rem 1rem; margin: 0 0 1rem; }
 .note.warn { border-color: #c98a12; background: #f8efdc; }
 .note p { margin: 0.2rem 0 0; }
-.cmd { display: inline-flex; align-items: center; gap: 0.8rem; max-width: 100%; background: var(--ink); color: var(--page); border-radius: 6px; padding: 0.55rem 0.6rem 0.55rem 0.9rem; }
+.cmd { display: flex; width: fit-content; align-items: center; gap: 0.8rem; max-width: 100%; background: var(--ink); color: var(--page); border-radius: 6px; padding: 0.55rem 0.6rem 0.55rem 0.9rem; }
 .cmd code { overflow-x: auto; white-space: nowrap; }
 .cmd button { font: inherit; font-size: 0.8rem; color: var(--page); background: transparent; border: 1px solid #555; border-radius: 4px; padding: 0.1rem 0.5rem; cursor: pointer; }
 .cmd button:hover { border-color: var(--page); }
+.cmd + .cmd { margin-top: 0.5rem; }
 footer { margin-top: 3rem; padding-top: 1.2rem; padding-bottom: 2rem; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
 .aside { color: var(--muted); font-size: 0.9rem; border: 1px dashed var(--line); border-radius: 6px; padding: 0.5rem 0.8rem; }

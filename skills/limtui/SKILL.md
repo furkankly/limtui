@@ -29,15 +29,17 @@ command -v limtui    # prints a path if limtui is installed
 command -v lim       # prints a path if Limrun's CLI is installed
 ```
 
-If `lim` is missing, run `npm install -g lim`, then ask the user to run `lim login`.
+If `lim` is missing, run `npm install -g lim`, then ask the user to run `lim login`. limtui needs `lim` 0.84 or newer (`lim --version`); if it is older, run `npm install -g lim` again.
 
-If `limtui` is missing, run this. It needs Rust 1.95 or newer, and the first build takes a few minutes:
+If `limtui` is missing, install it with Homebrew:
 
 ```sh
-cargo install --git https://github.com/furkankly/limtui --locked
+brew install furkankly/tap/limtui
 ```
 
-On macOS, if the build fails because it can't find C++ headers, run `export CXXFLAGS="-isystem $(xcrun --show-sdk-path)/usr/include/c++/v1"` and run the install again.
+Without Homebrew, run `cargo install limtui --locked`. It needs Rust 1.95 or newer, and the first build takes a few minutes.
+
+limtui is tested on macOS. Linux builds are provided but untested. It does not run on Windows, and it does not work over SSH: the terminal must be on the same computer as limtui.
 
 ## 2. Check the terminal (optional, free)
 
@@ -67,6 +69,8 @@ limtui open <id> --split right   # an instance by its id: use this after Limrun'
 - `terminal`: the terminal that made the split: `rex`, `tmux`, `wezterm` or `kitty`.
 - `pane`: that terminal's id for the new pane.
 
+With `already:true`, `terminal` and `pane` name the pane the open view is in. If the user opened that view themselves, in a pane limtui did not split, both are `""`.
+
 Opening a build sandbox (`xcode_…`, `gradle_…`) shows its builds and their logs instead of a screen.
 
 ## 4. Close the view
@@ -89,9 +93,16 @@ limtui exits non-zero and prints `limtui: ` followed by the reason on stderr. Ma
 | `this terminal is not one limtui can split` | You aren't running inside Rex, tmux, WezTerm or kitty. Ask the user to run `limtui open <id>` in a terminal pane of their own. |
 | `kitten made no split` | kitty's remote control is off, as it ships. Ask the user to add `allow_remote_control yes` to kitty.conf and restart kitty, then try again. |
 | `tmux passes no pictures on` | Ask the user to run `tmux set -g allow-passthrough on`, then try again. |
-| `tmux runs in …, which limtui cannot draw in from inside tmux` | The terminal around tmux can't show images. limtui needs Ghostty, kitty or Rex. |
+| `tmux runs in …, which limtui cannot draw in from inside tmux` | The terminal around tmux can't show images. limtui needs Ghostty, kitty or Rex; WezTerm is supported but not tested. |
+| `this terminal cannot show the picture` | The user's terminal can't show limtui's pictures, or it runs on another computer (over SSH). Ask the user to run limtui on their own computer in Ghostty, kitty or Rex (WezTerm is supported but not tested). |
+| `this terminal does not say its size in pixels` | The terminal can't show limtui. Same as the row above. |
+| `kitty splits only to the right or down` | Use `--split right` or `--split down`. |
+| `… is not on PATH, so no split could be made` | The terminal's own command (`kitten`, `tmux`, `wezterm` or `rex`) isn't on PATH. Ask the user to put it there, or to run `limtui open <id>` in a pane of their own. |
+| `the … split opened, but limtui did not start in it` | The pane opened but limtui didn't show within 30 seconds. Close that pane, run `limtui demo --split right` to check the terminal, then try again. |
+| `… is not a machine's id` | The id must start with `ios_`, `android_`, `windows_`, `macos_`, `xcode_` or `gradle_`. Check it with `lim`. |
+| `lim … get failed: …` | `lim` itself failed; the rest is what it said. If it says the user isn't logged in, ask them to run `lim login`. If the instance is gone, create a new one. |
 | `run this in a terminal` | You left out `--split`. Add `--split right`. |
 
 ## More
 
-For keys, buttons and the inspector the user sees, read https://raw.githubusercontent.com/furkankly/limtui/main/README.md.
+For keys, buttons and the inspector the user sees, read [the README](https://raw.githubusercontent.com/furkankly/limtui/main/README.md).

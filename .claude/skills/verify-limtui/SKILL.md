@@ -32,13 +32,6 @@ cargo build --release
 There is no server. Each check starts its own `target/release/limtui` in
 its own pty, so runs can go side by side, except the paid ones (see Cost).
 
-If the C++ build says `'algorithm' file not found`, this Mac's Command Line
-Tools hold an old header folder. Build with:
-
-```sh
-CXXFLAGS="-isystem $(xcrun --show-sdk-path)/usr/include/c++/v1" cargo build --release
-```
-
 ## Doctor
 
 ```sh

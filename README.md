@@ -24,7 +24,7 @@
 
 > [!IMPORTANT]
 >
-> limtui needs Limrun's [`lim`](https://www.npmjs.com/package/lim) CLI, installed and logged in.
+> limtui needs Limrun's [`lim`](https://www.npmjs.com/package/lim) CLI, 0.84 or newer, installed and logged in.
 > It shows machines; it never starts or deletes one. `lim` (or an agent using Limrun's
 > skills) does that.
 
@@ -49,18 +49,22 @@ Built on [ratatui](https://ratatui.rs) and [libwebrtc](https://webrtc.org).
 | Windows | live video, mouse, keys, paste | Events, Stats |
 | Xcode and Gradle build machines | each build's log, with its errors | |
 
-## Supported terminals
+## Supported systems and terminals
+
+limtui is made and tested on macOS. Linux builds are provided but untested. Windows is
+not supported: limtui is built on Unix shared memory.
 
 limtui draws with the kitty graphics protocol and shared memory, so the picture is a
-real picture at full frame rate, not character art.
+real picture at full frame rate, not character art. The terminal must run on the same
+computer as limtui: it does not work over SSH.
 
 | Terminal | Draws in place | `--split` |
 | --- | --- | --- |
 | [Ghostty](https://ghostty.org) | yes | |
-| [kitty](https://sw.kovidgoyal.net/kitty/) | yes | right or down, with `allow_remote_control yes` in kitty.conf |
-| Rex | yes | any side |
-| [tmux](https://github.com/tmux/tmux), inside one of the above | yes, with `tmux set -g allow-passthrough on` | any side |
-| [WezTerm](https://wezterm.org) | not tested | any side |
+| [kitty](https://sw.kovidgoyal.net/kitty/) | yes | right or down in the splits layout, with `allow_remote_control yes` in kitty.conf; other layouts place it their own way, and stack is refused |
+| [Rex](https://www.superlogical.com/rex) | yes | any side |
+| [tmux](https://github.com/tmux/tmux), inside one of these | yes, with `tmux set -g allow-passthrough on` and 24-bit colour (`COLORTERM=truecolor`, or a terminal whose terminfo says `Tc`, as kitty's and Ghostty's do) | any side |
+| [WezTerm](https://wezterm.org) | supported, not tested | any side |
 
 Keys held with others reach the machine through the kitty keyboard protocol, which
 Ghostty, kitty and WezTerm have: Cmd shortcuts too, except those the terminal or macOS
@@ -72,28 +76,25 @@ to check that your terminal can show limtui.
 
 ## Installation
 
-### Requirements
-
-- Rust 1.95 or newer, to build it.
-- `lim`, Limrun's CLI: `npm install -g lim`, then `lim login`.
-- A terminal from the table above.
-
-### Build from source
+You need `lim` 0.84 or newer, Limrun's CLI (`npm install -g lim`, then `lim login`),
+and a terminal from the table above.
 
 ```sh
-cargo install --git https://github.com/furkankly/limtui --locked
+brew install furkankly/tap/limtui
 ```
 
-or from a clone:
+Or with a Rust toolchain, 1.95 or newer:
 
 ```sh
-git clone https://github.com/furkankly/limtui
-cd limtui
-cargo build --release
-# the binary is target/release/limtui
+cargo install limtui --locked
 ```
 
-The first build compiles libwebrtc's bindings and takes a while.
+- **A prebuilt binary**: every [release](https://github.com/furkankly/limtui/releases)
+  carries archives for macOS (Apple Silicon and Intel). Linux builds are provided but
+  untested. Unpack one and put `limtui` on your `PATH`.
+- **From source**: clone this repository and run `cargo install --path . --locked`.
+
+With cargo, the first build compiles libwebrtc's bindings and takes a while.
 
 ### The agent skill
 
@@ -110,20 +111,25 @@ The same instructions are at [limtui.furkankly.dev/llms.txt](https://limtui.furk
 
 The plugin shows the machine in a pane inside Claude Code, beside the conversation,
 and follows the agent: when it starts a machine, with `lim` or Limrun's MCP server, or asks
-Limrun's MCP server to stream one, the pane shows it. At the prompt of a Claude Code session:
+Limrun's MCP server to stream one, the pane shows it. It comes from
+[my marketplace](https://github.com/furkankly/claude-plugins), pinned to each limtui
+release. At the prompt of a Claude Code session:
 
 ```
-/plugin install limtui --marketplace furkankly/limtui
+/plugin marketplace add furkankly/claude-plugins
+/plugin install limtui@furkankly
 ```
 
-Answer `y` to add the marketplace, then pick a scope. From a shell:
+Or from a shell:
 
 ```sh
-claude plugin install limtui --marketplace furkankly/limtui
+claude plugin marketplace add furkankly/claude-plugins
+claude plugin install limtui@furkankly
 ```
 
-Two options can be set as it installs: `binary`, the path to `limtui` if it is not on
-your `PATH`, and `follow` (on by default), whether the pane follows the agent.
+The plugin runs the `limtui` installed above. Two options can be set as it installs:
+`binary`, the path to `limtui` if it is not on your `PATH`, and `follow` (on by
+default), whether the pane follows the agent.
 
 Where Claude Code draws no pictures in your terminal, the plugin opens limtui in a
 split beside the conversation instead: in Rex, tmux, WezTerm or kitty.
@@ -152,6 +158,9 @@ limtui close [<id>]       # close the views of a machine, or all; the machine ru
 limtui --split right      # in a new split beside this pane (right, left, down or up)
 limtui open <id> --plain  # the picture alone, without the console around it
 limtui --pipe             # draw nothing: tell a host, as the plugin's pane, what to draw
+
+limtui --version          # limtui's version (or -V)
+limtui help               # every command and option (or --help)
 ```
 
 In Claude Code, the same commands are `/limtui`, `/limtui open <id>`, `/limtui demo`
@@ -173,12 +182,17 @@ and `/limtui close`.
 - Click and drag to touch, Alt+drag to pinch. Keys go to the machine.
 - The wheel scrolls, up and down and sideways. On a phone it drags a finger, as Limrun's own viewer does, and lifts it once the wheel stops.
 - A paste reaches the machine as Limrun's viewer sends it: on a Mac it goes on the clipboard and Cmd+V pastes it, on an iPhone or an Android it goes on the clipboard and is pasted, so any text arrives whole. On Windows, where Limrun's viewer pastes nothing, it is typed. What is copied on an iPhone comes back to your computer when you leave the window.
-- An app (`.ipa`, `.app`, `.apk`) dropped on the terminal installs.
+- Paste limits: a Mac paste over about 256 KB is not sent (an error says so), a longer phone paste is typed in pieces, and Windows types the first 10,000 characters. No paste over 1 MB is sent, on any machine.
+- An app dropped on the terminal installs: on an iPhone `.ipa`, `.app`, `.zip` or `.tar.gz`; on Android `.apk` or `.apks`; on macOS `.app`, `.dmg`, `.pkg` or `.zip`; on Windows `.exe`, `.msi`, `.msix`, `.appx` or `.zip`.
 - A lost connection is made again; the view says when it is reconnecting.
 
 **The buttons**
 
-- Home, Rotate, Inspect (point at the screen to see its elements), Sound, Record (an mp4, saved and opened when pressed again), Screenshot, and Open (a web address, or an app to install). Back and Recents on Android.
+- On a phone: Home, Rotate and Inspect (point at the screen to see its elements). Back and Recents on Android.
+- Sound, Record (an mp4, saved and opened when pressed again, and saved when the view closes), Open (a web address, or an app to install) and Screenshot.
+- Connect on an iPhone, Android or macOS: Limrun's commands for this machine.
+- Inspector shows or hides the inspector, where the view is wide enough for it.
+- Close closes the view, as Ctrl+Q does; the machine runs on.
 - Inspecting, click an element to keep it: Tap taps it, Copy selector copies the call that taps it with Limrun's SDK, and Copy AXUniqueId or resourceId copies its id.
 - Rest the pointer on a button and the footer says what it does, also where the view is narrow and only its icon shows.
 
@@ -195,7 +209,7 @@ and `/limtui close`.
 
 **Builds**
 
-- `limtui open xcode_…` or `gradle_…` lists the machine's builds with how each ended and shows the chosen build's log: `/` finds, `e` goes to the next error, a click on an error opens its file at its line in `$EDITOR`.
+- `limtui open xcode_…` or `gradle_…` lists the machine's builds with how each ended and shows the chosen build's log, to search and jump through by its errors (see [Keys](#keys)).
 
 **Notices**
 
@@ -206,13 +220,21 @@ and `/limtui close`.
 | Key | Does |
 | --- | --- |
 | any key | goes to the machine, with Shift, Alt (Option), Ctrl or Cmd held, and F1 to F12 |
-| Cmd+M or Ctrl+M on a phone | its Menu key, as in Limrun's viewer |
-| Ctrl+Q | closes the view; the machine runs on |
+| Cmd+M or Ctrl+M on Android | its Menu key, as in Limrun's viewer. Ctrl+M needs a terminal with the kitty keyboard protocol (elsewhere it is Enter); Cmd+M works where the terminal passes Cmd |
+| Ctrl+Q | closes the view, as Close does; the machine runs on |
 | Alt+drag | pinches |
 | Cmd+V / paste | pastes on the machine |
 
-In a build's log: `/` finds, `e` the next error, `c` copies, `s` saves and opens it in
-`less`, `[` and `]` move between builds.
+In a build's log:
+
+| Key | Does |
+| --- | --- |
+| `/` | finds; `n` and `N` go to the next and previous match, Esc clears it |
+| `e` | goes to the next error; a click on an error opens its file at its line in `$EDITOR` |
+| `c` / `s` | copies the log / saves it and opens it in `less` |
+| `[` / `]` | the next older / newer build |
+| `g` / `G`, Home / End | the top / the end |
+| arrows, PgUp / PgDn | scroll |
 
 ## Under the hood
 
@@ -226,18 +248,19 @@ In a build's log: `/` finds, `e` the next error, `c` copies, `s` saves and opens
 
 Pull requests are welcome.
 
-- This project follows [Conventional Commits](https://www.conventionalcommits.org/) (e.g. `feat: a paste reaches an Android phone`, `fix: the frame's corners stay inside it`).
+- This project follows [Conventional Commits](https://www.conventionalcommits.org/): an imperative subject with a module as the scope, and no body (e.g. `fix(mod): close only the plugin's own splits`).
 - Run `cargo fmt`, `cargo clippy --all-targets` and `cargo test` before opening a PR.
 - The plugin in `mod/` has its own tests: `cd mod && claude plugin test .`.
-- On macOS, if the build cannot find C++ headers, point it at the SDK's:
-  `export CXXFLAGS="-isystem $(xcrun --show-sdk-path)/usr/include/c++/v1"`.
+- [`spec/`](https://github.com/furkankly/limtui/tree/main/spec) holds [spock](https://github.com/leostera/spock) models of limtui's stateful parts, which `cargo test` checks limtui's runs against. After changing one, run `spock check spec/` (spock-cli 0.18: `cargo install --locked spock-cli`).
+- Those do not show what a person sees. [`.claude/skills/verify-limtui`](https://github.com/furkankly/limtui/tree/main/.claude/skills/verify-limtui) runs limtui end to end in a simulated terminal, mostly with the free test screen: `.claude/skills/verify-limtui/scripts/verify run`.
 
 ## License
 
 [MIT](https://github.com/furkankly/limtui/blob/main/LICENSE).
 
 The device frames in `assets/frames/` are Limrun's, taken from
-[`@limrun/ui`](https://www.npmjs.com/package/@limrun/ui) under its MIT license.
+[`@limrun/ui`](https://www.npmjs.com/package/@limrun/ui). Their licenses and
+attributions are in [`assets/frames/LICENSE.md`](https://github.com/furkankly/limtui/blob/main/assets/frames/LICENSE.md).
 
 ## Acknowledgements
 
