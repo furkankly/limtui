@@ -73,9 +73,9 @@ Options:
               limtui's version
 
 It draws in a terminal that shows pictures the way kitty does, on this
-computer and not over SSH: Ghostty, kitty and Rex do. WezTerm does not on
-macOS, where it cannot read the shared memory the pictures come through;
-on Linux it is untested. Inside tmux it draws through to the terminal tmux
+computer and not over SSH: Ghostty, kitty and Rex do, and WezTerm on Linux.
+WezTerm does not on macOS, where it cannot read the shared memory the
+pictures come through. Inside tmux it draws through to the terminal tmux
 runs in, once tmux allows it: tmux set -g allow-passthrough on.
 
 The view is Limrun's console: the device in its frame, with its buttons,

@@ -18,7 +18,7 @@ limtui draws a Limrun instance live in the user's terminal. It only shows instan
 - Create and delete instances with `lim` or Limrun's MCP tools, as you would without limtui. Closing a view leaves the instance running.
 - Never pass limtui a token or API key. It gets the instance's token from `lim` and keeps it in memory only.
 - `lim login` is for the user to run. Never ask for their API key.
-- Always open a view with `--split`. Your shell isn't a terminal, so limtui can't draw in it; `--split` opens a new pane in the user's terminal instead. This only works when you run on the user's computer, inside Rex, tmux or kitty (or WezTerm on Linux). Anywhere else, give the user `limtui open <id>` to run in a terminal pane of their own.
+- Always open a view with `--split`. Your shell isn't a terminal, so limtui can't draw in it; `--split` opens a new pane in the user's terminal instead. This only works when you run on the user's computer, inside Rex, tmux, kitty, or WezTerm on Linux. Anywhere else, give the user `limtui open <id>` to run in a terminal pane of their own.
 - Right after you create an instance, with `lim` or Limrun's MCP tools, open a view of it, unless the user said they don't want one. Open a view of an instance you didn't create only when the user asks.
 - In Claude Code with the limtui plugin installed, don't run limtui at all: the plugin opens a pane by itself when you create an instance, with `lim <kind> create` or Limrun's MCP tools, or call Limrun's MCP tool `stream-device`.
 
@@ -39,7 +39,7 @@ brew install furkankly/tap/limtui
 
 Without Homebrew, run `cargo install limtui --locked`. It needs Rust 1.95 or newer, and the first build takes a few minutes.
 
-limtui is tested on macOS. Linux builds are provided but untested. It does not run on Windows, and it does not work over SSH: the terminal must be on the same computer as limtui.
+limtui is tested on macOS and Linux. It does not run on Windows, and it does not work over SSH: the terminal must be on the same computer as limtui.
 
 ## 2. Check the terminal (optional, free)
 
@@ -90,7 +90,7 @@ limtui exits non-zero and prints `limtui: ` followed by the reason on stderr. Ma
 | --- | --- |
 | `lim is not installed` | Run `npm install -g lim`, then ask the user to run `lim login`. |
 | `no machine was created in this workspace` | No instance was created from this git repository or worktree. Create one here with `lim ios create` (or `android`, `windows`, `macos`), or name one: `limtui open <id> --split right`. |
-| `this terminal is not one limtui can split` | You aren't running inside Rex, tmux or kitty (or WezTerm on Linux). Ask the user to run `limtui open <id>` in a terminal pane of their own. |
+| `this terminal is not one limtui can split` | You aren't running inside Rex, tmux, kitty, or WezTerm on Linux. Ask the user to run `limtui open <id>` in a terminal pane of their own. |
 | `kitten made no split` | kitty's remote control is off, as it ships. Ask the user to add `allow_remote_control yes` to kitty.conf and restart kitty, then try again. |
 | `tmux passes no pictures on` | Ask the user to run `tmux set -g allow-passthrough on`, then try again. |
 | `tmux runs in …, which limtui cannot draw in from inside tmux` | The terminal around tmux can't show images. limtui needs Ghostty, kitty or Rex. |

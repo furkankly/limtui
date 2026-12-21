@@ -28,6 +28,13 @@ pub(crate) fn in_tmux() -> bool {
     std::env::var_os("TMUX").is_some_and(|v| !v.is_empty())
 }
 
+/// Whether the terminal answers no picture it is sent: inside tmux, where the
+/// answer goes to tmux, and in WezTerm, which answers only a query. A frame is
+/// then taken as shown once it is sent.
+fn unanswered() -> bool {
+    in_tmux() || std::env::var("TERM_PROGRAM").is_ok_and(|p| p == "WezTerm")
+}
+
 /// A picture command as it must go out: through tmux, every escape doubled.
 fn picture(command: &str) -> String {
     if in_tmux() {
@@ -533,6 +540,7 @@ impl Screen {
             out,
             kind,
             tmux: in_tmux(),
+            unanswered: unanswered(),
             framer: Framer::new(None),
             kept: None,
             probe,
@@ -726,6 +734,8 @@ struct Painter {
     /// Which frame the picture is drawn in: none for a host, which draws its own.
     kind: Option<Kind>,
     tmux: bool,
+    /// The terminal answers no frame: see `unanswered`.
+    unanswered: bool,
     framer: Framer,
     /// The newest frame at the device's size.
     kept: Option<(I420Buffer, Turn)>,
@@ -1110,8 +1120,8 @@ impl Painter {
             device,
             picture: place.image,
         });
-        // Inside tmux no answer comes: taken as sent.
-        if self.out == Out::Terminal && self.tmux {
+        // Where no answer comes, a frame is taken as sent.
+        if self.out == Out::Terminal && self.unanswered {
             self.counts.shown += 1;
             self.answered(true, false);
         }
@@ -1141,7 +1151,7 @@ impl Painter {
             // Nobody read it, so nobody removed it.
             unlink(&name);
         } else {
-            if self.tmux && self.out == Out::Terminal {
+            if self.unanswered && self.out == Out::Terminal {
                 self.handed.push_back(name);
                 while self.handed.len() > 2 {
                     if let Some(old) = self.handed.pop_front() {
@@ -1223,7 +1233,16 @@ fn check_tmux() -> Result<(), String> {
     if !matches!(passes.as_str(), "on" | "all") {
         return Err("tmux passes no pictures on: run tmux set -g allow-passthrough on".into());
     }
-    let outside = tmux(&["display-message", "-p", "#{client_termtype}"]).to_lowercase();
+    // A session's first command can ask before tmux has heard from its terminal,
+    // and is told nothing: tmux learns it within a moment, so it is asked again.
+    let mut outside = String::new();
+    for _ in 0..10 {
+        outside = tmux(&["display-message", "-p", "#{client_termtype}"]).to_lowercase();
+        if !outside.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     // WezTerm draws through tmux only off macOS: see split::WEZTERM_ON_MACOS.
     let wezterm = !cfg!(target_os = "macos") && outside.contains("wezterm");
     let draws = ["ghostty", "kitty", "rex"];
@@ -1372,7 +1391,60 @@ impl View {
     pub fn open() -> Self {
         let _ = write(ENTER);
         VIEWED.store(true, Ordering::Release);
+        hush_stderr();
         Self
+    }
+}
+
+/// The terminal's own stderr, while a view has put another in its place.
+static STDERR: Mutex<Option<libc::c_int>> = Mutex::new(None);
+
+/// What a library prints while a view is up would land on its picture:
+/// libwebrtc's OpenH264 warns on stderr on Linux. So while a view holds the
+/// terminal, stderr goes to LIMTUI_LOG, or nowhere, and the terminal's own is
+/// put back as the view leaves, before limtui says anything. A stderr that is
+/// not the terminal is left as it is.
+fn hush_stderr() {
+    let mut kept = STDERR.lock().unwrap_or_else(PoisonError::into_inner);
+    if kept.is_some() || unsafe { libc::isatty(libc::STDERR_FILENO) } != 1 {
+        return;
+    }
+    let log = std::env::var_os("LIMTUI_LOG");
+    let opened = log
+        .and_then(|p| {
+            std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(p)
+                .ok()
+        })
+        .or_else(|| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/null")
+                .ok()
+        });
+    let Some(file) = opened else { return };
+    let saved = unsafe { libc::dup(libc::STDERR_FILENO) };
+    if saved < 0 {
+        return;
+    }
+    use std::os::fd::AsRawFd;
+    if unsafe { libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO) } < 0 {
+        unsafe { libc::close(saved) };
+        return;
+    }
+    *kept = Some(saved);
+}
+
+/// Puts the terminal's own stderr back, where a view had put another.
+fn unhush_stderr() {
+    let kept = STDERR.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(saved) = kept {
+        unsafe {
+            libc::dup2(saved, libc::STDERR_FILENO);
+            libc::close(saved);
+        }
     }
 }
 
@@ -1390,6 +1462,7 @@ fn leave_screen(out: &mut impl Write) {
         let _ = out.write_all(LEAVE);
         let _ = out.flush();
     }
+    unhush_stderr();
 }
 
 /// Puts text on this computer's clipboard: through the terminal when this

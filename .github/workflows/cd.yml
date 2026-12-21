@@ -28,9 +28,10 @@ jobs:
       matrix:
         include:
           # libwebrtc comes prebuilt for glibc, not musl, so each Linux binary
-          # is built on a runner of its own architecture.
+          # is built on a runner of its own architecture. Both on Ubuntu 24.04,
+          # whose glibc (2.39) is the oldest a binary then asks for.
           - target: x86_64-unknown-linux-gnu
-            os: ubuntu-latest
+            os: ubuntu-24.04
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04-arm
           # Both on an Intel machine, the Apple-silicon binary cross-compiled
@@ -61,7 +62,13 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libglib2.0-dev libclang-dev pkg-config libjpeg-turbo8-dev clang
+          sudo apt-get install -y libglib2.0-dev libclang-dev pkg-config libjpeg-turbo8-dev
+          # libwebrtc's hermetic libc++ needs clang 21 or newer, and Ubuntu
+          # 24.04 has 18: LLVM's own apt repository has it.
+          wget -qO llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 21
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
 
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable

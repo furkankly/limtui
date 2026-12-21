@@ -23,7 +23,7 @@ Skip it only when the user said they don't want a view. Don't open a view of an 
 - Closing a view leaves the instance running.
 - Never pass limtui a token or API key. It gets the instance's token from `lim` and keeps it in memory only.
 - `lim login` is for the user to run. Never ask for their API key.
-- Always open a view with `--split`. Your shell isn't a terminal, so limtui can't draw in it; `--split` opens a new pane in the user's terminal instead. This only works when you run on the user's computer, inside their terminal: Rex, tmux or kitty (or WezTerm on Linux). If you run anywhere else, give the user the command to run themselves (see "When it fails").
+- Always open a view with `--split`. Your shell isn't a terminal, so limtui can't draw in it; `--split` opens a new pane in the user's terminal instead. This only works when you run on the user's computer, inside their terminal: Rex, tmux, kitty, or WezTerm on Linux. If you run anywhere else, give the user the command to run themselves (see "When it fails").
 
 ## 1. Check what is installed
 
@@ -42,7 +42,7 @@ brew install furkankly/tap/limtui
 
 Without Homebrew, run `cargo install limtui --locked`. It needs Rust 1.95 or newer, and the first build takes a few minutes.
 
-limtui is tested on macOS. Linux builds are provided but untested. It does not run on Windows, and it does not work over SSH: the terminal must be on the same computer as limtui.
+limtui is tested on macOS and Linux. It does not run on Windows, and it does not work over SSH: the terminal must be on the same computer as limtui.
 
 ## 2. Check the terminal (optional, free)
 
@@ -93,7 +93,7 @@ limtui exits non-zero and prints `limtui: ` followed by the reason on stderr. Ma
 
 - `lim is not installed`: run `npm install -g lim`, then ask the user to run `lim login`.
 - `no machine was created in this workspace`: no instance was created from this git repository or worktree. Create one here with `lim ios create` (or `android`, `windows`, `macos`), or name one: `limtui open <id> --split right`.
-- `this terminal is not one limtui can split`: you aren't running inside Rex, tmux or kitty (or WezTerm on Linux). Ask the user to run `limtui open <id>` in a terminal pane of their own.
+- `this terminal is not one limtui can split`: you aren't running inside Rex, tmux, kitty, or WezTerm on Linux. Ask the user to run `limtui open <id>` in a terminal pane of their own.
 - `kitten made no split`: kitty's remote control is off, as it ships. Ask the user to add `allow_remote_control yes` to kitty.conf and restart kitty, then try again.
 - `tmux passes no pictures on`: ask the user to run `tmux set -g allow-passthrough on`, then try again.
 - `tmux runs in …, which limtui cannot draw in from inside tmux`: the terminal around tmux can't show images. limtui needs Ghostty, kitty or Rex.

@@ -50,14 +50,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest]
+        # Linux as the release builds it: see cd.yml.
+        os: [macos-latest, ubuntu-24.04]
     steps:
       - uses: actions/checkout@v7
       - name: Install libwebrtc's build dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libglib2.0-dev libclang-dev pkg-config libjpeg-turbo8-dev clang
+          sudo apt-get install -y libglib2.0-dev libclang-dev pkg-config libjpeg-turbo8-dev
+          # libwebrtc's hermetic libc++ needs clang 21 or newer, and Ubuntu
+          # 24.04 has 18: LLVM's own apt repository has it.
+          wget -qO llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh 21
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2

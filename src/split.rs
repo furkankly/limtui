@@ -221,7 +221,15 @@ impl Terminal {
                 }
             }
         }
-        let said = run(&argv)?;
+        let said = match (self, run(&argv)) {
+            // An older kitty, as Ubuntu 24.04's 0.32, places a window only by
+            // its tab, beside that tab's active window (the caller's own when
+            // it asked from there), and always shares the room evenly.
+            (Self::Kitty { window }, Err(e)) if e.contains("--next-to") => {
+                run(&older_kitty(&argv, window))?
+            }
+            (_, said) => said?,
+        };
         Ok(match self {
             Self::Rex { .. } => serde_json::from_str::<serde_json::Value>(&said)
                 .ok()
@@ -234,6 +242,27 @@ impl Terminal {
             _ => said.trim().to_owned(),
         })
     }
+}
+
+/// A kitty split asked in words an older kitty knows: no `--next-to`, so the
+/// window's tab is matched; no `--bias`; and `--keep-focus` by its old name.
+fn older_kitty(argv: &[String], window: &str) -> Vec<String> {
+    let mut older = Vec::with_capacity(argv.len());
+    let mut words = argv.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--next-to" => {
+                words.next();
+                older.extend(["--match".to_owned(), format!("window_id:{window}")]);
+            }
+            "--bias" => {
+                words.next();
+            }
+            "--keep-focus" => older.push("--dont-take-focus".to_owned()),
+            _ => older.push(word.clone()),
+        }
+    }
+    older
 }
 
 /// Where a view is: its terminal, its pane there, and how that terminal is
@@ -365,7 +394,7 @@ fn run(argv: &[String]) -> Result<String, String> {
         })?;
     if !out.status.success() {
         let said = String::from_utf8_lossy(&out.stderr);
-        let hint = if program == "kitten" {
+        let hint = if program == "kitten" && !said.contains("Unknown option") {
             ". kitty splits through its remote control: add `allow_remote_control yes` to kitty.conf"
         } else {
             ""
@@ -378,6 +407,22 @@ fn run(argv: &[String]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_kitty_is_asked_by_the_tab() {
+        let argv = Terminal::Kitty { window: "2".into() }
+            .command(
+                Direction::Right,
+                40,
+                "/w",
+                &["/bin/limtui".into(), "demo".into()],
+            )
+            .unwrap();
+        assert_eq!(
+            older_kitty(&argv, "2").join(" "),
+            "kitten @ launch --location=vsplit --dont-take-focus --type=window --match window_id:2 --cwd /w -- /bin/limtui demo"
+        );
+    }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |name| {

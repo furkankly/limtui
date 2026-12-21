@@ -55,8 +55,8 @@ Built on [ratatui](https://ratatui.rs) and [libwebrtc](https://webrtc.org).
 
 ## Supported systems and terminals
 
-limtui is made and tested on macOS. Linux builds are provided but untested. Windows is
-not supported: limtui is built on Unix shared memory.
+limtui is made on macOS and tested on macOS and Linux. Linux builds need glibc 2.39 or
+newer. Windows is not supported: limtui is built on Unix shared memory.
 
 limtui draws with the kitty graphics protocol and shared memory, so the picture is a
 real picture at full frame rate, not character art. The terminal must run on the same
@@ -65,10 +65,10 @@ computer as limtui: it does not work over SSH.
 | Terminal | Draws in place | `--split` |
 | --- | --- | --- |
 | [Ghostty](https://ghostty.org) | yes | |
-| [kitty](https://sw.kovidgoyal.net/kitty/) | yes | right or down in the splits layout, with `allow_remote_control yes` in kitty.conf; other layouts place it their own way, and stack is refused |
-| [Rex](https://www.superlogical.com/rex) | yes | any side |
+| [kitty](https://sw.kovidgoyal.net/kitty/) | yes | right or down in the splits layout, with `allow_remote_control yes` in kitty.conf; other layouts place it their own way, and stack is refused. Before kitty 0.34 (Ubuntu 24.04 has 0.32) the split is an even half |
+| [Rex](https://www.superlogical.com/rex) (macOS) | yes | any side |
 | [tmux](https://github.com/tmux/tmux), inside one of these | yes, with `tmux set -g allow-passthrough on` | any side |
-| [WezTerm](https://wezterm.org) | not on macOS: it cannot read the shared memory the picture comes through ([wezterm#7631](https://github.com/wezterm/wezterm/issues/7631)); on Linux untested | on Linux |
+| [WezTerm](https://wezterm.org) | on Linux. Not on macOS: it cannot read the shared memory the picture comes through there ([wezterm#7631](https://github.com/wezterm/wezterm/issues/7631)) | any side, on Linux |
 
 Alacritty, Apple's Terminal and Warp cannot show the picture: Alacritty and Terminal
 take no pictures the kitty way, and Warp takes them only inline. In any terminal that
@@ -98,11 +98,14 @@ cargo install limtui --locked
 ```
 
 - **A prebuilt binary**: every [release](https://github.com/furkankly/limtui/releases)
-  carries archives for macOS (Apple Silicon and Intel). Linux builds are provided but
-  untested. Unpack one and put `limtui` on your `PATH`.
+  carries archives for macOS (Apple Silicon and Intel) and Linux (arm64 and x86_64, glibc
+  2.39 or newer). Unpack one and put `limtui` on your `PATH`.
 - **From source**: clone this repository and run `cargo install --path . --locked`.
 
-With cargo, the first build compiles libwebrtc's bindings and takes a while.
+With cargo, the first build compiles libwebrtc's bindings and takes a while. On Linux it
+needs clang 21 or newer (Ubuntu 24.04 has 18; [apt.llvm.org](https://apt.llvm.org) has 21,
+then set `CC=clang-21 CXX=clang++-21`), and `libglib2.0-dev`, `libjpeg-turbo8-dev` and
+`pkg-config`.
 
 ### The agent skill
 
