@@ -29,7 +29,7 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
-spock_trace = { version = "0.18", features = ["tracing"] }
+spock_trace = { version = "0.20", features = ["tracing"] }
 
 [profile.release]
 strip = true

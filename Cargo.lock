@@ -1557,9 +1557,9 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libm"
@@ -1569,9 +1569,9 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "libwebrtc"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c96c487c894536a351d3d87f70402143baec30796b5050a730eb468ac044f20"
+checksum = "d5b5ed20500bf16a6b0574153de34bc487f5c50a54a0d8ac84d44c7e8a8f4cea"
 dependencies = [
  "cxx",
  "jni",
@@ -1963,7 +1963,7 @@ dependencies = [
  "libc",
  "redox_syscall",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2845,9 +2845,9 @@ dependencies = [
 
 [[package]]
 name = "spock_cache"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5be89cfd0c92cfd102974280f02b6e9bb0ac414f4e7a20a33abf2f2c3410425"
+checksum = "e61f30b9c0d6e6d9e0392f33e4a0574ab3b7679385cf7f52c5fb0c67004f3374"
 dependencies = [
  "blake3",
  "libc",
@@ -2862,9 +2862,9 @@ dependencies = [
 
 [[package]]
 name = "spock_engine"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f1146e83231591310a8aa7cabf9e4e1cd3a6bd59195695d21b793f104dcf0c5"
+checksum = "8393b240be4bd08f06d39de124394e5ec6b7a1b603112db9c7873d497e91c93a"
 dependencies = [
  "corosensei",
  "cranelift-codegen",
@@ -2879,18 +2879,18 @@ dependencies = [
 
 [[package]]
 name = "spock_ir"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "697a577c8e859a8e0d55081ecf2641c9d3694bad68817edc0f9acffb87900af7"
+checksum = "12169aede0a3fca69ac31ebeae829cf09cacdb6a5fd4bd35be1cad5ab813e4cf"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "spock_report"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6d1e39b81bf797f37f2f819f3afa2cbc105f086bfd7bf8baa99f46c0ce9b967"
+checksum = "dd66de900c5d7c68d015df38cc3c82a10c489752c3f7d476eaa9e5596190edf2"
 dependencies = [
  "anstyle",
  "serde",
@@ -2903,9 +2903,9 @@ dependencies = [
 
 [[package]]
 name = "spock_smt"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "579b679633c2cc5aee5b29bb04ee08582d91b8351e5cc655b7ce787ec84abf6c"
+checksum = "dc9d4ba072587c5cd39116f6083dfafe49c2313165bcc3c3eda7f54cfd5d8a62"
 dependencies = [
  "rayon",
  "rustc-hash",
@@ -2916,9 +2916,9 @@ dependencies = [
 
 [[package]]
 name = "spock_syntax"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "948567d76b7c1d8cb9839e10c9e69a59d8c28ea29e9e28035d5ba33b872c47ab"
+checksum = "6c33bc9ad62d35ee40826d0feab2082a35fd29d8151c2d9a66347dcc20c58fcf"
 dependencies = [
  "annotate-snippets",
  "logos",
@@ -2928,9 +2928,9 @@ dependencies = [
 
 [[package]]
 name = "spock_trace"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e29cce50c73172b6337dd22a256fb56fdd424c6be72b3adf176912c9db82754c"
+checksum = "af2af46a444da9fa5ab3fd34b58da4798a971b3604e85a7d6eb08d9c48e134c9"
 dependencies = [
  "serde",
  "serde_json",
@@ -2944,9 +2944,9 @@ dependencies = [
 
 [[package]]
 name = "spock_types"
-version = "0.18.0"
+version = "0.20.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1f9bd5cb1f88ba38f32e07c99d615e06d55391b30243f4b73ba9a4415239f95"
+checksum = "30758b5e1274e1fc045cc5cf3afcc118f282a4d0fafb41b4ab612a346a6a575e"
 dependencies = [
  "serde_json",
  "spock_ir",
@@ -3257,9 +3257,9 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokio"
-version = "1.54.2"
+version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
  "bytes",
  "libc",
@@ -3268,7 +3268,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "windows-sys 0.61.2",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -3729,9 +3729,9 @@ dependencies = [
 
 [[package]]
 name = "webrtc-sys"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e73ad7421bc6a3da3173936701d51a14aebad1b2ebd54d52e226a5b67744400"
+checksum = "1b84005da1a0089470a5f3ff18b99ac1166f8feee5bd5d6e802059697befba09"
 dependencies = [
  "cc",
  "cxx",
@@ -3867,6 +3867,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-sys"
 version = "0.45.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3899,7 +3905,7 @@ version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
